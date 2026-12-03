@@ -41,8 +41,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 ```bash
 python -m venv .venv
-. .venv/bin/activate
-pip install -e ".[dev]"
+source .venv/Scripts/activate
+pip install -i "https://pypi.tuna.tsinghua.edu.cn/simple" -e ".[dev]"
 npm install --prefix web
 ```
 

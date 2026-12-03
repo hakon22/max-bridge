@@ -1,7 +1,7 @@
 .PHONY: api web migrate check db lint test
 
 api:
-	ENVIRONMENT=development python -m app.main
+	env ENVIRONMENT=development python -m app.main
 
 web:
 	npm run dev --prefix web
