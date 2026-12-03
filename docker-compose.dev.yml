@@ -1,0 +1,30 @@
+# Локальный запуск со своим Postgres. На сервере база уже есть — см. docker-compose.prod.yml.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: max_bridge
+      POSTGRES_PASSWORD: max_bridge
+      POSTGRES_DB: max_bridge
+    ports:
+      - "54329:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U max_bridge -d max_bridge"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://max_bridge:max_bridge@postgres:5432/max_bridge
+      PORT: "3020"
+    ports:
+      - "3020:3020"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped

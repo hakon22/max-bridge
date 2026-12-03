@@ -1,0 +1,501 @@
+"""Жизненный цикл клиентов MAX: вход по SMS, подъём сессии после рестарта, остановка."""
+
+import asyncio
+import contextlib
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Protocol
+
+from pymax import Client, ExtraConfig
+
+from app.config import Settings
+from app.constants import LOGIN_REQUEST_TIMEOUT_SECONDS
+from app.crypto import SessionCipher
+from app.delivery import Bridge
+from app.logging import log
+from app.max_runtime.providers import BotPasswordProvider, BotSmsCodeProvider, RefusingCodeProvider
+from app.max_runtime.store import DatabaseSessionStore, RepositorySessionBlob
+from app.models import MaxAccount
+from app.phone import mask_phone
+from app.repository import PhoneAlreadyLinkedError, Repository
+
+
+class LinkFailure(StrEnum):
+    """Почему привязка не началась."""
+
+    ALREADY = "ALREADY"
+    PHONE_TAKEN = "PHONE_TAKEN"
+    AUTH_FAILED = "AUTH_FAILED"
+    TIMEOUT = "TIMEOUT"
+
+
+@dataclass(frozen=True)
+class LinkStart:
+    """Результат попытки запросить SMS."""
+
+    ok: bool
+    failure: LinkFailure | None = None
+
+
+class LoginEvents(Protocol):
+    """Что менеджер сообщает человеку, когда вход идёт без его текущего сообщения."""
+
+    async def password_required(self, telegram_id: int, hint: str | None) -> None:
+        """MAX попросил пароль двухфакторной защиты.
+
+        Args:
+            telegram_id: Куда писать.
+            hint: Подсказка пароля или None.
+        """
+        ...
+
+    async def link_succeeded(self, telegram_id: int, phone: str, forum_bound: bool) -> None:
+        """Вход прошёл.
+
+        Args:
+            telegram_id: Куда писать.
+            phone: Номер, который привязали.
+            forum_bound: Есть ли уже форум-группа.
+        """
+        ...
+
+    async def link_failed(self, telegram_id: int) -> None:
+        """Код или пароль не подошли, либо SMS не завершилась.
+
+        Args:
+            telegram_id: Куда писать.
+        """
+        ...
+
+    async def session_lost(self, telegram_id: int) -> None:
+        """Рабочая сессия оборвалась и сама не восстановилась.
+
+        Args:
+            telegram_id: Куда писать.
+        """
+        ...
+
+
+@dataclass
+class AccountRun:
+    """Один запущенный клиент."""
+
+    account_id: int
+    user_id: int
+    telegram_id: int
+    phone: str
+    client: Client
+    task: asyncio.Task | None
+    lock: asyncio.Lock
+    ready: asyncio.Event
+    announce_link: bool
+    code_provider: BotSmsCodeProvider | None
+    password_provider: BotPasswordProvider | None
+    alive: bool = False
+    stopping: bool = False
+
+
+class MaxManager:
+    """Держит по клиенту на аккаунт и не даёт им мешать друг другу."""
+
+    def __init__(
+        self,
+        repository: Repository,
+        settings: Settings,
+        bridge: Bridge,
+        cipher: SessionCipher,
+        events: LoginEvents,
+    ) -> None:
+        """Сохраняет зависимости. Клиенты появляются в begin_link и restore_all.
+
+        Args:
+            repository: База.
+            settings: Уровень логов и каталог.
+            bridge: Куда отдавать сообщения.
+            cipher: Шифр сессий.
+            events: Сообщения человеку о ходе входа.
+        """
+        self._repository = repository
+        self._settings = settings
+        self._bridge = bridge
+        self._cipher = cipher
+        self._events = events
+        self._runs: dict[int, AccountRun] = {}
+        self._tag = "MaxManager"
+
+    async def restore_all(self) -> None:
+        """Поднимает активные сессии. Недописанный вход после рестарта выбрасывает."""
+        forgotten = await self._repository.delete_pending_accounts()
+        if forgotten:
+            log.info(self._tag, "сбросил незавершённые привязки", f"count={forgotten}")
+        for account in await self._repository.list_accounts_to_restore():
+            user = await self._repository.get_user_by_id(account.user_id)
+            if user is None or user.deleted is not None:
+                continue
+            self._start(account, user.telegram_id, announce_link=False)
+
+    async def begin_link(self, telegram_id: int, user_id: int, phone: str) -> LinkStart:
+        """Запрашивает SMS и ждёт, пока MAX спросит код.
+
+        Args:
+            telegram_id: Кто привязывает.
+            user_id: telegram_user.id.
+            phone: Уже нормализованный номер.
+
+        Returns:
+            ok, если боту пора спросить код.
+        """
+        existing = await self._repository.get_max_account_by_user_id(user_id)
+        if existing is not None and existing.status.value == "ACTIVE":
+            return LinkStart(False, LinkFailure.ALREADY)
+        if existing is not None:
+            await self.unlink(user_id)
+
+        try:
+            account = await self._repository.create_max_account(user_id, phone)
+        except PhoneAlreadyLinkedError:
+            return LinkStart(False, LinkFailure.PHONE_TAKEN)
+
+        run = self._start(account, telegram_id, announce_link=True)
+        if run.code_provider is None or run.task is None:
+            await self._stop(run, delete_account=True)
+            return LinkStart(False, LinkFailure.AUTH_FAILED)
+        code_wait = asyncio.create_task(run.code_provider.code_requested.wait())
+        done, _pending = await asyncio.wait(
+            {code_wait, run.task},
+            timeout=LOGIN_REQUEST_TIMEOUT_SECONDS,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if not run.code_provider.code_requested.is_set():
+            code_wait.cancel()
+            log.warning(self._tag, "SMS не запрошена", mask_phone(phone))
+            await self._stop(run, delete_account=True)
+            if run.task in done:
+                return LinkStart(False, LinkFailure.AUTH_FAILED)
+            return LinkStart(False, LinkFailure.TIMEOUT)
+
+        self._watch(run)
+        log.info(self._tag, "ждём код из SMS", mask_phone(phone))
+        return LinkStart(True)
+
+    def submit_code(self, telegram_id: int, code: str) -> bool:
+        """Отдаёт SMS-код висящему входу.
+
+        Args:
+            telegram_id: Кто прислал код.
+            code: Цифры.
+
+        Returns:
+            False, если код сейчас не ждут.
+        """
+        run = self._find(telegram_id)
+        if run is None or run.code_provider is None:
+            return False
+        return run.code_provider.submit(code)
+
+    def submit_password(self, telegram_id: int, password: str) -> bool:
+        """Отдаёт пароль 2FA.
+
+        Args:
+            telegram_id: Кто прислал пароль.
+            password: Текст сообщения.
+
+        Returns:
+            False, если пароль сейчас не ждут.
+        """
+        run = self._find(telegram_id)
+        if run is None or run.password_provider is None:
+            return False
+        return run.password_provider.submit(password)
+
+    async def cancel_link(self, telegram_id: int) -> None:
+        """Прерывает вход, если он ещё не стал рабочей сессией.
+
+        Args:
+            telegram_id: Кто отменил.
+        """
+        run = self._find(telegram_id)
+        if run is None or run.alive:
+            return
+        await self._stop(run, delete_account=True)
+
+    async def unlink(self, user_id: int) -> bool:
+        """Останавливает клиент и удаляет аккаунт MAX.
+
+        Args:
+            user_id: telegram_user.id.
+
+        Returns:
+            False, если привязки не было.
+        """
+        account = await self._repository.get_max_account_by_user_id(user_id)
+        if account is None:
+            return False
+        run = self._runs.get(account.id)
+        if run is not None:
+            await self._stop(run, delete_account=True)
+        else:
+            await self._repository.delete_max_account(account.id)
+        log.info(self._tag, "аккаунт MAX отвязан", f"user={user_id}")
+        return True
+
+    def run_for(self, account_id: int) -> AccountRun | None:
+        """Живой клиент аккаунта, если он уже вошёл.
+
+        Args:
+            account_id: max_account.id.
+
+        Returns:
+            Прогон или None.
+        """
+        run = self._runs.get(account_id)
+        if run is None or not run.alive:
+            return None
+        return run
+
+    async def stop_all(self) -> None:
+        """Гасит всех клиентов при остановке процесса."""
+        runs = list(self._runs.values())
+        for run in runs:
+            run.stopping = True
+            if run.task is not None and not run.task.done():
+                run.task.cancel()
+        pending = [run.task for run in runs if run.task is not None]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        self._runs.clear()
+
+    def _start(self, account: MaxAccount, telegram_id: int, announce_link: bool) -> AccountRun:
+        """Создаёт клиент и ставит его крутиться в фоне.
+
+        Args:
+            account: Строка max_account.
+            telegram_id: Кому писать о сбоях.
+            announce_link: Сообщить об успешном входе. Для рестарта — нет.
+
+        Returns:
+            Прогон, уже лежащий в self._runs.
+        """
+        code_provider: BotSmsCodeProvider | None
+        password_provider: BotPasswordProvider | None
+        if announce_link:
+            code_provider = BotSmsCodeProvider()
+
+            async def ask_password(hint: str | None) -> None:
+                await self._events.password_required(telegram_id, hint)
+
+            password_provider = BotPasswordProvider(ask_password)
+            sms = code_provider
+            password = password_provider
+        else:
+            code_provider = None
+            password_provider = None
+            sms = RefusingCodeProvider()
+            password = RefusingCodeProvider()
+
+        store = DatabaseSessionStore(
+            account.id,
+            RepositorySessionBlob(self._repository, account.id),
+            self._cipher,
+        )
+        client = Client(
+            phone=account.phone,
+            session_name=f"account-{account.id}.db",
+            work_dir=self._settings.media_cache_dir,
+            extra_config=ExtraConfig(
+                store=store,
+                relogin=False,
+                telemetry=True,
+                log_level=self._settings.log_level.upper(),
+                password_max_attempts=3,
+            ),
+            sms_code_provider=sms,
+            password_provider=password,
+        )
+        run = AccountRun(
+            account_id=account.id,
+            user_id=account.user_id,
+            telegram_id=telegram_id,
+            phone=account.phone,
+            client=client,
+            task=None,
+            lock=asyncio.Lock(),
+            ready=asyncio.Event(),
+            announce_link=announce_link,
+            code_provider=code_provider,
+            password_provider=password_provider,
+        )
+        self._bind(run)
+        run.task = asyncio.create_task(self._run_client(run), name=f"max-{account.id}")
+        self._runs[account.id] = run
+        if not announce_link:
+            self._watch(run)
+        return run
+
+    def _bind(self, run: AccountRun) -> None:
+        """Вешает обработчики PyMax до start.
+
+        Args:
+            run: Прогон, чей клиент ещё не запущен.
+        """
+        client = run.client
+
+        async def on_start(started: Client) -> None:
+            await self._on_started(run, started)
+
+        async def on_message(message, started: Client) -> None:
+            await self._guard(
+                run,
+                lambda: self._bridge.forward_max_message(run.account_id, started, message),
+            )
+
+        async def on_edit(message, started: Client) -> None:
+            await self._guard(
+                run,
+                lambda: self._bridge.forward_max_edit(run.account_id, started, message),
+            )
+
+        async def on_delete(event, started: Client) -> None:
+            del started
+            await self._guard(
+                run,
+                lambda: self._bridge.forward_max_delete(
+                    run.account_id,
+                    event.chat_id,
+                    list(event.message_ids),
+                ),
+            )
+
+        client.on_start()(on_start)
+        client.on_message()(on_message)
+        client.on_message_edit()(on_edit)
+        client.on_message_delete()(on_delete)
+
+    async def _on_started(self, run: AccountRun, client: Client) -> None:
+        """После входа помечает аккаунт и догоняет пропущенное.
+
+        Args:
+            run: Текущий прогон.
+            client: Клиент, у которого уже есть me.
+        """
+        try:
+            async with run.lock:
+                profile = client.me.contact if client.me is not None else None
+                display_name = None
+                max_user_id = None
+                if profile is not None:
+                    max_user_id = profile.id
+                    display_name = profile.names[0].name if profile.names else None
+                await self._repository.activate_max_account(
+                    run.account_id,
+                    max_user_id,
+                    display_name,
+                )
+                await self._bridge.catch_up(run.account_id, client)
+            run.alive = True
+            log.info(self._tag, "MAX подключён", f"account={run.account_id}")
+            if run.announce_link:
+                user = await self._repository.get_user_by_id(run.user_id)
+                forum_bound = bool(user and user.forum_chat_id)
+                try:
+                    await self._events.link_succeeded(run.telegram_id, run.phone, forum_bound)
+                except Exception as error:
+                    log.error(self._tag, "не смог сообщить об успешном входе", error)
+        except Exception as error:
+            log.error(self._tag, "вход в MAX сорвался после соединения", error)
+            raise
+        finally:
+            run.ready.set()
+
+    async def _guard(self, run: AccountRun, factory) -> None:
+        """Ждёт окончания входа и обрабатывает событие под замком аккаунта.
+
+        Args:
+            run: Чей клиент.
+            factory: Корутина с работой.
+        """
+        await run.ready.wait()
+        if not run.alive:
+            return
+        async with run.lock:
+            await factory()
+
+    async def _run_client(self, run: AccountRun) -> None:
+        """Крутит client.start, пока его не остановят.
+
+        Args:
+            run: Прогон.
+        """
+        try:
+            await run.client.start()
+        finally:
+            with contextlib.suppress(Exception):
+                await run.client.close()
+
+    def _watch(self, run: AccountRun) -> None:
+        """Следит, не умер ли клиент, и пишет человеку, если это не наша остановка.
+
+        Args:
+            run: Прогон.
+        """
+
+        async def watch() -> None:
+            if run.task is None:
+                return
+            try:
+                await run.task
+            except asyncio.CancelledError:
+                return
+            except Exception as error:
+                log.error(self._tag, "клиент MAX остановился", f"account={run.account_id}", error)
+            if run.stopping:
+                return
+            self._runs.pop(run.account_id, None)
+            try:
+                if run.alive:
+                    await self._repository.mark_max_account_error(
+                        run.account_id,
+                        "соединение прервано",
+                    )
+                    await self._events.session_lost(run.telegram_id)
+                    return
+                if run.announce_link:
+                    await self._repository.delete_max_account(run.account_id)
+                    await self._events.link_failed(run.telegram_id)
+                    return
+                await self._repository.mark_max_account_error(run.account_id, "не удалось войти")
+                await self._events.session_lost(run.telegram_id)
+            except Exception as error:
+                log.error(self._tag, "не смог сообщить о сбое сессии", error)
+
+        asyncio.create_task(watch(), name=f"max-watch-{run.account_id}")
+
+    async def _stop(self, run: AccountRun, delete_account: bool) -> None:
+        """Останавливает клиент и по желанию удаляет строку.
+
+        Args:
+            run: Что остановить.
+            delete_account: Стереть max_account.
+        """
+        run.stopping = True
+        if run.task is not None and not run.task.done():
+            run.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await run.task
+        self._runs.pop(run.account_id, None)
+        if delete_account:
+            await self._repository.delete_max_account(run.account_id)
+
+    def _find(self, telegram_id: int) -> AccountRun | None:
+        """Ищет прогон человека.
+
+        Args:
+            telegram_id: Telegram ID.
+
+        Returns:
+            Прогон или None.
+        """
+        for run in self._runs.values():
+            if run.telegram_id == telegram_id:
+                return run
+        return None
