@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     session_encryption_key: str = ""
     telegram_webhook_url: str = ""
     telegram_webhook_secret: str = ""
+    proxy_user: str = ""
+    proxy_pass: str = ""
+    proxy_host: str = ""
+    dev_bind_host: str = "0.0.0.0"
+    dev_lan_host: str = ""
     telegram_web_app_url: str = ""
     init_data_max_age_seconds: int = 1800
     media_cache_dir: str = "/tmp/max-bridge-media"

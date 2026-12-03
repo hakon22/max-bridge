@@ -13,7 +13,9 @@ from app.models import Base
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Иначе fileConfig глушит уже настроенный лог приложения, и после миграции
+    # пропадают строки про polling и HTTP.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

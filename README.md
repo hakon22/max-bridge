@@ -25,13 +25,19 @@
 - PostgreSQL
 - ffmpeg в образе уже есть (длительность голосовых считаем сами, перекодировать не нужно)
 
-## Локально
+## Локальный запуск
+
+Нужны Python 3.12, токен бота и свой `TELEGRAM_ADMIN_ID`. Postgres можно поднять отдельно или вместе с приложением через Docker. Режим берётся из `ENVIRONMENT`: локально оставьте `development`. Тогда процесс сам снимет webhook и заберёт апдейты long polling. `TELEGRAM_WEBHOOK_URL` и `TELEGRAM_WEBHOOK_SECRET` локально не нужны. Прокси к Telegram необязателен: пустые `PROXY_USER`, `PROXY_PASS` и `PROXY_HOST` означают прямое соединение.
+
+### Без Docker
+
+Postgres должен слушать `localhost:54329` с базой из `.env.example`, либо поправьте `DATABASE_URL`.
 
 ```bash
 cp .env.example .env
 ```
 
-В `.env` нужны токен бота и ключ сессий:
+В `.env` заполните `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ADMIN_ID` и ключ сессий:
 
 ```bash
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
@@ -45,9 +51,20 @@ python -m app.migrate
 python -m app.main
 ```
 
-Порт по умолчанию — **3020**. Проверка: `http://localhost:3020/api/health`.
+Порт по умолчанию — **3020**. Проверка: `http://localhost:3020/api/health`. В логе будет строка `Telegram long polling`. Если задать `DEV_LAN_HOST` своим адресом в Wi-Fi, рядом появится URL, который открывается с телефона. `DEV_BIND_HOST` меняет адрес, на котором слушает этот запуск. По умолчанию `0.0.0.0`.
 
-Пока `TELEGRAM_WEBHOOK_URL` пустой, бот забирает апдейты long polling. Так и надо на своей машине.
+Миграции при `python -m app.main` применяются ещё раз сами, повторный `app.migrate` не обязателен.
+
+### Docker
+
+Поднимает Postgres на порту **54329** и приложение на **3020**. `DATABASE_URL` из `.env` перекрывается адресом сервиса `postgres`, `ENVIRONMENT` принудительно `development`, поэтому внутри контейнера тоже polling. Файл `.env` всё равно нужен: оттуда берутся токен, id администратора и ключ сессий. Миграции прогоняются при старте процесса.
+
+```bash
+cp .env.example .env
+docker compose -f docker-compose.dev.yml up --build
+```
+
+Проверка та же: `http://localhost:3020/api/health`. Остановить: `docker compose -f docker-compose.dev.yml down`.
 
 Проверки без настоящих аккаунтов:
 
@@ -56,26 +73,21 @@ make lint
 make test
 ```
 
-## Docker для разработки
-
-Поднимает Postgres на порту **54329** и приложение на **3020**. `DATABASE_URL` из `.env` перекрывается адресом сервиса `postgres`.
-
-```bash
-docker compose -f docker-compose.dev.yml up --build
-```
-
 ## Переменные окружения
 
 | Переменная | Назначение |
 |------------|------------|
 | `PORT` | HTTP-порт, по умолчанию 3020 |
-| `ENVIRONMENT` | `development` или `production` |
+| `ENVIRONMENT` | `development` — long polling. `production` — webhook, без URL и секрета процесс не стартует |
 | `DATABASE_URL` | PostgreSQL. `postgresql://` тоже подходит |
 | `TELEGRAM_BOT_TOKEN` | Токен BotFather |
 | `TELEGRAM_ADMIN_ID` | Обязательный числовой Telegram ID администратора. Без него процесс не запускается. Этот id нельзя убрать командой |
 | `SESSION_ENCRYPTION_KEY` | Ключ Fernet. Им шифруется сессия MAX в базе |
-| `TELEGRAM_WEBHOOK_URL` | Пусто — long polling. На сервере: `https://max.am-projects.ru/api/telegram/webhook` |
-| `TELEGRAM_WEBHOOK_SECRET` | Секрет webhook, любая длинная строка |
+| `TELEGRAM_WEBHOOK_URL` | Только production: `https://max.am-projects.ru/api/telegram/webhook` |
+| `TELEGRAM_WEBHOOK_SECRET` | Только production. Заголовок `X-Telegram-Bot-Api-Secret-Token` |
+| `PROXY_USER`, `PROXY_PASS`, `PROXY_HOST` | Необязательный HTTPS-прокси к Bot API. Работает, если заполнены все три |
+| `DEV_BIND_HOST` | Адрес локального `python -m app.main`. В production не используется |
+| `DEV_LAN_HOST` | Необязательный IP в локальной сети, чтобы увидеть его в логе |
 | `TELEGRAM_WEB_APP_URL` | Пока пусто. На втором этапе — URL Mini App, бот повесит кнопку администратору |
 | `INIT_DATA_MAX_AGE_SECONDS` | Сколько секунд жива подпись Mini App, по умолчанию 1800 |
 | `MEDIA_CACHE_DIR` | Временные файлы |
@@ -205,7 +217,7 @@ server {
 | `SERVER_USER` | Пользователь SSH |
 | `MAX_BRIDGE_SSH_PRIVATE_KEY` | Ключ деплоя |
 
-На сервере в `.env`: `ENVIRONMENT=production`, `TELEGRAM_ADMIN_ID`, `TELEGRAM_WEBHOOK_URL=https://max.am-projects.ru/api/telegram/webhook`, `TELEGRAM_WEBHOOK_SECRET`, `DATABASE_URL` на местный Postgres, токен бота и ключ сессий.
+На сервере в `.env`: `ENVIRONMENT=production`, `TELEGRAM_ADMIN_ID`, `TELEGRAM_WEBHOOK_URL=https://max.am-projects.ru/api/telegram/webhook`, `TELEGRAM_WEBHOOK_SECRET` (без него процесс не стартует), `DATABASE_URL` на местный Postgres, токен бота и ключ сессий. Если до `api.telegram.org` нужен прокси, те же `PROXY_USER`, `PROXY_PASS`, `PROXY_HOST`, что у am-projects: пустые — бот ходит напрямую, заполнены все три — и методы, и скачивание файлов идут через HTTPS-прокси.
 
 Пуш в `production` (или ручной запуск workflow) собирает образ `<DOCKER_USERNAME>/max-bridge:latest` и делает `docker compose up -d`.
 

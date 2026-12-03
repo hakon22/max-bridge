@@ -4,6 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 
 from aiogram import Bot, Dispatcher
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.fsm.storage.memory import MemoryStorage
 from fastapi import APIRouter, FastAPI
 
@@ -20,6 +21,13 @@ from app.max_runtime.manager import MaxManager
 from app.media_cache import MediaCache
 from app.migrate import upgrade_database_async
 from app.repository import Repository
+from app.telegram_session import TelegramHttpSession
+from app.telegram_setup import (
+    TelegramReceiveMode,
+    TelegramStartup,
+    http_bind_host,
+    prepare_telegram_startup,
+)
 
 
 def create_app(settings: Settings, *, start_runtime: bool = True) -> FastAPI:
@@ -70,49 +78,37 @@ async def lifespan(app: FastAPI):
     manager: MaxManager | None = None
     bot: Bot | None = None
 
-    if settings.telegram_bot_token and cipher is not None:
-        bot = Bot(token=settings.telegram_bot_token)
-        storage = MemoryStorage()
-        dispatcher = Dispatcher(storage=storage)
-        me = await bot.get_me()
-        context.bot = bot
-        context.storage = storage
-        context.bot_id = me.id
-        bridge = Bridge(repository, bot, settings, MediaCache(settings.media_cache_dir))
-        manager = MaxManager(
-            repository,
-            settings,
-            bridge,
-            cipher,
-            UserNotifier(bot, storage, me.id),
-        )
-        context.bridge = bridge
-        context.max_manager = manager
-        register_handlers(dispatcher, context)
-        await setup_bot_commands(bot, settings)
-        await manager.restore_all()
-        if settings.telegram_webhook_url.strip():
-            await bot.set_webhook(
-                settings.telegram_webhook_url.strip(),
-                secret_token=settings.telegram_webhook_secret or None,
-                drop_pending_updates=False,
-            )
-            app.state.dispatcher = dispatcher
-            log.info("Server", "Telegram webhook", settings.telegram_webhook_url.strip())
-        else:
-            await bot.delete_webhook(drop_pending_updates=False)
-            app.state.polling = asyncio.create_task(
-                dispatcher.start_polling(bot, handle_signals=False)
-            )
-            log.info("Server", "Telegram long polling")
-    else:
-        log.warning(
-            "Server",
-            "бот не запущен: нужен TELEGRAM_BOT_TOKEN и SESSION_ENCRYPTION_KEY",
-        )
-
-    log.info("Server", "HTTP слушает", f"port={settings.port}")
     try:
+        if settings.telegram_bot_token.strip():
+            startup = prepare_telegram_startup(settings)
+            if cipher is None:
+                log.warning("Server", "бот не запущен: нужен SESSION_ENCRYPTION_KEY")
+            else:
+                bot = _bot(settings.telegram_bot_token, startup.proxy_url)
+                storage = MemoryStorage()
+                dispatcher = Dispatcher(storage=storage)
+                me = await bot.get_me()
+                context.bot = bot
+                context.storage = storage
+                context.bot_id = me.id
+                bridge = Bridge(repository, bot, settings, MediaCache(settings.media_cache_dir))
+                manager = MaxManager(
+                    repository,
+                    settings,
+                    bridge,
+                    cipher,
+                    UserNotifier(bot, storage, me.id),
+                )
+                context.bridge = bridge
+                context.max_manager = manager
+                register_handlers(dispatcher, context)
+                await setup_bot_commands(bot, settings)
+                await manager.restore_all()
+                await _open_updates(bot, dispatcher, startup, app)
+        else:
+            log.warning("Server", "бот не запущен: нужен TELEGRAM_BOT_TOKEN")
+
+        _log_http(settings)
         yield
     finally:
         polling = app.state.polling
@@ -125,6 +121,65 @@ async def lifespan(app: FastAPI):
         if bot is not None:
             await bot.session.close()
         await engine.dispose()
+
+
+def _bot(token: str, proxy: str | None) -> Bot:
+    """Создаёт бота. Прокси, если он есть, закрывает и методы, и скачивание файлов.
+
+    Args:
+        token: Токен BotFather.
+        proxy: URL HTTPS-прокси или None.
+
+    Returns:
+        Бот с общей aiohttp-сессией.
+    """
+    session = TelegramHttpSession(proxy) if proxy else AiohttpSession()
+    if proxy:
+        log.info("Server", "Telegram через HTTPS-прокси")
+    else:
+        log.info("Server", "Telegram без прокси")
+    return Bot(token=token, session=session)
+
+
+async def _open_updates(
+    bot: Bot,
+    dispatcher: Dispatcher,
+    startup: TelegramStartup,
+    app: FastAPI,
+) -> None:
+    """В development снимает webhook и включает polling. В production ставит webhook.
+
+    Args:
+        bot: Уже проверенный get_me бот.
+        dispatcher: Диспетчер с обработчиками.
+        startup: Режим и секрет.
+        app: Сюда кладётся диспетчер или задача polling.
+    """
+    if startup.mode == TelegramReceiveMode.POLLING:
+        await bot.delete_webhook(drop_pending_updates=False)
+        app.state.polling = asyncio.create_task(dispatcher.start_polling(bot, handle_signals=False))
+        log.info("Server", "Telegram long polling")
+        return
+    await bot.set_webhook(
+        startup.webhook_url,
+        secret_token=startup.webhook_secret,
+        drop_pending_updates=False,
+    )
+    app.state.dispatcher = dispatcher
+    log.info("Server", "Telegram webhook", startup.webhook_url)
+
+
+def _log_http(settings: Settings) -> None:
+    """Пишет, куда открыт HTTP. В development добавляет адрес в локальной сети.
+
+    Args:
+        settings: Порт и необязательный DEV_LAN_HOST.
+    """
+    log.info("Server", "HTTP слушает", f"http://localhost:{settings.port}")
+    lan_host = settings.dev_lan_host.strip()
+    if settings.is_production() or not lan_host:
+        return
+    log.info("Server", "LAN", f"http://{lan_host}:{settings.port}")
 
 
 def _cipher(settings: Settings) -> SessionCipher | None:
@@ -159,7 +214,7 @@ def main() -> None:
     settings = get_settings()
     uvicorn.run(
         create_app(settings),
-        host="0.0.0.0",
+        host=http_bind_host(settings),
         port=settings.port,
     )
 

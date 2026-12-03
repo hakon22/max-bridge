@@ -22,6 +22,7 @@ services:
     environment:
       DATABASE_URL: postgresql://max_bridge:max_bridge@postgres:5432/max_bridge
       PORT: "3020"
+      ENVIRONMENT: development
     ports:
       - "3020:3020"
     depends_on:
