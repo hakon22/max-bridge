@@ -72,7 +72,7 @@ docker compose -f docker-compose.dev.yml up --build
 | `ENVIRONMENT` | `development` или `production` |
 | `DATABASE_URL` | PostgreSQL. `postgresql://` тоже подходит |
 | `TELEGRAM_BOT_TOKEN` | Токен BotFather |
-| `TELEGRAM_ADMIN_ID` | Администратор. По умолчанию `1332044796`. Его нельзя убрать командой |
+| `TELEGRAM_ADMIN_ID` | Обязательный числовой Telegram ID администратора. Без него процесс не запускается. Этот id нельзя убрать командой |
 | `SESSION_ENCRYPTION_KEY` | Ключ Fernet. Им шифруется сессия MAX в базе |
 | `TELEGRAM_WEBHOOK_URL` | Пусто — long polling. На сервере: `https://max.am-projects.ru/api/telegram/webhook` |
 | `TELEGRAM_WEBHOOK_SECRET` | Секрет webhook, любая длинная строка |
@@ -205,7 +205,7 @@ server {
 | `SERVER_USER` | Пользователь SSH |
 | `MAX_BRIDGE_SSH_PRIVATE_KEY` | Ключ деплоя |
 
-На сервере в `.env`: `ENVIRONMENT=production`, `TELEGRAM_WEBHOOK_URL=https://max.am-projects.ru/api/telegram/webhook`, `TELEGRAM_WEBHOOK_SECRET`, `DATABASE_URL` на местный Postgres, токен бота и ключ сессий.
+На сервере в `.env`: `ENVIRONMENT=production`, `TELEGRAM_ADMIN_ID`, `TELEGRAM_WEBHOOK_URL=https://max.am-projects.ru/api/telegram/webhook`, `TELEGRAM_WEBHOOK_SECRET`, `DATABASE_URL` на местный Postgres, токен бота и ключ сессий.
 
 Пуш в `production` (или ручной запуск workflow) собирает образ `<DOCKER_USERNAME>/max-bridge:latest` и делает `docker compose up -d`.
 
