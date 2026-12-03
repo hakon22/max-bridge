@@ -27,11 +27,7 @@
 
 ## Локальный запуск
 
-Нужны Python 3.12, токен бота и свой `TELEGRAM_ADMIN_ID`. Postgres можно поднять отдельно или вместе с приложением через Docker. Режим берётся из `ENVIRONMENT`: локально оставьте `development`. Тогда процесс сам снимет webhook и заберёт апдейты long polling. `TELEGRAM_WEBHOOK_URL` и `TELEGRAM_WEBHOOK_SECRET` локально не нужны. Прокси к Telegram необязателен: пустые `PROXY_USER`, `PROXY_PASS` и `PROXY_HOST` означают прямое соединение.
-
-### Без Docker
-
-Postgres должен слушать `localhost:54329` с базой из `.env.example`, либо поправьте `DATABASE_URL`.
+Бэкенд и фронт — два процесса. Нужны Python 3.12, Node.js 22, токен бота и свой `TELEGRAM_ADMIN_ID`. Postgres слушает `localhost:54329`, как в `.env.example`. `TELEGRAM_WEBHOOK_URL` и `TELEGRAM_WEBHOOK_SECRET` локально не нужны. Прокси к Telegram необязателен: пустые `PROXY_USER`, `PROXY_PASS` и `PROXY_HOST` означают прямое соединение.
 
 ```bash
 cp .env.example .env
@@ -47,31 +43,27 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 python -m venv .venv
 . .venv/bin/activate
 pip install -e ".[dev]"
-python -m app.migrate
-python -m app.main
+npm install --prefix web
 ```
 
-Порт по умолчанию — **3020**. Проверка: `http://localhost:3020/api/health`. В логе будет строка `Telegram long polling`. Если задать `DEV_LAN_HOST` своим адресом в Wi-Fi, рядом появится URL, который открывается с телефона. `DEV_BIND_HOST` меняет адрес, на котором слушает этот запуск. По умолчанию `0.0.0.0`.
-
-Миграции при `python -m app.main` применяются ещё раз сами, повторный `app.migrate` не обязателен.
-
-### Docker
-
-Поднимает Postgres на порту **54329** и приложение на **3020**. `DATABASE_URL` из `.env` перекрывается адресом сервиса `postgres`, `ENVIRONMENT` принудительно `development`, поэтому внутри контейнера тоже polling. Файл `.env` всё равно нужен: оттуда берутся токен, id администратора и ключ сессий. Миграции прогоняются при старте процесса.
+Дальше из активированного окружения:
 
 ```bash
-cp .env.example .env
-docker compose -f docker-compose.dev.yml up --build
+make db
+make migrate
+make api
+make web
 ```
 
-Проверка та же: `http://localhost:3020/api/health`. Остановить: `docker compose -f docker-compose.dev.yml down`.
+`make db` поднимает только Postgres из `docker-compose.dev.yml` (порт **54329**) и ждёт, пока он ответит. Если база уже есть, эту команду можно пропустить. `make migrate` применяет миграции. `make api` запускает бэкенд с `ENVIRONMENT=development`: webhook снимается, апдейты идут long polling, правка кода в `app/` перезапускает процесс. Порт по умолчанию — **3020**, проверка `http://localhost:3020/api/health`. В логе будет строка `Telegram long polling`. Если задать `DEV_LAN_HOST` своим адресом в Wi-Fi, рядом появится URL, который открывается с телефона. `DEV_BIND_HOST` меняет адрес, на котором слушает этот запуск. По умолчанию `0.0.0.0`. При старте миграции применяются ещё раз сами.
 
-Проверки без настоящих аккаунтов:
+`make web` — Vite для `web/`, порт **3021**, `http://localhost:3021`. Это отдельный процесс. Сейчас там заглушка Mini App, чата ещё нет.
 
-```bash
-make lint
-make test
-```
+Остановить Postgres: `docker compose -f docker-compose.dev.yml down`.
+
+Проверки без настоящих аккаунтов: `make check` (ruff и тесты). По отдельности — `make lint` и `make test`.
+
+Контейнер целиком, вместе с приложением, по-прежнему `docker compose -f docker-compose.dev.yml up --build`. Там `ENVIRONMENT` тоже `development`. Для обычной работы удобнее `make api` и `make web`.
 
 ## Переменные окружения
 
@@ -222,7 +214,7 @@ server {
 
 Запросы на `main` и pull request только гоняют тесты, на сервер ничего не выкладывают.
 
-`Dockerfile.web` и `web/` — пустая статика на будущее. В боевой compose её нет. Когда появится Mini App, его можно собрать отдельным nginx-контейнером по той же схеме, что `Dockerfile.web` в telegram-chat, либо отдавать тем же доменом.
+`web/` — Vite-заготовка Mini App, локально `make web` (порт 3021). `Dockerfile.web` собирает её в nginx, как `Dockerfile.web` в telegram-chat. В боевой compose этого сервиса пока нет.
 
 ## Второй этап, Mini App
 

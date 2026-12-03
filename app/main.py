@@ -207,15 +207,38 @@ def create_production_app() -> FastAPI:
     return create_app(settings, start_runtime=True)
 
 
+def serve_with_reload(settings: Settings) -> bool:
+    """В development процесс перечитывает код. На сервере этого нет.
+
+    Args:
+        settings: Окружение.
+
+    Returns:
+        True, если uvicorn должен следить за каталогом app.
+    """
+    return not settings.is_production()
+
+
 def main() -> None:
-    """Локальный запуск без отдельной команды uvicorn."""
+    """Локальный запуск. В development код перечитывается сам.
+
+    Returns:
+        Ничего.
+    """
     import uvicorn
 
     settings = get_settings()
+    reload = serve_with_reload(settings)
+    options: dict[str, object] = {}
+    if reload:
+        options["reload_dirs"] = ["app"]
     uvicorn.run(
-        create_app(settings),
+        "app.main:create_production_app",
+        factory=True,
         host=http_bind_host(settings),
         port=settings.port,
+        reload=reload,
+        **options,
     )
 
 

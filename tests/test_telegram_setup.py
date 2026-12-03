@@ -1,6 +1,7 @@
 import pytest
 
 from app.config import Settings, SettingsError
+from app.main import serve_with_reload
 from app.telegram_session import TelegramHttpSession, _attach_proxy
 from app.telegram_setup import (
     TelegramReceiveMode,
@@ -19,6 +20,11 @@ def _settings(**overrides: object) -> Settings:
     }
     values.update(overrides)
     return Settings(**values)
+
+
+def test_development_reloads_and_production_does_not() -> None:
+    assert serve_with_reload(_settings()) is True
+    assert serve_with_reload(_settings(environment="production")) is False
 
 
 def test_development_polls_even_when_webhook_url_is_set() -> None:

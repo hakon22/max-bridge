@@ -13,3 +13,5 @@ build/
 .vscode/
 *.log
 media-cache/
+web/node_modules/
+web/dist/

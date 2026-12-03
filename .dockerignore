@@ -11,3 +11,5 @@ tests
 .idea
 .vscode
 media-cache
+web/node_modules
+web/dist
