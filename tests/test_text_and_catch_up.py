@@ -1,4 +1,13 @@
-from app.catch_up import SyncItem, select_missed_messages
+import app.delivery.bridge as bridge_module
+from app.catch_up import (
+    SyncItem,
+    advanced_cursor,
+    next_history_from_time,
+    page_reached_cursor,
+    select_missed_messages,
+)
+from app.constants import HISTORY_PAGE_SIZE
+from app.delivery.bridge import Bridge
 from app.text_chunks import split_text
 
 
@@ -9,29 +18,102 @@ def test_split_text_respects_the_limit() -> None:
 
 
 def test_first_link_cursor_means_nothing_to_forward() -> None:
-    # Курсор уже стоит на последнем сообщении — досылать нечего.
-    chosen, truncated = select_missed_messages(
+    chosen = select_missed_messages(
         [SyncItem(1, 10, 7), SyncItem(2, 11, 8)],
         last_sync_message_id=2,
         own_sender_id=7,
-        limit=10,
     )
     assert chosen == []
-    assert truncated is False
 
 
-def test_own_messages_are_not_forwarded_and_limit_keeps_the_newest() -> None:
+def test_missed_messages_keep_every_foreign_one_in_time_order() -> None:
     messages = [
-        SyncItem(1, 10, 99),
-        SyncItem(2, 11, 5),
-        SyncItem(3, 12, 5),
         SyncItem(4, 13, 8),
+        SyncItem(1, 10, 99),
+        SyncItem(3, 12, 5),
+        SyncItem(2, 11, 5),
     ]
-    chosen, truncated = select_missed_messages(
+    chosen = select_missed_messages(
         messages,
         last_sync_message_id=0,
         own_sender_id=8,
-        limit=2,
     )
-    assert [item.message_id for item in chosen] == [2, 3]
-    assert truncated is True
+    assert [item.message_id for item in chosen] == [1, 2, 3]
+
+
+def test_cursor_does_not_jump_over_a_message_that_is_not_delivered_yet() -> None:
+    pending = [1, 2, 3]
+    assert advanced_cursor(0, pending, {1}) == 1
+    assert advanced_cursor(0, pending, {3}) == 0
+    assert advanced_cursor(0, pending, {1, 3}) == 1
+    assert advanced_cursor(0, pending, {1, 2, 3}) == 3
+
+
+def test_history_pages_until_the_cursor_and_not_by_a_count_cap() -> None:
+    full_page = list(range(200, 200 + HISTORY_PAGE_SIZE))
+    assert page_reached_cursor(full_page, last_sync=10) is False
+    full_page_at_cursor = list(range(10, 10 + HISTORY_PAGE_SIZE))
+    assert page_reached_cursor(full_page_at_cursor, last_sync=10) is True
+    short_page = list(range(HISTORY_PAGE_SIZE - 1))
+    assert page_reached_cursor(short_page, last_sync=0) is True
+    assert next_history_from_time(1_700_000_000, None) == 1_700_000_000_000
+    assert next_history_from_time(5_000, 5_000) == 4_999
+    assert next_history_from_time(1, 1) is None
+
+
+class _HistoryMessage:
+    def __init__(self, message_id: int, time: int) -> None:
+        self.id = message_id
+        self.time = time
+
+
+class _HistoryClient:
+    def __init__(self, pages: list[list[_HistoryMessage]]) -> None:
+        self._pages = pages
+        self.calls = 0
+
+    async def fetch_history(self, chat_id: int, backward: int, from_time: int | None = None):
+        assert backward == HISTORY_PAGE_SIZE
+        page = self._pages[self.calls]
+        self.calls += 1
+        return page
+
+
+async def test_history_loader_keeps_paging_until_the_cursor() -> None:
+    page_size = HISTORY_PAGE_SIZE
+    pages = [
+        [_HistoryMessage(message_id, 3_000_000 + message_id) for message_id in range(150, 100, -1)],
+        [_HistoryMessage(message_id, 2_000_000 + message_id) for message_id in range(100, 50, -1)],
+        [_HistoryMessage(message_id, 1_000_000 + message_id) for message_id in range(50, 0, -1)],
+    ]
+    assert len(pages[0]) == page_size
+    client = _HistoryClient(pages)
+    history = await Bridge(None, None, None, None)._load_history(client, chat_id=7, last_sync=40)
+    loaded = {item.id for item in history}
+    assert 150 in loaded
+    assert 41 in loaded
+    assert 40 in loaded
+    assert client.calls == 3
+
+
+class _CursorRepository:
+    def __init__(self) -> None:
+        self.seen: list[int] = []
+
+    async def mark_seen(self, chat_row_id: int, message_id: int) -> None:
+        self.seen.append(message_id)
+
+
+async def test_catch_up_stops_on_the_message_telegram_did_not_accept(monkeypatch) -> None:
+    monkeypatch.setattr(bridge_module, "CATCH_UP_SEND_DELAY_SECONDS", 0)
+    repository = _CursorRepository()
+    bridge = Bridge(repository, None, None, None)
+
+    async def forward(account_id, client, message, *, advance_cursor=True):
+        return message.id != 2
+
+    bridge.forward_max_message = forward
+    history = [_HistoryMessage(1, 1), _HistoryMessage(2, 2), _HistoryMessage(3, 3)]
+    chosen = [SyncItem(1, 1, 5), SyncItem(2, 2, 5), SyncItem(3, 3, 5)]
+    await bridge._deliver_missed(1, None, 9, 0, history, chosen)
+    assert repository.seen == [1]

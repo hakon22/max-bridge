@@ -35,7 +35,6 @@ class Settings(BaseSettings):
     telegram_web_app_url: str = ""
     init_data_max_age_seconds: int = 1800
     media_cache_dir: str = "/tmp/max-bridge-media"
-    catch_up_limit: int = 100
     log_level: str = "INFO"
     log_dir: str = "/srv/logs"
 

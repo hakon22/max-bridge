@@ -23,9 +23,17 @@ from pymax.types.domain import (
 )
 from pymax.types.domain.enums import LinkType
 
-from app.catch_up import SyncItem, select_missed_messages
+from app.catch_up import (
+    SyncItem,
+    advanced_cursor,
+    next_history_from_time,
+    page_reached_cursor,
+    select_missed_messages,
+)
 from app.config import Settings
 from app.constants import (
+    CATCH_UP_SEND_DELAY_SECONDS,
+    HISTORY_PAGE_SIZE,
     MEDIA_SIZE_LIMIT_BYTES,
     TELEGRAM_CAPTION_LIMIT,
     TELEGRAM_TEXT_LIMIT,
@@ -60,7 +68,7 @@ class Bridge:
         Args:
             repository: Служебные таблицы.
             bot: Уже созданный бот.
-            settings: Лимит догонки и прочее.
+            settings: Каталог кэша и прочие параметры процесса.
             cache: Куда класть временные файлы.
         """
         self._repository = repository
@@ -98,37 +106,83 @@ class Bridge:
             except Exception as error:
                 log.error(self._tag, "не прочиталась история", f"chat={chat.id}", error)
                 continue
-            chosen, truncated = select_missed_messages(
+            chosen = select_missed_messages(
                 [SyncItem(item.id, item.time, item.sender) for item in history],
                 cursor,
                 me,
-                self._settings.catch_up_limit,
             )
-            if truncated:
-                await self._tell_owner(
-                    account_id,
-                    f"В чате «{title}» за время простоя было больше "
-                    f"{self._settings.catch_up_limit} сообщений. Показываю последние.",
+            await self._deliver_missed(account_id, client, row.id, cursor, history, chosen)
+
+    async def _deliver_missed(
+        self,
+        account_id: int,
+        client: Client,
+        chat_row_id: int,
+        cursor: int,
+        history: list[MaxMessage],
+        chosen: list[SyncItem],
+    ) -> None:
+        """Шлёт пропущенное по порядку и двигает курсор только по закрытой цепочке.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент MAX.
+            chat_row_id: max_chat.id.
+            cursor: Курсор на начало догонки.
+            history: Страницы истории, из которых взяты сообщения.
+            chosen: Что слать, уже по времени.
+        """
+        by_id = {item.id: item for item in history}
+        pending_ids = [item.message_id for item in chosen]
+        resolved: set[int] = set()
+        for index, item in enumerate(chosen):
+            if index > 0:
+                await asyncio.sleep(CATCH_UP_SEND_DELAY_SECONDS)
+            message = by_id.get(item.message_id)
+            if message is None:
+                break
+            delivered = await self.forward_max_message(
+                account_id,
+                client,
+                message,
+                advance_cursor=False,
+            )
+            if not delivered:
+                log.warning(
+                    self._tag,
+                    "догон остановился, курсор не перескочил сообщение",
+                    f"max_message={item.message_id}",
                 )
-            by_id = {item.id: item for item in history}
-            for item in chosen:
-                await self.forward_max_message(account_id, client, by_id[item.message_id])
+                break
+            resolved.add(item.message_id)
+            new_cursor = advanced_cursor(cursor, pending_ids, resolved)
+            if new_cursor > cursor:
+                await self._repository.mark_seen(chat_row_id, new_cursor)
+                cursor = new_cursor
 
     async def forward_max_message(
         self,
         account_id: int,
         client: Client,
         message: MaxMessage,
-    ) -> None:
+        *,
+        advance_cursor: bool = True,
+    ) -> bool:
         """Кладёт входящее сообщение MAX в тему форума.
 
         Args:
             account_id: max_account.id.
             client: Клиент, из которого пришло событие.
             message: Сообщение PyMax.
+            advance_cursor: False на догоне: курсор двигает вызывающий код,
+                чтобы не перескочить ещё не отправленное.
+
+        Returns:
+            True, если сообщение закрыто: ушло в Telegram, уже было там,
+            своё или пустое. False — отправка не удалась, курсор трогать нельзя.
         """
         if message.chat_id is None:
-            return
+            return True
         chat = _find_chat(client, message.chat_id)
         title = (
             _chat_title(client, chat)
@@ -143,23 +197,23 @@ class Bridge:
             chat_type,
         )
         if row.last_sync_message_id is not None and message.id <= row.last_sync_message_id:
-            return
+            return True
         if await self._repository.has_message_link(row.id, message.id):
-            await self._repository.mark_seen(row.id, message.id)
-            return
+            await self._note_seen(row.id, message.id, advance_cursor)
+            return True
         if message.sender is not None and message.sender == _own_id(client):
-            await self._repository.mark_seen(row.id, message.id)
-            return
+            await self._note_seen(row.id, message.id, advance_cursor)
+            return True
 
         body = _compose_body(message, client, chat_type)
         if not body and not _file_attaches(message):
-            await self._repository.mark_seen(row.id, message.id)
-            return
+            await self._note_seen(row.id, message.id, advance_cursor)
+            return True
 
         reply_to = await self._reply_target(row.id, message)
         user = await self._owner(account_id)
         if user is None:
-            return
+            return False
         silent = row.notifications_muted
         try:
             sent = await self._deliver(
@@ -173,9 +227,9 @@ class Bridge:
             )
         except Exception as error:
             log.error(self._tag, "не ушло в Telegram", f"max_message={message.id}", error)
-            return
+            return False
         if not sent:
-            return
+            return False
         chat_id, message_ids = sent
         await self._repository.add_message_links(
             row.id,
@@ -184,7 +238,19 @@ class Bridge:
             message_ids,
             MessageDirection.INCOMING,
         )
-        await self._repository.mark_seen(row.id, message.id)
+        await self._note_seen(row.id, message.id, advance_cursor)
+        return True
+
+    async def _note_seen(self, chat_row_id: int, message_id: int, advance_cursor: bool) -> None:
+        """Двигает курсор, если это обычная доставка, а не шаг догонки.
+
+        Args:
+            chat_row_id: max_chat.id.
+            message_id: id сообщения MAX.
+            advance_cursor: False, пока догон сам собирает непрерывную цепочку.
+        """
+        if advance_cursor:
+            await self._repository.mark_seen(chat_row_id, message_id)
 
     async def forward_max_edit(self, account_id: int, client: Client, message: MaxMessage) -> None:
         """Правит уже пересланный текст, если пара id сохранилась.
@@ -799,23 +865,8 @@ class Bridge:
             return None
         return await self._repository.get_user_by_id(account.user_id)
 
-    async def _tell_owner(self, account_id: int, text: str) -> None:
-        """Пишет служебную фразу в личку, без текста чужих сообщений.
-
-        Args:
-            account_id: max_account.id.
-            text: Что сказать.
-        """
-        user = await self._owner(account_id)
-        if user is None:
-            return
-        try:
-            await self._bot.send_message(user.telegram_id, text)
-        except TelegramBadRequest as error:
-            log.warning(self._tag, "служебное сообщение не ушло", error)
-
     async def _load_history(self, client: Client, chat_id: int, last_sync: int) -> list[MaxMessage]:
-        """Листает историю, пока не дойдёт до курсора или не упрётся в несколько страниц.
+        """Листает историю, пока страница не дойдёт до курсора.
 
         Args:
             client: Клиент MAX.
@@ -826,23 +877,31 @@ class Bridge:
             Сообщения без гарантии порядка. Порядок наводит select_missed_messages.
         """
         collected: list[MaxMessage] = []
-        cursor: int | None = None
-        for _ in range(6):
-            batch = await client.fetch_history(chat_id, backward=50, from_time=cursor)
-            if not batch:
+        seen: set[int] = set()
+        from_time: int | None = None
+        while True:
+            batch = await client.fetch_history(
+                chat_id,
+                backward=HISTORY_PAGE_SIZE,
+                from_time=from_time,
+            )
+            fresh = [item for item in batch if item.id not in seen]
+            if not fresh:
                 break
-            collected.extend(batch)
+            for item in fresh:
+                seen.add(item.id)
+            collected.extend(fresh)
+            if page_reached_cursor([item.id for item in batch], last_sync):
+                break
             oldest = min(batch, key=lambda item: (item.time, item.id))
-            if oldest.id <= last_sync or len(batch) < 50:
+            next_from = next_history_from_time(oldest.time, from_time)
+            if next_from is None:
                 break
-            next_cursor = oldest.time if oldest.time > 10_000_000_000 else oldest.time * 1000
-            if cursor is not None and next_cursor >= cursor:
-                break
-            cursor = next_cursor
+            from_time = next_from
         return collected
 
     async def _call(self, factory):
-        """Повторяет вызов Telegram, если упёрлись в flood limit.
+        """Повторяет вызов Telegram, пока flood limit не отпустит.
 
         Args:
             factory: Функция без аргументов, возвращающая корутину.
@@ -850,11 +909,16 @@ class Bridge:
         Returns:
             Результат вызова.
         """
-        try:
-            return await factory()
-        except TelegramRetryAfter as error:
-            await asyncio.sleep(error.retry_after + 0.5)
-            return await factory()
+        while True:
+            try:
+                return await factory()
+            except TelegramRetryAfter as error:
+                log.warning(
+                    self._tag,
+                    "Telegram просит подождать",
+                    f"retry_after={error.retry_after}",
+                )
+                await asyncio.sleep(error.retry_after + 0.5)
 
 
 def _target(
