@@ -1,0 +1,12 @@
+# Сервер. Postgres уже стоит на хосте, поэтому сеть контейнера — host,
+# и DATABASE_URL с localhost доходит до него так же, как у am-projects.
+services:
+  app:
+    image: ${DOCKER_USERNAME}/max-bridge:latest
+    network_mode: host
+    env_file: .env
+    volumes:
+      - /srv/logs:/srv/logs
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+    restart: unless-stopped

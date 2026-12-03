@@ -1,0 +1,15 @@
+.git
+.venv
+venv
+**/__pycache__
+.pytest_cache
+.ruff_cache
+.env
+*.md
+!README.md
+tests
+.idea
+.vscode
+media-cache
+web/node_modules
+web/dist

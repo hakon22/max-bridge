@@ -1,0 +1,1208 @@
+"""Доставка сообщений. Текст переписки в базу не пишется, на диске файл живёт до конца отправки."""
+
+import asyncio
+from pathlib import Path
+
+from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.types import FSInputFile
+from aiogram.types import Message as TelegramMessage
+from pymax import Client
+from pymax import Message as MaxMessage
+from pymax.files import File, Photo, Video, VideoNote, Voice
+from pymax.types.domain import (
+    AudioAttachment,
+    CallAttachment,
+    ContactAttachment,
+    FileAttachment,
+    PhotoAttachment,
+    PollAttachment,
+    ShareAttachment,
+    StickerAttachment,
+    VideoAttachment,
+)
+from pymax.types.domain.enums import LinkType
+
+from app.catch_up import (
+    SyncItem,
+    advanced_cursor,
+    next_history_from_time,
+    page_reached_cursor,
+    select_missed_messages,
+)
+from app.config import Settings
+from app.constants import (
+    CATCH_UP_SEND_DELAY_SECONDS,
+    HISTORY_PAGE_SIZE,
+    MEDIA_SIZE_LIMIT_BYTES,
+    TELEGRAM_CAPTION_LIMIT,
+    TELEGRAM_TEXT_LIMIT,
+)
+from app.logging import log
+from app.media_cache import (
+    MediaCache,
+    MediaDownloadError,
+    MediaTooLargeError,
+    download_url,
+    read_prefix,
+)
+from app.models import MaxChat, MessageDirection, TelegramUser
+from app.repository import Repository
+from app.text_chunks import split_text
+from app.titles import resolve_chat_title, topic_title
+from app.voice import VoiceReceivePlan, looks_like_ogg, plan_voice_receive, telegram_voice_is_ogg
+
+
+class Bridge:
+    """Связывает один аккаунт MAX с его форумом в Telegram."""
+
+    def __init__(
+        self,
+        repository: Repository,
+        bot: Bot,
+        settings: Settings,
+        cache: MediaCache,
+    ) -> None:
+        """Собирает зависимости доставки.
+
+        Args:
+            repository: Служебные таблицы.
+            bot: Уже созданный бот.
+            settings: Каталог кэша и прочие параметры процесса.
+            cache: Куда класть временные файлы.
+        """
+        self._repository = repository
+        self._bot = bot
+        self._settings = settings
+        self._cache = cache
+        self._tag = "Bridge"
+
+    async def catch_up(self, account_id: int, client: Client) -> None:
+        """После входа досылает то, что пришло, пока процесс лежал.
+
+        Первая привязка только запоминает текущий хвост и ничего не шлёт.
+
+        Args:
+            account_id: max_account.id.
+            client: Уже вошедший клиент PyMax.
+        """
+        me = _own_id(client)
+        for chat in client.chats or []:
+            title = _chat_title(client, chat)
+            row = await self._repository.get_or_create_chat(
+                account_id,
+                chat.id,
+                title,
+                _chat_type(chat),
+            )
+            last_id = chat.last_message.id if chat.last_message is not None else None
+            if await self._repository.set_last_sync_if_empty(row.id, last_id):
+                continue
+            cursor = row.last_sync_message_id or 0
+            if last_id is None or last_id <= cursor:
+                continue
+            try:
+                history = await self._load_history(client, chat.id, cursor)
+            except Exception as error:
+                log.error(self._tag, "не прочиталась история", f"chat={chat.id}", error)
+                continue
+            chosen = select_missed_messages(
+                [SyncItem(item.id, item.time, item.sender) for item in history],
+                cursor,
+                me,
+            )
+            await self._deliver_missed(account_id, client, row.id, cursor, history, chosen)
+
+    async def _deliver_missed(
+        self,
+        account_id: int,
+        client: Client,
+        chat_row_id: int,
+        cursor: int,
+        history: list[MaxMessage],
+        chosen: list[SyncItem],
+    ) -> None:
+        """Шлёт пропущенное по порядку и двигает курсор только по закрытой цепочке.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент MAX.
+            chat_row_id: max_chat.id.
+            cursor: Курсор на начало догонки.
+            history: Страницы истории, из которых взяты сообщения.
+            chosen: Что слать, уже по времени.
+        """
+        by_id = {item.id: item for item in history}
+        pending_ids = [item.message_id for item in chosen]
+        resolved: set[int] = set()
+        for index, item in enumerate(chosen):
+            if index > 0:
+                await asyncio.sleep(CATCH_UP_SEND_DELAY_SECONDS)
+            message = by_id.get(item.message_id)
+            if message is None:
+                break
+            delivered = await self.forward_max_message(
+                account_id,
+                client,
+                message,
+                advance_cursor=False,
+            )
+            if not delivered:
+                log.warning(
+                    self._tag,
+                    "догон остановился, курсор не перескочил сообщение",
+                    f"max_message={item.message_id}",
+                )
+                break
+            resolved.add(item.message_id)
+            new_cursor = advanced_cursor(cursor, pending_ids, resolved)
+            if new_cursor > cursor:
+                await self._repository.mark_seen(chat_row_id, new_cursor)
+                cursor = new_cursor
+
+    async def forward_max_message(
+        self,
+        account_id: int,
+        client: Client,
+        message: MaxMessage,
+        *,
+        advance_cursor: bool = True,
+    ) -> bool:
+        """Кладёт входящее сообщение MAX в тему форума.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент, из которого пришло событие.
+            message: Сообщение PyMax.
+            advance_cursor: False на догоне: курсор двигает вызывающий код,
+                чтобы не перескочить ещё не отправленное.
+
+        Returns:
+            True, если сообщение закрыто: ушло в Telegram, уже было там,
+            своё или пустое. False — отправка не удалась, курсор трогать нельзя.
+        """
+        if message.chat_id is None:
+            return True
+        chat = _find_chat(client, message.chat_id)
+        title = (
+            _chat_title(client, chat)
+            if chat is not None
+            else resolve_chat_title(None, None, message.chat_id)
+        )
+        chat_type = _chat_type(chat) if chat is not None else None
+        row = await self._repository.get_or_create_chat(
+            account_id,
+            message.chat_id,
+            title,
+            chat_type,
+        )
+        if row.last_sync_message_id is not None and message.id <= row.last_sync_message_id:
+            return True
+        if await self._repository.has_message_link(row.id, message.id):
+            await self._note_seen(row.id, message.id, advance_cursor)
+            return True
+        if message.sender is not None and message.sender == _own_id(client):
+            await self._note_seen(row.id, message.id, advance_cursor)
+            return True
+
+        body = _compose_body(message, client, chat_type)
+        if not body and not _file_attaches(message):
+            await self._note_seen(row.id, message.id, advance_cursor)
+            return True
+
+        reply_to = await self._reply_target(row.id, message)
+        user = await self._owner(account_id)
+        if user is None:
+            return False
+        silent = row.notifications_muted
+        try:
+            sent = await self._deliver(
+                user,
+                row,
+                title,
+                message,
+                body,
+                reply_to,
+                silent,
+            )
+        except Exception as error:
+            log.error(self._tag, "не ушло в Telegram", f"max_message={message.id}", error)
+            return False
+        if not sent:
+            return False
+        chat_id, message_ids = sent
+        await self._repository.add_message_links(
+            row.id,
+            message.id,
+            chat_id,
+            message_ids,
+            MessageDirection.INCOMING,
+        )
+        await self._note_seen(row.id, message.id, advance_cursor)
+        return True
+
+    async def _note_seen(self, chat_row_id: int, message_id: int, advance_cursor: bool) -> None:
+        """Двигает курсор, если это обычная доставка, а не шаг догонки.
+
+        Args:
+            chat_row_id: max_chat.id.
+            message_id: id сообщения MAX.
+            advance_cursor: False, пока догон сам собирает непрерывную цепочку.
+        """
+        if advance_cursor:
+            await self._repository.mark_seen(chat_row_id, message_id)
+
+    async def forward_max_edit(self, account_id: int, client: Client, message: MaxMessage) -> None:
+        """Правит уже пересланный текст, если пара id сохранилась.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент события.
+            message: Новая версия сообщения.
+        """
+        if message.chat_id is None or not message.text:
+            return
+        row = await self._repository.get_or_create_chat(
+            account_id,
+            message.chat_id,
+            None,
+            None,
+        )
+        links = await self._repository.list_links_for_max_message(row.id, message.id)
+        if not links:
+            return
+        link = links[0]
+        text = message.text[:TELEGRAM_TEXT_LIMIT]
+        try:
+            await self._call(
+                lambda: self._bot.edit_message_text(
+                    text,
+                    chat_id=link.telegram_chat_id,
+                    message_id=link.telegram_message_id,
+                )
+            )
+        except TelegramBadRequest:
+            try:
+                await self._call(
+                    lambda: self._bot.edit_message_caption(
+                        caption=text[:TELEGRAM_CAPTION_LIMIT],
+                        chat_id=link.telegram_chat_id,
+                        message_id=link.telegram_message_id,
+                    )
+                )
+            except TelegramBadRequest as error:
+                log.warning(self._tag, "правку в Telegram не приняли", error)
+
+    async def forward_max_delete(
+        self,
+        account_id: int,
+        chat_id: int,
+        message_ids: list[int],
+    ) -> None:
+        """Удаляет в Telegram то, что удалили в MAX.
+
+        Args:
+            account_id: max_account.id.
+            chat_id: Чат MAX.
+            message_ids: Какие сообщения удалили.
+        """
+        row = await self._repository.get_or_create_chat(account_id, chat_id, None, None)
+        for message_id in message_ids:
+            links = await self._repository.list_links_for_max_message(row.id, message_id)
+            for link in links:
+                try:
+                    await self._bot.delete_message(link.telegram_chat_id, link.telegram_message_id)
+                except TelegramBadRequest:
+                    continue
+
+    async def forward_telegram_message(
+        self,
+        client: Client,
+        account_id: int,
+        max_chat_id: int,
+        message: TelegramMessage,
+    ) -> None:
+        """Отправляет ответ из темы в чат MAX.
+
+        Args:
+            client: Клиент этого аккаунта.
+            account_id: max_account.id.
+            max_chat_id: Куда слать в MAX.
+            message: Сообщение из темы.
+        """
+        row = await self._repository.get_chat_by_topic(account_id, message.message_thread_id or 0)
+        if row is None:
+            await message.answer("Эта тема не привязана к чату MAX.")
+            return
+        text = _telegram_text(message)
+        reply_to = await self._max_reply_target(message)
+        path: Path | None = None
+        try:
+            attachment, path = await self._telegram_attachment(message)
+            if text is None and attachment is None:
+                await message.answer("Такое сообщение в MAX не отправить. Нужен текст или файл.")
+                return
+            sent = await client.send_message(
+                max_chat_id,
+                text=text,
+                reply_to=reply_to,
+                attachments=[attachment] if attachment is not None else None,
+            )
+        except Exception as error:
+            log.error(self._tag, "не ушло в MAX", f"telegram_message={message.message_id}", error)
+            await message.answer("Не получилось отправить в MAX. Попробуйте ещё раз.")
+            return
+        finally:
+            if path is not None:
+                self._cache.remove(path)
+        await self._repository.add_message_links(
+            row.id,
+            sent.id,
+            message.chat.id,
+            [message.message_id],
+            MessageDirection.OUTGOING,
+        )
+        await self._repository.mark_seen(row.id, sent.id)
+
+    async def forward_telegram_edit(
+        self,
+        client: Client,
+        account_id: int,
+        message: TelegramMessage,
+    ) -> None:
+        """Правит в MAX сообщение, которое ушло туда из этой темы.
+
+        Args:
+            client: Клиент аккаунта.
+            account_id: max_account.id.
+            message: Отредактированное сообщение Telegram.
+        """
+        link = await self._repository.find_link_by_telegram(message.chat.id, message.message_id)
+        if link is None or link.direction != MessageDirection.OUTGOING:
+            return
+        text = _telegram_text(message)
+        if not text:
+            return
+        row = await self._repository.get_chat_by_topic(account_id, message.message_thread_id or 0)
+        if row is None:
+            return
+        try:
+            await client.edit_message(row.max_chat_id, int(link.max_message_id), text=text)
+        except Exception as error:
+            log.warning(self._tag, "MAX не принял правку", error)
+
+    async def set_muted(self, account_id: int, topic_id: int, muted: bool) -> bool:
+        """Меняет звук темы. Сообщения при этом продолжают приходить.
+
+        Args:
+            account_id: max_account.id.
+            topic_id: message_thread_id.
+            muted: Выключить звук.
+
+        Returns:
+            False, если тема не наша.
+        """
+        row = await self._repository.get_chat_by_topic(account_id, topic_id)
+        if row is None:
+            return False
+        await self._repository.set_muted(row.id, muted)
+        return True
+
+    async def _deliver(
+        self,
+        user: TelegramUser,
+        row: MaxChat,
+        title: str,
+        message: MaxMessage,
+        body: str,
+        reply_to: int | None,
+        silent: bool,
+    ) -> tuple[int, list[int]] | None:
+        """Пишет в тему, а если форума нет или он не пустил — в личку.
+
+        Args:
+            user: Владелец аккаунта.
+            row: Строка чата.
+            title: Имя темы.
+            message: Сообщение MAX.
+            body: Уже собранный текст.
+            reply_to: Telegram id, на которое ответить.
+            silent: Без звука.
+
+        Returns:
+            Чат Telegram и id отправленных сообщений.
+        """
+        if user.forum_chat_id is not None:
+            try:
+                topic_id = await self._ensure_topic(user.forum_chat_id, row, title)
+                ids = await self._send_content(
+                    user.forum_chat_id,
+                    topic_id,
+                    message,
+                    body,
+                    reply_to,
+                    silent,
+                )
+                return user.forum_chat_id, ids
+            except (TelegramBadRequest, TelegramForbiddenError) as error:
+                log.warning(self._tag, "форум не принял сообщение, пишу в личку", error)
+                body = f"Не смог написать в тему «{title}».\n{body}".strip()
+        ids = await self._send_content(user.telegram_id, None, message, body, None, silent)
+        return user.telegram_id, ids
+
+    async def _ensure_topic(self, forum_chat_id: int, row: MaxChat, title: str) -> int:
+        """Создаёт тему при первом сообщении чата.
+
+        Args:
+            forum_chat_id: Супергруппа.
+            row: Строка чата.
+            title: Имя темы.
+
+        Returns:
+            message_thread_id.
+        """
+        name = topic_title(title)
+        if row.telegram_topic_id:
+            if row.title != title:
+                try:
+                    await self._bot.edit_forum_topic(
+                        forum_chat_id,
+                        row.telegram_topic_id,
+                        name=name,
+                    )
+                except TelegramBadRequest:
+                    pass
+            return int(row.telegram_topic_id)
+        created = await self._call(lambda: self._bot.create_forum_topic(forum_chat_id, name=name))
+        await self._repository.set_topic(row.id, created.message_thread_id)
+        return created.message_thread_id
+
+    async def _send_content(
+        self,
+        chat_id: int,
+        topic_id: int | None,
+        message: MaxMessage,
+        body: str,
+        reply_to: int | None,
+        silent: bool,
+    ) -> list[int]:
+        """Отправляет текст и вложения по порядку.
+
+        Args:
+            chat_id: Куда.
+            topic_id: Тема или None для лички.
+            message: Исходное сообщение MAX.
+            body: Текст.
+            reply_to: На что ответить.
+            silent: Без звука.
+
+        Returns:
+            id сообщений Telegram.
+        """
+        files = _file_attaches(message)
+        ids: list[int] = []
+        caption_budget = body if len(body) <= TELEGRAM_CAPTION_LIMIT else ""
+        leading = body if files and not caption_budget else ""
+        if leading:
+            ids.extend(await self._send_text(chat_id, topic_id, leading, reply_to, silent))
+            reply_to = None
+        if not files:
+            if body:
+                ids.extend(await self._send_text(chat_id, topic_id, body, reply_to, silent))
+            return ids
+
+        caption_used = False
+        for attach in files:
+            caption = caption_budget if caption_budget and not caption_used else None
+            sent = await self._send_attach(
+                chat_id,
+                topic_id,
+                message,
+                attach,
+                caption,
+                reply_to if not ids else None,
+                silent,
+            )
+            reply_to = None
+            if sent is not None:
+                ids.append(sent)
+                if caption:
+                    caption_used = True
+        if body and not caption_used and not leading:
+            ids.extend(await self._send_text(chat_id, topic_id, body, reply_to, silent))
+        return ids
+
+    async def _send_text(
+        self,
+        chat_id: int,
+        topic_id: int | None,
+        text: str,
+        reply_to: int | None,
+        silent: bool,
+    ) -> list[int]:
+        """Шлёт текст кусками по лимиту Telegram.
+
+        Args:
+            chat_id: Чат.
+            topic_id: Тема или None.
+            text: Текст.
+            reply_to: Ответ только у первого куска.
+            silent: Без звука.
+
+        Returns:
+            id сообщений.
+        """
+        ids: list[int] = []
+        for index, chunk in enumerate(split_text(text, TELEGRAM_TEXT_LIMIT)):
+            sent = await self._call(
+                lambda chunk=chunk, index=index: self._bot.send_message(
+                    **_target(
+                        chat_id,
+                        topic_id,
+                        reply_to if index == 0 else None,
+                        silent,
+                        text=chunk,
+                    )
+                )
+            )
+            ids.append(sent.message_id)
+        return ids
+
+    async def _send_attach(
+        self,
+        chat_id: int,
+        topic_id: int | None,
+        message: MaxMessage,
+        attach: object,
+        caption: str | None,
+        reply_to: int | None,
+        silent: bool,
+    ) -> int | None:
+        """Скачивает одно вложение и отправляет его в Telegram.
+
+        Args:
+            chat_id: Чат.
+            topic_id: Тема или None.
+            message: Сообщение, нужно для get_file_by_id.
+            attach: Вложение PyMax.
+            caption: Подпись или None.
+            reply_to: Ответ.
+            silent: Без звука.
+
+        Returns:
+            id сообщения или None, если файл не скачался.
+        """
+        path: Path | None = None
+        try:
+            kind, path = await self._download_attach(message, attach)
+            if path is None or kind is None:
+                note = "Вложение из MAX не скачалось."
+                sent = await self._send_text(chat_id, topic_id, note, reply_to, silent)
+                return sent[0] if sent else None
+            file = FSInputFile(path)
+            target = _target(chat_id, topic_id, reply_to, silent, caption=caption)
+            if kind == "photo":
+                sent = await self._call(lambda: self._bot.send_photo(photo=file, **target))
+            elif kind == "video":
+                sent = await self._call(lambda: self._bot.send_video(video=file, **target))
+            elif kind == "voice":
+                sent = await self._call(lambda: self._bot.send_voice(voice=file, **target))
+            elif kind == "audio":
+                sent = await self._call(lambda: self._bot.send_audio(audio=file, **target))
+            else:
+                sent = await self._call(lambda: self._bot.send_document(document=file, **target))
+            return sent.message_id
+        except MediaTooLargeError:
+            sent = await self._send_text(
+                chat_id,
+                topic_id,
+                "Файл из MAX больше 48 МБ, бот его не перешлёт.",
+                reply_to,
+                silent,
+            )
+            return sent[0] if sent else None
+        except (MediaDownloadError, TelegramBadRequest) as error:
+            log.warning(self._tag, "вложение не дошло", error)
+            return None
+        finally:
+            if path is not None:
+                self._cache.remove(path)
+
+    async def _download_attach(
+        self,
+        message: MaxMessage,
+        attach: object,
+    ) -> tuple[str | None, Path | None]:
+        """Достаёт файл вложения на диск.
+
+        Args:
+            message: Сообщение с chat_id и id.
+            attach: Вложение.
+
+        Returns:
+            Пара: вид для Telegram (photo, video, voice, audio, document) и путь.
+        """
+        if isinstance(attach, PhotoAttachment) and attach.base_url:
+            path = self._cache.allocate(".jpg")
+            await download_url(attach.base_url, path, MEDIA_SIZE_LIMIT_BYTES)
+            return "photo", path
+        if isinstance(attach, VideoAttachment) and message.chat_id is not None:
+            info = await _video_url(message, attach)
+            if info:
+                path = self._cache.allocate(".mp4")
+                await download_url(info, path, MEDIA_SIZE_LIMIT_BYTES)
+                return "video", path
+        if isinstance(attach, FileAttachment) and message.chat_id is not None:
+            info = await _file_url(message, attach)
+            if info:
+                suffix = Path(attach.name).suffix or ".bin"
+                path = self._cache.allocate(suffix)
+                await download_url(info, path, MEDIA_SIZE_LIMIT_BYTES)
+                return "document", path
+        if isinstance(attach, AudioAttachment):
+            if plan_voice_receive(attach.url) == VoiceReceivePlan.TEXT_ONLY:
+                log.warning(
+                    self._tag,
+                    "voice without url",
+                    f"audio_id={attach.audio_id}",
+                    f"token_set={bool(attach.token)}",
+                )
+                return None, None
+            path = self._cache.allocate(".ogg")
+            await download_url(attach.url or "", path, MEDIA_SIZE_LIMIT_BYTES)
+            if looks_like_ogg(read_prefix(path)):
+                return "voice", path
+            return "audio", path
+        if isinstance(attach, StickerAttachment) and attach.url:
+            suffix = Path(attach.url.split("?")[0]).suffix or ".webp"
+            path = self._cache.allocate(suffix)
+            await download_url(attach.url, path, MEDIA_SIZE_LIMIT_BYTES)
+            if suffix.lower() in {".webp", ".png", ".jpg", ".jpeg"}:
+                return "photo", path
+            return "document", path
+        return None, None
+
+    async def _telegram_attachment(
+        self,
+        message: TelegramMessage,
+    ) -> tuple[object | None, Path | None]:
+        """Готовит вложение PyMax из сообщения Telegram.
+
+        Args:
+            message: Сообщение из темы.
+
+        Returns:
+            Объект Photo/File/Video/Voice/VideoNote и путь, который надо удалить.
+            Оба None, если вложения нет.
+        """
+        if message.photo:
+            return await self._as_photo(message.photo[-1].file_id, "photo.jpg")
+        if message.voice:
+            return await self._as_voice(
+                message.voice.file_id,
+                "voice.ogg",
+                message.voice.duration,
+                message.voice.mime_type,
+            )
+        if message.video_note:
+            path = await self._download_telegram(message.video_note.file_id, ".mp4")
+            duration = max(message.video_note.duration, 1) * 1000
+            return VideoNote(path=str(path), name="video.mp4", duration=duration), path
+        if message.video:
+            path = await self._download_telegram(message.video.file_id, ".mp4")
+            return Video(path=str(path), name="video.mp4"), path
+        if message.animation:
+            path = await self._download_telegram(message.animation.file_id, ".mp4")
+            return Video(path=str(path), name="animation.mp4"), path
+        if message.audio:
+            name = message.audio.file_name or "audio.mp3"
+            if telegram_voice_is_ogg(message.audio.mime_type, name):
+                return await self._as_voice(
+                    message.audio.file_id,
+                    name,
+                    message.audio.duration or 1,
+                    message.audio.mime_type,
+                )
+            path = await self._download_telegram(message.audio.file_id, Path(name).suffix or ".mp3")
+            return File(path=str(path), name=_safe_name(name, "audio")), path
+        if message.sticker:
+            if message.sticker.is_video:
+                name = "sticker.webm"
+            elif message.sticker.is_animated:
+                name = "sticker.tgs"
+            else:
+                name = "sticker.webp"
+            suffix = Path(name).suffix
+            path = await self._download_telegram(message.sticker.file_id, suffix)
+            if name.endswith(".webp"):
+                return Photo(path=str(path), name=name), path
+            return File(path=str(path), name=name), path
+        if message.document:
+            name = _safe_name(message.document.file_name or "file.bin", "file.bin")
+            suffix = Path(name).suffix or ".bin"
+            if telegram_voice_is_ogg(message.document.mime_type, name):
+                return await self._as_voice(
+                    message.document.file_id,
+                    name,
+                    1,
+                    message.document.mime_type,
+                )
+            path = await self._download_telegram(message.document.file_id, suffix)
+            if suffix.lower() in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}:
+                return Photo(path=str(path), name=name), path
+            if suffix.lower() in {".mp4", ".mov", ".mkv"}:
+                return Video(path=str(path), name=name), path
+            return File(path=str(path), name=name), path
+        return None, None
+
+    async def _as_photo(self, file_id: str, name: str) -> tuple[Photo, Path]:
+        """Скачивает картинку Telegram и заворачивает её в Photo.
+
+        Args:
+            file_id: file_id Telegram.
+            name: Имя с разрешённым расширением.
+
+        Returns:
+            Photo и путь.
+        """
+        path = await self._download_telegram(file_id, Path(name).suffix or ".jpg")
+        return Photo(path=str(path), name=name), path
+
+    async def _as_voice(
+        self,
+        file_id: str,
+        name: str,
+        duration_seconds: int,
+        mime_type: str | None,
+    ) -> tuple[Voice, Path]:
+        """Скачивает OGG и заворачивает его в Voice.
+
+        Args:
+            file_id: file_id Telegram.
+            name: Имя файла.
+            duration_seconds: Длительность из Telegram, в секундах.
+            mime_type: MIME. Не OGG сюда попадать не должен.
+
+        Returns:
+            Voice и путь.
+        """
+        if not telegram_voice_is_ogg(mime_type, name):
+            raise MediaDownloadError("voice is not ogg")
+        path = await self._download_telegram(file_id, ".ogg")
+        duration = max(duration_seconds, 1) * 1000
+        return Voice(path=str(path), name=_safe_name(name, "voice.ogg"), duration=duration), path
+
+    async def _download_telegram(self, file_id: str, suffix: str) -> Path:
+        """Скачивает файл бота во временный каталог.
+
+        Args:
+            file_id: file_id Telegram.
+            suffix: Расширение.
+
+        Returns:
+            Путь.
+
+        Raises:
+            MediaTooLargeError: Файл больше лимита.
+        """
+        telegram_file = await self._bot.get_file(file_id)
+        if telegram_file.file_size and telegram_file.file_size > MEDIA_SIZE_LIMIT_BYTES:
+            raise MediaTooLargeError()
+        if not telegram_file.file_path:
+            raise MediaDownloadError("telegram file has no path")
+        path = self._cache.allocate(suffix)
+        try:
+            await self._bot.download_file(telegram_file.file_path, destination=path)
+        except Exception:
+            self._cache.remove(path)
+            raise
+        return path
+
+    async def _reply_target(self, chat_row_id: int, message: MaxMessage) -> int | None:
+        """Ищет Telegram-сообщение, на которое MAX ответил.
+
+        Args:
+            chat_row_id: max_chat.id.
+            message: Сообщение с link.
+
+        Returns:
+            telegram message id или None.
+        """
+        link = message.link
+        if link is None or link.type != LinkType.REPLY:
+            return None
+        ids = await self._repository.list_telegram_message_ids(chat_row_id, link.message.id)
+        return ids[0] if ids else None
+
+    async def _max_reply_target(self, message: TelegramMessage) -> int | None:
+        """Ищет сообщение MAX, на которое ответили в теме.
+
+        Args:
+            message: Сообщение Telegram.
+
+        Returns:
+            id MAX или None.
+        """
+        replied = message.reply_to_message
+        if replied is None:
+            return None
+        link = await self._repository.find_link_by_telegram(message.chat.id, replied.message_id)
+        if link is None:
+            return None
+        return int(link.max_message_id)
+
+    async def _owner(self, account_id: int) -> TelegramUser | None:
+        """Владелец аккаунта MAX.
+
+        Args:
+            account_id: max_account.id.
+
+        Returns:
+            Пользователь или None.
+        """
+        account = await self._repository.get_max_account(account_id)
+        if account is None:
+            return None
+        return await self._repository.get_user_by_id(account.user_id)
+
+    async def _load_history(self, client: Client, chat_id: int, last_sync: int) -> list[MaxMessage]:
+        """Листает историю, пока страница не дойдёт до курсора.
+
+        Args:
+            client: Клиент MAX.
+            chat_id: Чат.
+            last_sync: Уже виденный id.
+
+        Returns:
+            Сообщения без гарантии порядка. Порядок наводит select_missed_messages.
+        """
+        collected: list[MaxMessage] = []
+        seen: set[int] = set()
+        from_time: int | None = None
+        while True:
+            batch = await client.fetch_history(
+                chat_id,
+                backward=HISTORY_PAGE_SIZE,
+                from_time=from_time,
+            )
+            fresh = [item for item in batch if item.id not in seen]
+            if not fresh:
+                break
+            for item in fresh:
+                seen.add(item.id)
+            collected.extend(fresh)
+            if page_reached_cursor([item.id for item in batch], last_sync):
+                break
+            oldest = min(batch, key=lambda item: (item.time, item.id))
+            next_from = next_history_from_time(oldest.time, from_time)
+            if next_from is None:
+                break
+            from_time = next_from
+        return collected
+
+    async def _call(self, factory):
+        """Повторяет вызов Telegram, пока flood limit не отпустит.
+
+        Args:
+            factory: Функция без аргументов, возвращающая корутину.
+
+        Returns:
+            Результат вызова.
+        """
+        while True:
+            try:
+                return await factory()
+            except TelegramRetryAfter as error:
+                log.warning(
+                    self._tag,
+                    "Telegram просит подождать",
+                    f"retry_after={error.retry_after}",
+                )
+                await asyncio.sleep(error.retry_after + 0.5)
+
+
+def _target(
+    chat_id: int,
+    topic_id: int | None,
+    reply_to: int | None,
+    silent: bool,
+    text: str | None = None,
+    caption: str | None = None,
+) -> dict:
+    """Собирает аргументы send_* без пустых полей.
+
+    Args:
+        chat_id: Чат.
+        topic_id: Тема или None.
+        reply_to: Ответ или None.
+        silent: Без звука.
+        text: Текст send_message.
+        caption: Подпись медиа.
+
+    Returns:
+        Словарь для распаковки.
+    """
+    payload: dict = {"chat_id": chat_id, "disable_notification": silent}
+    if topic_id is not None:
+        payload["message_thread_id"] = topic_id
+    if reply_to is not None:
+        payload["reply_to_message_id"] = reply_to
+    if text is not None:
+        payload["text"] = text
+    if caption:
+        payload["caption"] = caption
+    return payload
+
+
+def _own_id(client: Client) -> int | None:
+    """ID своего профиля MAX.
+
+    Args:
+        client: Клиент после входа.
+
+    Returns:
+        id или None, если профиля ещё нет.
+    """
+    if client.me is None or client.me.contact is None:
+        return None
+    return client.me.contact.id
+
+
+def _find_chat(client: Client, chat_id: int):
+    """Ищет чат в том, что MAX отдал при входе.
+
+    Args:
+        client: Клиент.
+        chat_id: id чата.
+
+    Returns:
+        Chat или None.
+    """
+    for chat in client.chats or []:
+        if chat.id == chat_id:
+            return chat
+    return None
+
+
+def _chat_type(chat) -> str | None:
+    """Строковый тип чата.
+
+    Args:
+        chat: Chat PyMax или None.
+
+    Returns:
+        DIALOG, CHAT, CHANNEL или None.
+    """
+    if chat is None:
+        return None
+    value = chat.type.value if hasattr(chat.type, "value") else str(chat.type)
+    return value
+
+
+def _chat_title(client: Client, chat) -> str:
+    """Имя чата: своё название, имя собеседника или номер.
+
+    Args:
+        client: Клиент с контактами.
+        chat: Чат или None.
+
+    Returns:
+        Подпись.
+    """
+    if chat is None:
+        return "Чат"
+    fallback = None
+    me = _own_id(client)
+    participants = set(chat.participants)
+    for user in client.contacts or []:
+        if user is None or user.id == me or user.id not in participants:
+            continue
+        fallback = _person_name(user)
+        if fallback:
+            break
+    return resolve_chat_title(chat.title, fallback, chat.id)
+
+
+def _person_name(user) -> str | None:
+    """Имя контакта MAX.
+
+    Args:
+        user: User PyMax.
+
+    Returns:
+        Имя или None.
+    """
+    for item in user.names:
+        if item.name:
+            return item.name
+        parts = [part for part in (item.first_name, item.last_name) if part]
+        if parts:
+            return " ".join(parts)
+    return None
+
+
+def _compose_body(message: MaxMessage, client: Client, chat_type: str | None) -> str:
+    """Текст для Telegram: префикс автора в группе и пометки о том, что не является файлом.
+
+    Args:
+        message: Сообщение MAX.
+        client: Клиент, чтобы найти имя отправителя.
+        chat_type: Тип чата.
+
+    Returns:
+        Текст, возможно пустой.
+    """
+    lines: list[str] = []
+    if chat_type in {"CHAT", "CHANNEL"} and message.sender is not None:
+        name = None
+        for user in client.contacts or []:
+            if user is not None and user.id == message.sender:
+                name = _person_name(user)
+                break
+        lines.append(f"{name or f'id {message.sender}'}:")
+    if message.text:
+        lines.append(message.text)
+    for attach in message.attaches:
+        note = _attach_note(attach)
+        if note:
+            lines.append(note)
+    return "\n".join(lines).strip()
+
+
+def _attach_note(attach: object) -> str | None:
+    """Короткая пометка для вложения, которое не скачивается файлом.
+
+    Args:
+        attach: Вложение.
+
+    Returns:
+        Текст или None.
+    """
+    voice_without_file = (
+        isinstance(attach, AudioAttachment)
+        and plan_voice_receive(attach.url) == VoiceReceivePlan.TEXT_ONLY
+    )
+    if voice_without_file:
+        return "Голосовое сообщение без файла: MAX не прислал ссылку на аудио."
+    if isinstance(attach, CallAttachment):
+        return "Звонок в MAX."
+    if isinstance(attach, ContactAttachment):
+        name = attach.name or " ".join(
+            part for part in (attach.first_name, attach.last_name) if part
+        )
+        return f"Контакт: {name}".strip()
+    if isinstance(attach, ShareAttachment):
+        return attach.url or attach.title or "Ссылка."
+    if isinstance(attach, PollAttachment):
+        return "Опрос в MAX."
+    return None
+
+
+def _file_attaches(message: MaxMessage) -> list[object]:
+    """Вложения, которые пробуем скачать.
+
+    Args:
+        message: Сообщение MAX.
+
+    Returns:
+        Фото, видео, файлы, голос со ссылкой и стикеры.
+    """
+    downloadable = (
+        PhotoAttachment,
+        VideoAttachment,
+        FileAttachment,
+        AudioAttachment,
+        StickerAttachment,
+    )
+    result = []
+    for attach in message.attaches:
+        if (
+            isinstance(attach, AudioAttachment)
+            and plan_voice_receive(attach.url) == VoiceReceivePlan.TEXT_ONLY
+        ):
+            continue
+        if isinstance(attach, downloadable):
+            result.append(attach)
+    return result
+
+
+def _telegram_text(message: TelegramMessage) -> str | None:
+    """Текст или подпись. У стикера без подписи остаётся эмодзи.
+
+    Args:
+        message: Сообщение Telegram.
+
+    Returns:
+        Текст или None.
+    """
+    text = (message.text or message.caption or "").strip()
+    if text:
+        return text
+    if message.sticker and message.sticker.emoji:
+        return message.sticker.emoji
+    if message.contact:
+        name = " ".join(
+            part for part in (message.contact.first_name, message.contact.last_name) if part
+        )
+        phone = message.contact.phone_number or ""
+        combined = f"{name} {phone}".strip()
+        return combined or None
+    return None
+
+
+def _safe_name(name: str, fallback: str) -> str:
+    """Убирает путь из имени файла.
+
+    Args:
+        name: Как файл назван в Telegram.
+        fallback: Если после чистки ничего не осталось.
+
+    Returns:
+        Имя без каталогов.
+    """
+    cleaned = Path(name).name.replace("\x00", "").strip()
+    return cleaned or fallback
+
+
+async def _video_url(message: MaxMessage, attach: VideoAttachment) -> str | None:
+    """Просит у MAX временную ссылку на видео.
+
+    Args:
+        message: Сообщение, привязанное к клиенту.
+        attach: Видео-вложение.
+
+    Returns:
+        URL или None.
+    """
+    actions = getattr(message, "_actions", None)
+    if actions is None or message.chat_id is None:
+        return None
+    try:
+        info = await actions.get_video_by_id(message.chat_id, message.id, attach.video_id)
+    except Exception as error:
+        log.warning("Bridge", "не получил ссылку на видео", error)
+        return None
+    return info.url if info is not None else None
+
+
+async def _file_url(message: MaxMessage, attach: FileAttachment) -> str | None:
+    """Просит у MAX временную ссылку на файл.
+
+    Args:
+        message: Сообщение.
+        attach: Файл.
+
+    Returns:
+        URL или None.
+    """
+    if message.chat_id is None:
+        return None
+    actions = getattr(message, "_actions", None)
+    if actions is None:
+        return None
+    try:
+        info = await actions.get_file_by_id(message.chat_id, message.id, attach.file_id)
+    except Exception as error:
+        log.warning("Bridge", "не получил ссылку на файл", error)
+        return None
+    return info.url if info is not None else None

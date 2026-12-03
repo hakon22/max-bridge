@@ -1,0 +1,716 @@
+"""Запросы к таблицам моста. Одна операция — одна короткая сессия."""
+
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.models import (
+    MaxAccount,
+    MaxAccountStatus,
+    MaxChat,
+    MessageDirection,
+    MessageLink,
+    TelegramUser,
+    UserRole,
+)
+
+
+class PhoneAlreadyLinkedError(Exception):
+    """Этот номер MAX уже привязан к другому Telegram."""
+
+
+class Repository:
+    """Чтение и запись служебных данных."""
+
+    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+        """Сохраняет фабрику сессий.
+
+        Args:
+            sessions: Фабрика из database.create_session_factory.
+        """
+        self._sessions = sessions
+
+    async def is_active_member(self, telegram_id: int) -> bool:
+        """Проверяет, есть ли живая строка белого списка.
+
+        Args:
+            telegram_id: Telegram ID.
+
+        Returns:
+            True, если человек не удалён.
+        """
+        user = await self.get_user_by_telegram_id(telegram_id)
+        return user is not None and user.deleted is None
+
+    async def get_user_by_telegram_id(self, telegram_id: int) -> TelegramUser | None:
+        """Ищет пользователя по Telegram ID.
+
+        Args:
+            telegram_id: Telegram ID.
+
+        Returns:
+            Строка или None.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(TelegramUser).where(TelegramUser.telegram_id == telegram_id)
+            )
+            return _detach(session, result.scalar_one_or_none())
+
+    async def get_user_by_id(self, user_id: int) -> TelegramUser | None:
+        """Ищет пользователя по внутреннему id.
+
+        Args:
+            user_id: telegram_user.id.
+
+        Returns:
+            Строка или None.
+        """
+        async with self._sessions() as session:
+            return _detach(session, await session.get(TelegramUser, user_id))
+
+    async def find_user_by_forum(self, forum_chat_id: int) -> TelegramUser | None:
+        """Чья это форум-группа.
+
+        Args:
+            forum_chat_id: id супергруппы.
+
+        Returns:
+            Владелец или None.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(TelegramUser).where(TelegramUser.forum_chat_id == forum_chat_id)
+            )
+            return _detach(session, result.scalar_one_or_none())
+
+    async def save_profile(
+        self,
+        telegram_id: int,
+        username: str | None,
+        first_name: str | None,
+        last_name: str | None,
+        *,
+        as_admin: bool,
+    ) -> TelegramUser:
+        """Обновляет имя. Администратора создаёт, если строки ещё нет.
+
+        Args:
+            telegram_id: Telegram ID.
+            username: @username без собаки, как отдаёт Telegram.
+            first_name: Имя.
+            last_name: Фамилия.
+            as_admin: Принудительно роль ADMIN и снятие deleted.
+
+        Returns:
+            Актуальная строка.
+        """
+        now = datetime.now(UTC)
+        display_name = _display_name(first_name, last_name, username)
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(TelegramUser).where(TelegramUser.telegram_id == telegram_id)
+            )
+            user = result.scalar_one_or_none()
+            if user is None:
+                user = TelegramUser(
+                    telegram_id=telegram_id,
+                    username=username,
+                    first_name=first_name,
+                    last_name=last_name,
+                    display_name=display_name,
+                    role=UserRole.ADMIN if as_admin else UserRole.USER,
+                    last_seen_at=now,
+                )
+                session.add(user)
+            else:
+                user.username = username
+                user.first_name = first_name
+                user.last_name = last_name
+                user.display_name = display_name
+                user.last_seen_at = now
+                user.updated = now
+                if as_admin:
+                    user.role = UserRole.ADMIN
+                    user.deleted = None
+            await session.commit()
+            return _detach(session, user)
+
+    async def ensure_admin(self, telegram_id: int) -> None:
+        """Гарантирует строку администратора, не затирая его имя.
+
+        Args:
+            telegram_id: TELEGRAM_ADMIN_ID.
+        """
+        now = datetime.now(UTC)
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(TelegramUser).where(TelegramUser.telegram_id == telegram_id)
+            )
+            user = result.scalar_one_or_none()
+            if user is None:
+                session.add(TelegramUser(telegram_id=telegram_id, role=UserRole.ADMIN))
+            else:
+                user.role = UserRole.ADMIN
+                user.deleted = None
+                user.updated = now
+            await session.commit()
+
+    async def allow_user(self, telegram_id: int) -> TelegramUser:
+        """Добавляет Telegram ID в белый список или возвращает ранее удалённого.
+
+        Args:
+            telegram_id: Кого пустить.
+
+        Returns:
+            Строка пользователя.
+        """
+        now = datetime.now(UTC)
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(TelegramUser).where(TelegramUser.telegram_id == telegram_id)
+            )
+            user = result.scalar_one_or_none()
+            if user is None:
+                user = TelegramUser(telegram_id=telegram_id, role=UserRole.USER)
+                session.add(user)
+            else:
+                user.deleted = None
+                if user.role != UserRole.ADMIN:
+                    user.role = UserRole.USER
+                user.updated = now
+            await session.commit()
+            return _detach(session, user)
+
+    async def deny_user(self, telegram_id: int) -> bool:
+        """Мягко выключает доступ.
+
+        Args:
+            telegram_id: Кого убрать.
+
+        Returns:
+            True, если строка была.
+        """
+        now = datetime.now(UTC)
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(TelegramUser).where(TelegramUser.telegram_id == telegram_id)
+            )
+            user = result.scalar_one_or_none()
+            if user is None or user.deleted is not None:
+                return False
+            user.deleted = now
+            user.updated = now
+            await session.commit()
+            return True
+
+    async def list_active_users(self) -> list[TelegramUser]:
+        """Живые строки белого списка, администратор первым по роли не сортируется.
+
+        Returns:
+            Пользователи без deleted, по Telegram ID.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(TelegramUser)
+                .where(TelegramUser.deleted.is_(None))
+                .order_by(TelegramUser.telegram_id)
+            )
+            users = list(result.scalars().all())
+            for user in users:
+                session.expunge(user)
+            return users
+
+    async def bind_forum(self, user_id: int, forum_chat_id: int) -> str:
+        """Закрепляет форум-группу за пользователем.
+
+        Args:
+            user_id: telegram_user.id.
+            forum_chat_id: id супергруппы.
+
+        Returns:
+            ok, same или taken.
+        """
+        now = datetime.now(UTC)
+        async with self._sessions() as session:
+            owner_result = await session.execute(
+                select(TelegramUser).where(TelegramUser.forum_chat_id == forum_chat_id)
+            )
+            owner = owner_result.scalar_one_or_none()
+            if owner is not None and owner.id != user_id:
+                return "taken"
+            user = await session.get(TelegramUser, user_id)
+            if user is None:
+                return "missing"
+            if user.forum_chat_id == forum_chat_id:
+                return "same"
+            user.forum_chat_id = forum_chat_id
+            user.updated = now
+            await session.commit()
+            return "ok"
+
+    async def clear_forum(self, user_id: int) -> None:
+        """Отвязывает форум-группу.
+
+        Args:
+            user_id: telegram_user.id.
+        """
+        async with self._sessions() as session:
+            user = await session.get(TelegramUser, user_id)
+            if user is None:
+                return
+            user.forum_chat_id = None
+            user.updated = datetime.now(UTC)
+            await session.commit()
+
+    async def get_max_account_by_user_id(self, user_id: int) -> MaxAccount | None:
+        """Аккаунт MAX этого человека.
+
+        Args:
+            user_id: telegram_user.id.
+
+        Returns:
+            Строка или None.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(select(MaxAccount).where(MaxAccount.user_id == user_id))
+            return _detach(session, result.scalar_one_or_none())
+
+    async def get_max_account(self, account_id: int) -> MaxAccount | None:
+        """Аккаунт MAX по id.
+
+        Args:
+            account_id: max_account.id.
+
+        Returns:
+            Строка или None.
+        """
+        async with self._sessions() as session:
+            return _detach(session, await session.get(MaxAccount, account_id))
+
+    async def list_accounts_to_restore(self) -> list[MaxAccount]:
+        """Активные аккаунты, у которых есть зашифрованная сессия.
+
+        Returns:
+            Список аккаунтов для подъёма после рестарта.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(MaxAccount).where(
+                    MaxAccount.status == MaxAccountStatus.ACTIVE,
+                    MaxAccount.session_ciphertext.is_not(None),
+                )
+            )
+            rows = list(result.scalars().all())
+            for row in rows:
+                session.expunge(row)
+            return rows
+
+    async def delete_pending_accounts(self) -> int:
+        """Удаляет оборванные привязки после рестарта.
+
+        Returns:
+            Сколько строк удалено.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(MaxAccount).where(MaxAccount.status == MaxAccountStatus.PENDING)
+            )
+            rows = list(result.scalars().all())
+            for row in rows:
+                await session.delete(row)
+            await session.commit()
+            return len(rows)
+
+    async def create_max_account(self, user_id: int, phone: str) -> MaxAccount:
+        """Создаёт привязку в статусе PENDING.
+
+        Args:
+            user_id: telegram_user.id.
+            phone: Нормализованный номер.
+
+        Returns:
+            Новая строка.
+
+        Raises:
+            PhoneAlreadyLinkedError: Номер занят другим пользователем.
+        """
+        async with self._sessions() as session:
+            account = MaxAccount(
+                user_id=user_id,
+                phone=phone,
+                status=MaxAccountStatus.PENDING,
+            )
+            session.add(account)
+            try:
+                await session.commit()
+            except IntegrityError as error:
+                await session.rollback()
+                raise PhoneAlreadyLinkedError(phone) from error
+            return _detach(session, account)
+
+    async def activate_max_account(
+        self,
+        account_id: int,
+        max_user_id: int | None,
+        display_name: str | None,
+    ) -> None:
+        """Помечает аккаунт вошедшим.
+
+        Args:
+            account_id: max_account.id.
+            max_user_id: id профиля MAX.
+            display_name: Имя профиля.
+        """
+        async with self._sessions() as session:
+            account = await session.get(MaxAccount, account_id)
+            if account is None:
+                return
+            account.status = MaxAccountStatus.ACTIVE
+            account.max_user_id = max_user_id
+            account.display_name = display_name
+            account.last_error = None
+            account.updated = datetime.now(UTC)
+            await session.commit()
+
+    async def mark_max_account_error(self, account_id: int, reason: str) -> None:
+        """Запоминает, что сессия не поднялась. Шифротекст не трогает.
+
+        Args:
+            account_id: max_account.id.
+            reason: Короткая причина для /status, без токенов.
+        """
+        async with self._sessions() as session:
+            account = await session.get(MaxAccount, account_id)
+            if account is None:
+                return
+            account.status = MaxAccountStatus.ERROR
+            account.last_error = reason[:500]
+            account.updated = datetime.now(UTC)
+            await session.commit()
+
+    async def delete_max_account(self, account_id: int) -> None:
+        """Удаляет аккаунт вместе с чатами и соответствием id.
+
+        Args:
+            account_id: max_account.id.
+        """
+        async with self._sessions() as session:
+            account = await session.get(MaxAccount, account_id)
+            if account is None:
+                return
+            await session.delete(account)
+            await session.commit()
+
+    async def read_session_ciphertext(self, account_id: int) -> bytes | None:
+        """Читает шифротекст сессии.
+
+        Args:
+            account_id: max_account.id.
+
+        Returns:
+            Байты или None.
+        """
+        async with self._sessions() as session:
+            account = await session.get(MaxAccount, account_id)
+            if account is None:
+                return None
+            return account.session_ciphertext
+
+    async def write_session_ciphertext(self, account_id: int, payload: bytes | None) -> None:
+        """Записывает шифротекст сессии.
+
+        Args:
+            account_id: max_account.id.
+            payload: Токен Fernet или None, чтобы забыть сессию.
+        """
+        async with self._sessions() as session:
+            account = await session.get(MaxAccount, account_id)
+            if account is None:
+                return
+            account.session_ciphertext = payload
+            account.updated = datetime.now(UTC)
+            await session.commit()
+
+    async def get_or_create_chat(
+        self,
+        account_id: int,
+        max_chat_id: int,
+        title: str | None,
+        chat_type: str | None,
+    ) -> MaxChat:
+        """Находит чат или заводит строку без темы. Тему создаём при первом сообщении.
+
+        Args:
+            account_id: max_account.id.
+            max_chat_id: id чата MAX.
+            title: Текущее название.
+            chat_type: DIALOG, CHAT или CHANNEL.
+
+        Returns:
+            Строка чата.
+        """
+        now = datetime.now(UTC)
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(MaxChat).where(
+                    MaxChat.max_account_id == account_id,
+                    MaxChat.max_chat_id == max_chat_id,
+                )
+            )
+            chat = result.scalar_one_or_none()
+            if chat is None:
+                chat = MaxChat(
+                    max_account_id=account_id,
+                    max_chat_id=max_chat_id,
+                    title=title,
+                    chat_type=chat_type,
+                )
+                session.add(chat)
+            else:
+                if title:
+                    chat.title = title
+                if chat_type:
+                    chat.chat_type = chat_type
+                chat.updated = now
+            await session.commit()
+            return _detach(session, chat)
+
+    async def get_chat_by_topic(self, account_id: int, topic_id: int) -> MaxChat | None:
+        """Чат MAX по номеру темы.
+
+        Args:
+            account_id: max_account.id.
+            topic_id: message_thread_id.
+
+        Returns:
+            Строка или None.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(MaxChat).where(
+                    MaxChat.max_account_id == account_id,
+                    MaxChat.telegram_topic_id == topic_id,
+                )
+            )
+            return _detach(session, result.scalar_one_or_none())
+
+    async def set_topic(self, chat_row_id: int, topic_id: int) -> None:
+        """Запоминает тему форума.
+
+        Args:
+            chat_row_id: max_chat.id.
+            topic_id: message_thread_id.
+        """
+        async with self._sessions() as session:
+            chat = await session.get(MaxChat, chat_row_id)
+            if chat is None:
+                return
+            chat.telegram_topic_id = topic_id
+            chat.updated = datetime.now(UTC)
+            await session.commit()
+
+    async def set_muted(self, chat_row_id: int, muted: bool) -> None:
+        """Включает или выключает звук темы.
+
+        Args:
+            chat_row_id: max_chat.id.
+            muted: True — без звука.
+        """
+        async with self._sessions() as session:
+            chat = await session.get(MaxChat, chat_row_id)
+            if chat is None:
+                return
+            chat.notifications_muted = muted
+            chat.updated = datetime.now(UTC)
+            await session.commit()
+
+    async def mark_seen(self, chat_row_id: int, message_id: int) -> None:
+        """Двигает курсор синхронизации вперёд.
+
+        Args:
+            chat_row_id: max_chat.id.
+            message_id: id сообщения MAX.
+        """
+        async with self._sessions() as session:
+            chat = await session.get(MaxChat, chat_row_id)
+            if chat is None:
+                return
+            if chat.last_sync_message_id is None or message_id > chat.last_sync_message_id:
+                chat.last_sync_message_id = message_id
+                chat.updated = datetime.now(UTC)
+                await session.commit()
+
+    async def set_last_sync_if_empty(self, chat_row_id: int, message_id: int | None) -> bool:
+        """Ставит курсор только если его ещё не было. Так первая привязка не выгружает историю.
+
+        Args:
+            chat_row_id: max_chat.id.
+            message_id: Текущий последний id или None.
+
+        Returns:
+            True, если курсор записан сейчас.
+        """
+        async with self._sessions() as session:
+            chat = await session.get(MaxChat, chat_row_id)
+            if chat is None or chat.last_sync_message_id is not None:
+                return False
+            chat.last_sync_message_id = message_id if message_id is not None else 0
+            chat.updated = datetime.now(UTC)
+            await session.commit()
+            return True
+
+    async def has_message_link(self, chat_row_id: int, max_message_id: int) -> bool:
+        """Уже пересылали это сообщение MAX.
+
+        Args:
+            chat_row_id: max_chat.id.
+            max_message_id: id в MAX.
+
+        Returns:
+            True, если есть хотя бы одна пара.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(MessageLink.id)
+                .where(
+                    MessageLink.max_chat_id == chat_row_id,
+                    MessageLink.max_message_id == max_message_id,
+                )
+                .limit(1)
+            )
+            return result.scalar_one_or_none() is not None
+
+    async def add_message_links(
+        self,
+        chat_row_id: int,
+        max_message_id: int,
+        telegram_chat_id: int,
+        telegram_message_ids: list[int],
+        direction: MessageDirection,
+    ) -> None:
+        """Запоминает id сообщений Telegram для одного сообщения MAX.
+
+        Args:
+            chat_row_id: max_chat.id.
+            max_message_id: id в MAX.
+            telegram_chat_id: Куда отправили: форум или личка.
+            telegram_message_ids: id сообщений Telegram.
+            direction: INCOMING или OUTGOING.
+        """
+        if not telegram_message_ids:
+            return
+        async with self._sessions() as session:
+            for telegram_message_id in telegram_message_ids:
+                session.add(
+                    MessageLink(
+                        max_chat_id=chat_row_id,
+                        max_message_id=max_message_id,
+                        telegram_chat_id=telegram_chat_id,
+                        telegram_message_id=telegram_message_id,
+                        direction=direction,
+                    )
+                )
+            await session.commit()
+
+    async def list_telegram_message_ids(self, chat_row_id: int, max_message_id: int) -> list[int]:
+        """Все Telegram id, которыми представлено сообщение MAX.
+
+        Args:
+            chat_row_id: max_chat.id.
+            max_message_id: id в MAX.
+
+        Returns:
+            id по возрастанию.
+        """
+        links = await self.list_links_for_max_message(chat_row_id, max_message_id)
+        return [link.telegram_message_id for link in links]
+
+    async def list_links_for_max_message(
+        self,
+        chat_row_id: int,
+        max_message_id: int,
+    ) -> list[MessageLink]:
+        """Пары id для правки и удаления.
+
+        Args:
+            chat_row_id: max_chat.id.
+            max_message_id: id в MAX.
+
+        Returns:
+            Строки message_link.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(MessageLink)
+                .where(
+                    MessageLink.max_chat_id == chat_row_id,
+                    MessageLink.max_message_id == max_message_id,
+                )
+                .order_by(MessageLink.telegram_message_id)
+            )
+            rows = list(result.scalars().all())
+            for row in rows:
+                session.expunge(row)
+            return rows
+
+    async def find_link_by_telegram(
+        self,
+        telegram_chat_id: int,
+        telegram_message_id: int,
+    ) -> MessageLink | None:
+        """Ищет пару по сообщению Telegram. Так ответ в теме находит сообщение MAX.
+
+        Args:
+            telegram_chat_id: id чата Telegram.
+            telegram_message_id: id сообщения.
+
+        Returns:
+            Строка или None.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(MessageLink).where(
+                    MessageLink.telegram_chat_id == telegram_chat_id,
+                    MessageLink.telegram_message_id == telegram_message_id,
+                )
+            )
+            return _detach(session, result.scalar_one_or_none())
+
+
+def _detach[T](session: AsyncSession, instance: T | None) -> T | None:
+    """Отцепляет объект от сессии, чтобы его поля жили после закрытия.
+
+    Args:
+        session: Текущая сессия.
+        instance: Объект или None.
+
+    Returns:
+        Тот же объект.
+    """
+    if instance is not None:
+        session.expunge(instance)
+    return instance
+
+
+def _display_name(
+    first_name: str | None,
+    last_name: str | None,
+    username: str | None,
+) -> str | None:
+    """Собирает короткое имя для /status.
+
+    Args:
+        first_name: Имя.
+        last_name: Фамилия.
+        username: username.
+
+    Returns:
+        Строка или None.
+    """
+    parts = [part for part in (first_name, last_name) if part]
+    if parts:
+        return " ".join(parts)
+    return username
