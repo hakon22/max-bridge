@@ -1,10 +1,12 @@
+import {EditOutlined} from "@ant-design/icons";
+import {Conversations} from "@ant-design/x";
 import {useRef, type TouchEvent} from "react";
 
 import {clockLabel} from "../format";
 import type {ChatSummary, Folder} from "../types";
 import {Avatar} from "./Avatar";
 
-/** Список чатов: поиск, папки, превью и непрочитанные. */
+/** Список чатов: поиск, папки, превью и кнопка нового диалога. */
 export function ChatList({
   folders,
   folderId,
@@ -14,6 +16,7 @@ export function ChatList({
   onFolder,
   onOpen,
   onRefresh,
+  onNew,
 }: {
   folders: Folder[];
   folderId: string;
@@ -23,6 +26,7 @@ export function ChatList({
   onFolder: (id: string) => void;
   onOpen: (id: number) => void;
   onRefresh: () => void;
+  onNew: () => void;
 }) {
   const startY = useRef(0);
   const visible = filterChats(chats, folders, folderId, query);
@@ -63,17 +67,25 @@ export function ChatList({
         ))}
       </div>
       <div className="list" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-        {visible.length === 0 ? (
-          <p className="empty">{query ? "Ничего не нашлось" : "Нет чатов"}</p>
-        ) : (
-          visible.map((chat) => (
-            <button key={chat.id} type="button" className="chat-row" onClick={() => onOpen(chat.id)}>
+        <Conversations
+          className="chat-conversations"
+          creation={{
+            label: "Новый чат",
+            icon: <EditOutlined />,
+            onClick: onNew,
+          }}
+          items={visible.map((chat) => ({
+            key: String(chat.id),
+            icon: (
               <Avatar
                 title={chat.title}
                 chatId={chat.id}
                 hasAvatar={chat.hasAvatar}
                 version={chat.avatarVersion}
+                size={44}
               />
+            ),
+            label: (
               <span className="chat-main">
                 <span className="chat-line">
                   <span className="chat-title">{chat.title}</span>
@@ -85,9 +97,11 @@ export function ChatList({
                   {chat.muted ? <span className="muted">без звука</span> : null}
                 </span>
               </span>
-            </button>
-          ))
-        )}
+            ),
+          }))}
+          onActiveChange={(key) => onOpen(Number(key))}
+        />
+        {visible.length === 0 ? <p className="empty">{query ? "Ничего не нашлось" : "Нет чатов"}</p> : null}
       </div>
     </section>
   );

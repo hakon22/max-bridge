@@ -1,13 +1,16 @@
+import {ConfigProvider, theme} from "antd";
+import ruRU from "antd/locale/ru_RU";
 import {useCallback, useEffect, useRef, useState} from "react";
 
 import {api, gateText, setInitData} from "./api";
 import {ChatList} from "./components/ChatList";
 import {ChatScreen} from "./components/ChatScreen";
 import {MediaViewer} from "./components/MediaViewer";
+import {NewChat} from "./components/NewChat";
 import {useSocket} from "./hooks/useSocket";
 import {applyLiveEvent, mergePage, type LiveState} from "./live";
-import {bindBack, bootTelegram, haptic} from "./telegram";
-import type {Attachment, ChatBundle, ChatMessage, HistoryPage, LiveEvent, Thread} from "./types";
+import {bindBack, bootTelegram, haptic, readTheme, type TelegramColors} from "./telegram";
+import type {Attachment, ChatBundle, ChatMessage, ChatSummary, HistoryPage, LiveEvent, Thread} from "./types";
 
 const emptyThread: Thread = {items: [], hasMore: true, loading: false};
 
@@ -22,6 +25,8 @@ export function App() {
   const [folder, setFolder] = useState("all");
   const [reply, setReply] = useState<ChatMessage | null>(null);
   const [viewer, setViewer] = useState<Attachment | null>(null);
+  const [drafting, setDrafting] = useState(false);
+  const [colors, setColors] = useState<TelegramColors>(() => readTheme());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState(false);
@@ -31,7 +36,8 @@ export function App() {
   previewRef.current = preview;
 
   useEffect(() => {
-    const initData = bootTelegram();
+      const initData = bootTelegram();
+      setColors(readTheme());
     let cancel = false;
     void (async () => {
       if (import.meta.env.DEV) {
@@ -120,16 +126,20 @@ export function App() {
   useSocket(phase === "ready" && !preview, onEvent);
 
   useEffect(() => {
-    if (openId == null && !viewer) return;
+    if (openId == null && !viewer && !drafting) return;
     return bindBack(() => {
       if (viewer) {
         setViewer(null);
         return;
       }
+      if (drafting) {
+        setDrafting(false);
+        return;
+      }
       setOpenId(null);
       setReply(null);
     });
-  }, [openId, viewer]);
+  }, [openId, viewer, drafting]);
 
   /** Открывает чат и подгружает последнюю страницу, если её ещё нет. */
   async function openChat(id: number): Promise<void> {
@@ -212,12 +222,34 @@ export function App() {
     }
   }
 
+  /** Открывает диалог по номеру или контакту и сразу показывает его. */
+  async function beginChat(body: {phone?: string; userId?: number}, title: string): Promise<void> {
+    if (import.meta.env.DEV && previewRef.current) {
+      const chat = previewChat(title);
+      setDesk((current) => ({...current, chats: [chat, ...current.chats]}));
+      setDrafting(false);
+      await openChat(chat.id);
+      return;
+    }
+    const opened = await api<{chat: ChatSummary}>("/api/chats/open", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    setDesk((current) => ({
+      ...current,
+      chats: [opened.chat, ...current.chats.filter((chat) => chat.id !== opened.chat.id)],
+    }));
+    setDrafting(false);
+    await openChat(opened.chat.id);
+  }
+
   const openChatRow = desk.chats.find((chat) => chat.id === openId) ?? null;
 
   if (phase === "boot") return <p className="gate">Открываю чаты…</p>;
   if (phase === "gate" || !bundle) return <p className="gate">{gate}</p>;
 
   return (
+    <ConfigProvider locale={ruRU} theme={antdTheme(colors)}>
     <main className="app">
       {openChatRow ? (
         <ChatScreen
@@ -245,6 +277,8 @@ export function App() {
           }}
           onSend={(text, files, voice) => void send(text, files, voice)}
         />
+      ) : drafting ? (
+        <NewChat preview={preview} onBack={() => setDrafting(false)} onStart={beginChat} />
       ) : (
         <ChatList
           folders={bundle.folders}
@@ -255,12 +289,46 @@ export function App() {
           onFolder={setFolder}
           onOpen={(id) => void openChat(id)}
           onRefresh={() => void refreshList(true).catch((reason) => setError(gateText(reason)))}
+          onNew={() => setDrafting(true)}
         />
       )}
       {viewer ? <MediaViewer attachment={viewer} onClose={() => setViewer(null)} /> : null}
       {error ? <p className="toast">{error}</p> : null}
     </main>
+    </ConfigProvider>
   );
+}
+
+/** Токены Ant Design из цветов Telegram. */
+function antdTheme(colors: TelegramColors) {
+  return {
+    algorithm: colors.scheme === "light" ? theme.defaultAlgorithm : theme.darkAlgorithm,
+    token: {
+      colorPrimary: colors.button,
+      colorBgBase: colors.bg,
+      colorText: colors.text,
+      colorTextSecondary: colors.hint,
+      colorBgContainer: colors.secondary,
+      colorBgElevated: colors.secondary,
+      borderRadius: 16,
+      fontSize: 16,
+    },
+  };
+}
+
+/** Строка чата, которого ещё нет на сервере: только предпросмотр. */
+function previewChat(title: string): ChatSummary {
+  return {
+    id: Date.now(),
+    title,
+    type: "DIALOG",
+    preview: "",
+    time: Date.now(),
+    unread: 0,
+    muted: false,
+    hasAvatar: false,
+    avatarVersion: "",
+  };
 }
 
 /** Ставит отметку прочтения. Ошибка не мешает читать чат. */

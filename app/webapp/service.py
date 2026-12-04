@@ -10,20 +10,22 @@ from pathlib import Path
 
 from pymax.files import File, Photo, Video, Voice
 
+import app.webapp.pymax_compat  # noqa: F401
 from app.catch_up import next_history_from_time
 from app.constants import (
     HISTORY_UI_PAGE_SIZE,
     MEDIA_SIZE_LIMIT_BYTES,
     PROFILE_REFRESH_INTERVAL_SECONDS,
 )
-from app.delivery.bridge import _find_chat, _own_id
+from app.delivery.bridge import DialogFailure, _find_chat, _own_id, _person_name
 from app.logging import log
 from app.max_chats import load_account_chats
 from app.media_cache import MediaCache, read_prefix
+from app.phone import normalize_phone
 from app.voice import looks_like_ogg
 from app.webapp.cache import cached_download, sniff_media_type
 from app.webapp.media import attachment_source, avatar_source
-from app.webapp.present import present_chat, present_message
+from app.webapp.present import _version, present_chat, present_message, user_avatar_url
 from app.webapp.profiles import ProfileRefresher, replace_chat
 
 
@@ -101,6 +103,82 @@ class MiniAppService:
             await self._refresh_locked(run, force=force)
             payload = await self._present_list(run)
         return payload
+
+    async def contacts(self, telegram_id: int, query: str) -> dict:
+        """Контакты MAX этого человека, с необязательным поиском по имени и номеру.
+
+        Args:
+            telegram_id: Кто открыл Mini App.
+            query: Строка поиска.
+
+        Returns:
+            Не больше пятидесяти контактов.
+        """
+        run = self._require(telegram_id)
+        needle = query.strip().lower()
+        people = []
+        async with run.lock:
+            for user in getattr(run.client, "contacts", None) or []:
+                row = _contact_row(user)
+                if row is None:
+                    continue
+                if needle and needle not in row["name"].lower() and needle not in row["phone"]:
+                    continue
+                people.append(row)
+        people.sort(key=lambda item: item["name"].lower())
+        return {"contacts": people[:50]}
+
+    async def start_chat(
+        self,
+        telegram_id: int,
+        *,
+        phone: str | None,
+        user_id: int | None,
+    ) -> dict:
+        """Открывает диалог по номеру или по контакту из списка.
+
+        Номер ищется так же, как команда /new. Регистрации аккаунта нет.
+
+        Args:
+            telegram_id: Кто открывает.
+            phone: Номер или None.
+            user_id: id контакта MAX или None.
+
+        Returns:
+            Строка чата, которую можно сразу открыть.
+
+        Raises:
+            WebAppError: Номер кривой, человека нет в MAX или клиент не ответил.
+        """
+        if not phone and user_id is None:
+            raise WebAppError(400, "contact")
+        run = self._require(telegram_id)
+        forum = await self._forum_id(telegram_id)
+        async with run.lock:
+            opened = await _open_saved(self, run, forum, phone, user_id)
+            await self._refresh_locked(run, force=False)
+            payload = await self._present_list(run)
+        chat_id = opened.chat_id
+        if chat_id is None:
+            if opened.failure == DialogFailure.NOT_IN_MAX:
+                raise WebAppError(404, "not_in_max")
+            raise WebAppError(502, "max_unavailable")
+        for chat in payload["chats"]:
+            if chat["id"] == chat_id:
+                return {"chat": chat}
+        return {
+            "chat": {
+                "id": chat_id,
+                "title": opened.title or "Диалог",
+                "type": "DIALOG",
+                "preview": "",
+                "time": None,
+                "unread": 0,
+                "muted": False,
+                "hasAvatar": False,
+                "avatarVersion": "",
+            }
+        }
 
     async def messages(self, telegram_id: int, chat_id: int, before: int | None) -> dict:
         """Страница истории. before — миллисекунды, старше которых нужна следующая страница.
@@ -260,6 +338,7 @@ class MiniAppService:
             self._cache.directory,
             f"media:{chat_id}:{message_id}:{index}:{role}:{url}",
             url,
+            lottie=role == "lottie",
         )
 
     async def on_message(self, run: object, client: object, message: object) -> None:
@@ -408,6 +487,22 @@ class MiniAppService:
             "chats": chats,
         }
 
+    async def _forum_id(self, telegram_id: int) -> int | None:
+        """Супергруппа этого человека, если он её уже привязал.
+
+        Args:
+            telegram_id: Telegram ID.
+
+        Returns:
+            id группы или None.
+        """
+        getter = getattr(self._repository, "get_user_by_telegram_id", None)
+        if getter is None:
+            return None
+        user = await getter(telegram_id)
+        forum = getattr(user, "forum_chat_id", None) if user is not None else None
+        return int(forum) if forum is not None else None
+
     def _require(self, telegram_id: int):
         """Живой клиент этого человека.
 
@@ -541,6 +636,78 @@ class MiniAppService:
             log.error(self._tag, "сообщение не собралось", error)
             return
         await self._hub.publish(run.telegram_id, {"type": kind, "message": body})
+
+
+def _contact_row(user: object) -> dict | None:
+    """Строка контакта для выбора нового чата.
+
+    Args:
+        user: Контакт PyMax или None.
+
+    Returns:
+        JSON или None, если id нет.
+    """
+    peer_id = getattr(user, "id", None)
+    if user is None or peer_id is None:
+        return None
+    try:
+        numeric = int(peer_id)
+    except (TypeError, ValueError):
+        return None
+    name = _person_name(user) or "Без имени"
+    phone = str(getattr(user, "phone", None) or "")
+    avatar = user_avatar_url(user)
+    return {
+        "id": numeric,
+        "name": name,
+        "phone": phone,
+        "hasAvatar": avatar is not None,
+        "avatarVersion": _version(avatar),
+    }
+
+
+async def _open_saved(
+    service: MiniAppService,
+    run: object,
+    forum: int | None,
+    phone: str | None,
+    user_id: int | None,
+):
+    """Ищет номер или берёт контакт и просит мост открыть диалог.
+
+    Args:
+        service: Mini App.
+        run: Прогон.
+        forum: id форума или None.
+        phone: Сырой номер.
+        user_id: id контакта.
+
+    Returns:
+        Результат моста.
+    """
+    client = run.client
+    account_id = run.account_id
+    bridge = service._bridge
+    if phone:
+        normalized = normalize_phone(phone)
+        if normalized is None:
+            raise WebAppError(400, "phone")
+        if forum is not None:
+            return await bridge.open_dialog(client, account_id, forum, normalized)
+        try:
+            contact = await client.search_by_phone(normalized)
+        except Exception as error:
+            log.warning("MiniApp", "номер не найден", error)
+            raise WebAppError(404, "not_in_max") from error
+        return await bridge.open_known_contact(client, account_id, None, contact)
+    contact = None
+    for user in getattr(client, "contacts", None) or []:
+        if user is not None and getattr(user, "id", None) == user_id:
+            contact = user
+            break
+    if contact is None:
+        raise WebAppError(404, "not_in_max")
+    return await bridge.open_known_contact(client, account_id, forum, contact)
 
 
 def media_type_of(path: Path) -> str:

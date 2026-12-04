@@ -94,6 +94,7 @@ class DialogOpen:
     title: str | None = None
     imported: bool = False
     failure: DialogFailure | None = None
+    chat_id: int | None = None
 
 
 class Bridge:
@@ -120,6 +121,7 @@ class Bridge:
         self._cache = cache
         self._tag = "Bridge"
         self._last_target = "-"
+        self._topic_names: dict[tuple[int, int], str] = {}
 
     async def catch_up(
         self,
@@ -144,6 +146,7 @@ class Bridge:
         user = await self._owner(account_id)
         forum_id = user.forum_chat_id if user is not None else None
         login_count = len(client.chats or [])
+        stored_titles = await _stored_topic_titles(self._repository, account_id)
         chats = await load_account_chats(client)
         log.info(
             self._tag,
@@ -164,7 +167,13 @@ class Bridge:
                 _chat_type(chat),
             )
             if forum_id is not None and self._bot is not None and row.telegram_topic_id:
-                await self._reuse_topic(forum_id, row, topic_title(title))
+                desired = topic_title(title)
+                previous = stored_titles.get(int(chat.id))
+                same = previous is not None and topic_title(previous) == desired
+                if same:
+                    self._topic_names[(forum_id, int(row.telegram_topic_id))] = desired
+                else:
+                    await self._reuse_topic(forum_id, row, desired)
             jobs.append((chat, row))
 
         will_import = False
@@ -218,15 +227,39 @@ class Bridge:
             log.error(self._tag, "поиск по номеру не удался", mask_phone(phone), error)
             return DialogOpen(False, failure=DialogFailure.FAILED)
 
+        return await self.open_known_contact(client, account_id, forum_chat_id, contact)
+
+    async def open_known_contact(
+        self,
+        client: Client,
+        account_id: int,
+        forum_chat_id: int | None,
+        contact: object,
+    ) -> DialogOpen:
+        """Открывает диалог с уже известным контактом и, если есть форум, тему.
+
+        Args:
+            client: Вошедший клиент.
+            account_id: max_account.id.
+            forum_chat_id: Супергруппа или None, если темы пока некуда вешать.
+            contact: Пользователь MAX.
+
+        Returns:
+            id чата и, когда форум привязан, id темы.
+        """
         me = _own_id(client)
-        if me is None or contact is None or getattr(contact, "id", None) is None:
+        peer_id = getattr(contact, "id", None)
+        if me is None or contact is None or peer_id is None:
             return DialogOpen(False, failure=DialogFailure.NOT_READY)
         try:
-            contact = await client.add_contact(contact.id)
+            added = await client.add_contact(peer_id)
+            if added is not None:
+                contact = added
+                peer_id = getattr(contact, "id", None) or peer_id
         except Exception:
-            log.warning(self._tag, "контакт не добавился", mask_phone(phone))
+            log.warning(self._tag, "контакт не добавился", peer_id)
 
-        chat_id = client.get_chat_id(me, contact.id)
+        chat_id = client.get_chat_id(me, peer_id)
         existing = await self._lookup_dialog(client, chat_id)
         title = (
             await self._titled(client, existing)
@@ -239,12 +272,14 @@ class Bridge:
             title,
             "DIALOG",
         )
+        if forum_chat_id is None:
+            return DialogOpen(True, title=title, chat_id=chat_id)
         had_no_topic = row.telegram_topic_id is None
         try:
             topic_id = await self._ensure_topic(forum_chat_id, row, title)
         except (TelegramBadRequest, TelegramForbiddenError) as error:
             log.warning(self._tag, "тему диалога не создал", str(error))
-            return DialogOpen(False, failure=DialogFailure.FAILED)
+            return DialogOpen(False, failure=DialogFailure.FAILED, title=title, chat_id=chat_id)
 
         imported = False
         if existing is not None and chat_has_messages(existing):
@@ -257,7 +292,13 @@ class Bridge:
                 track_cursor=row.last_sync_message_id is None,
             )
             imported = had_no_topic
-        return DialogOpen(True, topic_id=topic_id, title=title, imported=imported)
+        return DialogOpen(
+            True,
+            topic_id=topic_id,
+            title=title,
+            imported=imported,
+            chat_id=chat_id,
+        )
 
     async def _sync_chat(
         self,
@@ -1003,12 +1044,21 @@ class Bridge:
         topic_id = row.telegram_topic_id
         if topic_id is None:
             return False
+        key = (forum_chat_id, int(topic_id))
+        if self._topic_names.get(key) == name:
+            return True
         try:
             await self._bot.edit_forum_topic(forum_chat_id, topic_id, name=name)
+            self._topic_names[key] = name
         except TelegramBadRequest as error:
+            if _topic_unchanged(error):
+                log.debug(self._tag, "имя темы уже такое", f"topic={topic_id}")
+                self._topic_names[key] = name
+                return True
             if _topic_missing(error):
                 log.warning(self._tag, "тема пропала, создам заново", f"topic={topic_id}")
                 row.telegram_topic_id = None
+                self._topic_names.pop(key, None)
                 return False
             log.warning(self._tag, "имя темы не обновилось", f"topic={topic_id}", str(error))
         except TelegramForbiddenError as error:
@@ -1675,6 +1725,40 @@ def _bind_history_chat(messages: list, chat_id: int) -> None:
             message.chat_id = chat_id
         except Exception as error:
             log.error("Bridge", "не проставил chat_id истории", f"chat={chat_id}", error)
+
+
+def _topic_unchanged(error: TelegramBadRequest) -> bool:
+    """Telegram говорит, что имя темы уже такое. Это не сбой.
+
+    Args:
+        error: Ответ editForumTopic.
+
+    Returns:
+        True для TOPIC_NOT_MODIFIED.
+    """
+    return "topic_not_modified" in str(error).lower()
+
+
+async def _stored_topic_titles(repository: object, account_id: int) -> dict[int, str]:
+    """Имена чатов, которые уже лежат в базе. Нужны, чтобы не дёргать форум зря.
+
+    Args:
+        repository: Репозиторий. В тестах метода может не быть.
+        account_id: max_account.id.
+
+    Returns:
+        max_chat_id → title.
+    """
+    getter = getattr(repository, "list_account_chats", None)
+    if getter is None:
+        return {}
+    stored: dict[int, str] = {}
+    for row in await getter(account_id) or []:
+        try:
+            stored[int(row.max_chat_id)] = str(row.title or "")
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return stored
 
 
 def _topic_missing(error: TelegramBadRequest) -> bool:

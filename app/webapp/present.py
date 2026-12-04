@@ -3,6 +3,8 @@
 Текст переписки здесь только на время ответа. В базу он не пишется.
 """
 
+import re
+
 from app.catch_up import history_time_millis
 from app.delivery.bridge import _chat_title, _chat_type, _own_id, _peers, _person_name
 from app.webapp.cache import http_url
@@ -19,6 +21,12 @@ _KIND_LABEL = {
     "poll": "Опрос",
     "call": "Звонок",
 }
+# Ключи, которые MAX кладёт в текст вместо перевода.
+_I18N = {
+    "welcome.saved.dialog.message": "Сохраняйте сюда сообщения, файлы и заметки.",
+}
+_I18N_KEY = re.compile(r"^[a-z0-9]+(?:\.[a-z0-9_]+){2,}$")
+_MEDIA_KINDS = {"photo", "video", "file", "voice", "audio", "sticker"}
 
 
 def attachment_kind(attach: object) -> str:
@@ -53,7 +61,11 @@ def attachment_kind(attach: object) -> str:
         return "poll"
     if "CALL" in text:
         return "call"
-    return "file"
+    if "CONTROL" in text:
+        return "control"
+    if "KEYBOARD" in text:
+        return "keyboard"
+    return "unknown"
 
 
 def attachment_label(attach: object) -> str:
@@ -91,6 +103,75 @@ def attachment_label(attach: object) -> str:
     return _KIND_LABEL.get(kind, "Вложение")
 
 
+def human_text(raw: str) -> str:
+    """Переводит служебный ключ MAX или оставляет обычный текст.
+
+    Args:
+        raw: Текст сообщения.
+
+    Returns:
+        Строка для человека. Пустая, если это незнакомый ключ локализации.
+    """
+    cleaned = " ".join(raw.split())
+    if not cleaned:
+        return ""
+    if cleaned in _I18N:
+        return _I18N[cleaned]
+    if _I18N_KEY.fullmatch(cleaned):
+        return ""
+    return cleaned
+
+
+def _has_media(attach: object, kind: str) -> bool:
+    """Есть ли у вложения то, что можно скачать.
+
+    Args:
+        attach: Вложение.
+        kind: Уже определённый тип.
+
+    Returns:
+        False для пустой карточки, которую не надо запрашивать.
+    """
+    if kind == "photo":
+        return http_url(getattr(attach, "base_url", None)) is not None
+    if kind == "sticker":
+        return http_url(getattr(attach, "url", None)) is not None or http_url(
+            getattr(attach, "lottie_url", None)
+        ) is not None
+    if kind == "video":
+        return getattr(attach, "video_id", None) is not None
+    if kind == "file":
+        return getattr(attach, "file_id", None) is not None
+    if kind in {"voice", "audio"}:
+        return http_url(getattr(attach, "url", None)) is not None
+    return False
+
+
+def _keyboard_rows(attach: object) -> list[list[dict]]:
+    """Кнопки inline-клавиатуры. Ссылка открывается, остальные только подпись.
+
+    Args:
+        attach: InlineKeyboardAttachment.
+
+    Returns:
+        Строки кнопок.
+    """
+    keyboard = getattr(attach, "keyboard", None)
+    rows = getattr(keyboard, "buttons", None) or []
+    result: list[list[dict]] = []
+    for row in rows:
+        buttons = []
+        for button in row or []:
+            text = str(getattr(button, "text", "") or "").strip()
+            if not text:
+                continue
+            url = getattr(button, "url", None)
+            buttons.append({"text": text, "url": url if isinstance(url, str) and url else None})
+        if buttons:
+            result.append(buttons)
+    return result
+
+
 def message_preview(message: object, *, own: bool) -> str:
     """Последняя строка чата в списке.
 
@@ -103,10 +184,11 @@ def message_preview(message: object, *, own: bool) -> str:
     """
     if message is None:
         return ""
-    text = str(getattr(message, "text", "") or "").strip()
+    text = human_text(str(getattr(message, "text", "") or ""))
     if not text:
         attaches = list(getattr(message, "attaches", None) or [])
-        if attaches:
+        preview_kinds = _MEDIA_KINDS | {"contact", "share", "poll", "call"}
+        if attaches and attachment_kind(attaches[0]) in preview_kinds:
             text = attachment_label(attaches[0])
     text = " ".join(text.split())
     if own and text:
@@ -211,13 +293,21 @@ def present_message(message: object, client: object, chat: object | None) -> dic
     attaches = list(getattr(message, "attaches", None) or [])
     visual: list[dict] = []
     notes: list[str] = []
+    keyboard: list[list[dict]] = []
     for index, attach in enumerate(attaches):
         kind = attachment_kind(attach)
+        if kind == "keyboard":
+            keyboard.extend(_keyboard_rows(attach))
+            continue
+        if kind == "control":
+            continue
         if kind in {"contact", "share", "poll", "call"}:
             notes.append(attachment_label(attach))
             continue
+        if kind not in _MEDIA_KINDS or not _has_media(attach, kind):
+            continue
         visual.append(_present_attach(message, attach, index, kind))
-    text = str(getattr(message, "text", "") or "").strip()
+    text = human_text(str(getattr(message, "text", "") or ""))
     if notes:
         extra = "\n".join(notes)
         text = f"{text}\n{extra}".strip() if text else extra
@@ -235,6 +325,7 @@ def present_message(message: object, client: object, chat: object | None) -> dic
         "edited": status_text == "EDITED",
         "reply": _reply(message),
         "attachments": visual,
+        "keyboard": keyboard,
     }
 
 
@@ -295,6 +386,7 @@ def _present_attach(message: object, attach: object, index: int, kind: str) -> d
     duration = _duration_ms(getattr(attach, "duration", None))
     name = getattr(attach, "name", None)
     lottie = bool(http_url(getattr(attach, "lottie_url", None)))
+    poster = kind == "video" and http_url(getattr(attach, "thumbnail", None)) is not None
     return {
         "kind": kind,
         "path": path,
@@ -303,6 +395,7 @@ def _present_attach(message: object, attach: object, index: int, kind: str) -> d
         "height": _int_or_none(getattr(attach, "height", None)),
         "durationMs": duration,
         "lottie": lottie and kind == "sticker",
+        "poster": poster,
     }
 
 
@@ -319,7 +412,7 @@ def _reply(message: object) -> dict | None:
     nested = getattr(link, "message", None) if link is not None else None
     if nested is None:
         return None
-    text = str(getattr(nested, "text", "") or "").strip()
+    text = human_text(str(getattr(nested, "text", "") or ""))
     if not text:
         attaches = list(getattr(nested, "attaches", None) or [])
         text = attachment_label(attaches[0]) if attaches else ""

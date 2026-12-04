@@ -40,6 +40,14 @@ export interface Attachment {
   height: number | null;
   durationMs: number | null;
   lottie: boolean;
+  /** У видео есть отдельный кадр, его можно показать до воспроизведения. */
+  poster?: boolean;
+}
+
+/** Кнопка под сообщением. Ссылка открывается, остальные только подпись. */
+export interface KeyButton {
+  text: string;
+  url: string | null;
 }
 
 /** Цитата ответа. */
@@ -62,6 +70,16 @@ export interface ChatMessage {
   edited: boolean;
   reply: ReplyQuote | null;
   attachments: Attachment[];
+  keyboard?: KeyButton[][];
+}
+
+/** Контакт MAX для нового чата. */
+export interface Contact {
+  id: number;
+  name: string;
+  phone: string;
+  hasAvatar: boolean;
+  avatarVersion: string;
 }
 
 /** Страница истории. */

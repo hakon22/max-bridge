@@ -59,6 +59,8 @@ make web
 
 `make web` — Vite для `web/`, порт **3021**. Запросы `/api` и сокет проксируются на 3020. В Telegram Mini App открывается по `TELEGRAM_WEB_APP_URL`. Без Telegram страница пишет «Откройте чаты из Telegram». Вёрстку можно посмотреть на `http://localhost:3021/?preview=1`: этот режим есть только у dev-сервера.
 
+Хосты, которым Vite разрешает открыть этот сервер, читаются из `VITE_ALLOWED_HOSTS` (через запятую) и из хоста `TELEGRAM_WEB_APP_URL` / `MINIAPP_URL`. Файл — корневой `.env` или `web/.env`, оба не коммитятся. По умолчанию только `localhost` и `127.0.0.1`. На сервере страница отдаётся nginx с `max.am-projects.ru`, туда Vite не нужен. Свой ngrok-адрес пишется в `.env`, не в `vite.config.ts`.
+
 Проверки без настоящих аккаунтов: `make check` (ruff и тесты). По отдельности — `make lint` и `make test`. Сборка фронта: `npm run build --prefix web`.
 
 Контейнер приложения: `docker compose -f docker-compose.dev.yml up --build`. В `.env` для этого запуска хост базы — `host.docker.internal`, не `localhost`: внутри контейнера localhost — это он сам. `make api` по-прежнему берёт `localhost` из `.env`. Остановить контейнер: `docker compose -f docker-compose.dev.yml down`.
@@ -79,6 +81,7 @@ make web
 | `DEV_BIND_HOST` | Адрес локального `python -m app.main`. В production не используется |
 | `DEV_LAN_HOST` | Необязательный IP в локальной сети, чтобы увидеть его в логе |
 | `TELEGRAM_WEB_APP_URL` | HTTPS Mini App, например `https://max.am-projects.ru`. Пусто — кнопки меню нет |
+| `VITE_ALLOWED_HOSTS` | Хосты dev-сервера Vite через запятую. Туннель сюда, не в репозиторий |
 | `INIT_DATA_MAX_AGE_SECONDS` | Сколько секунд жива подпись Mini App, по умолчанию 1800 |
 | `MEDIA_CACHE_DIR` | Временные файлы |
 | `LOG_LEVEL` | `INFO` или `DEBUG` |

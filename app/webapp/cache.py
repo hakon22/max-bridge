@@ -1,5 +1,7 @@
 """Временные файлы Mini App. Это не архив переписки: ссылка протухает, файл удаляется."""
 
+import asyncio
+import gzip
 import time
 from pathlib import Path
 
@@ -66,6 +68,44 @@ def _proxy_dir(directory: Path) -> Path:
     return folder
 
 
+_locks: dict[str, asyncio.Lock] = {}
+
+
+def _lock_for(digest: str) -> asyncio.Lock:
+    """Один замок на ключ, чтобы два запроса не писали один файл сразу.
+
+    Args:
+        digest: Имя файла в кэше.
+
+    Returns:
+        Замок этого ключа.
+    """
+    lock = _locks.get(digest)
+    if lock is None:
+        lock = asyncio.Lock()
+        _locks[digest] = lock
+    return lock
+
+
+def unwrap_lottie(path: Path) -> None:
+    """Если стикер пришёл gzip-ом (.tgs), разворачивает его в JSON.
+
+    Args:
+        path: Уже скачанный файл.
+    """
+    try:
+        payload = path.read_bytes()
+    except OSError:
+        return
+    if not payload.startswith(b"\x1f\x8b"):
+        return
+    try:
+        plain = gzip.decompress(payload)
+    except OSError:
+        return
+    path.write_bytes(plain)
+
+
 def sweep_expired(directory: Path, ttl: int = WEB_MEDIA_TTL_SECONDS) -> None:
     """Удаляет прокси-файлы старше ttl.
 
@@ -94,8 +134,12 @@ async def cached_download(
     *,
     ttl: int = WEB_MEDIA_TTL_SECONDS,
     fetch=download_url,
+    lottie: bool = False,
 ) -> Path | None:
     """Скачивает ссылку один раз и отдаёт путь, пока файл не протух.
+
+    Пишет во временный файл и переименовывает его в конце, чтобы отдача
+    не увидела недописанный файл и не ошиблась в Content-Length.
 
     Args:
         directory: MEDIA_CACHE_DIR.
@@ -103,6 +147,7 @@ async def cached_download(
         url: Прямая ссылка MAX.
         ttl: Срок годности файла.
         fetch: Чем качать. В тестах подменяется.
+        lottie: Развернуть gzip-стикер в JSON.
 
     Returns:
         Путь к файлу или None, если скачать не удалось.
@@ -112,21 +157,29 @@ async def cached_download(
     folder = _proxy_dir(directory)
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
     path = folder / digest
-    if path.is_file():
+    async with _lock_for(digest):
+        if path.is_file():
+            try:
+                age = time.time() - path.stat().st_mtime
+                size = path.stat().st_size
+            except OSError:
+                age = ttl
+                size = 0
+            if age < ttl and size > 0:
+                return path
+            path.unlink(missing_ok=True)
+        sweep_expired(directory, ttl)
+        temporary = folder / f"{digest}.part"
         try:
-            age = time.time() - path.stat().st_mtime
-        except OSError:
-            age = ttl
-        if age < ttl and path.stat().st_size > 0:
-            return path
-        path.unlink(missing_ok=True)
-    sweep_expired(directory, ttl)
-    try:
-        await fetch(url, path, MEDIA_SIZE_LIMIT_BYTES)
-    except (MediaDownloadError, MediaTooLargeError, OSError):
-        path.unlink(missing_ok=True)
-        return None
-    if not path.is_file() or path.stat().st_size == 0:
-        path.unlink(missing_ok=True)
-        return None
+            await fetch(url, temporary, MEDIA_SIZE_LIMIT_BYTES)
+            if lottie:
+                unwrap_lottie(temporary)
+            if not temporary.is_file() or temporary.stat().st_size == 0:
+                temporary.unlink(missing_ok=True)
+                return None
+            temporary.replace(path)
+        except (MediaDownloadError, MediaTooLargeError, OSError):
+            temporary.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
+            return None
     return path

@@ -13,6 +13,8 @@ def register_webapp(api_router: APIRouter) -> None:
     Args:
         api_router: Общий роутер с префиксом не нужен: пути уже с /api.
     """
+    api_router.add_api_route("/api/contacts", contact_list, methods=["GET"])
+    api_router.add_api_route("/api/chats/open", open_chat, methods=["POST"])
     api_router.add_api_route("/api/chats", chat_list, methods=["GET"])
     api_router.add_api_route("/api/chats/{chat_id}/messages", chat_messages, methods=["GET"])
     api_router.add_api_route("/api/chats/{chat_id}/messages", post_message, methods=["POST"])
@@ -38,6 +40,52 @@ async def chat_list(
     service = _service(request)
     try:
         return await service.chats(viewer.telegram_id, force=bool(fresh))
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def contact_list(request: Request, q: str = Query(default="")) -> dict:
+    """Контакты MAX для нового чата.
+
+    Args:
+        request: Запрос с initData.
+        q: Поиск.
+
+    Returns:
+        Список контактов.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    try:
+        return await service.contacts(viewer.telegram_id, q)
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def open_chat(request: Request) -> dict:
+    """Новый диалог по номеру или id контакта.
+
+    Args:
+        request: JSON с phone или userId.
+
+    Returns:
+        Чат, который надо открыть.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    body = await request.json()
+    phone = body.get("phone")
+    raw_user = body.get("userId")
+    try:
+        user_id = int(raw_user) if raw_user not in (None, "") else None
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=400, detail="contact") from error
+    try:
+        return await service.start_chat(
+            viewer.telegram_id,
+            phone=str(phone) if phone else None,
+            user_id=user_id,
+        )
     except WebAppError as error:
         raise _http(error) from error
 

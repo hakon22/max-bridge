@@ -3,16 +3,17 @@ import type {Attachment} from "../types";
 
 /** Полноэкранный просмотр фото или видео. Закрывается кнопкой и «назад». */
 export function MediaViewer({attachment, onClose}: {attachment: Attachment; onClose: () => void}) {
-  const src = useAuthedBlob(attachment.path);
+  const image = useAuthedBlob(attachment.kind === "video" ? null : attachment.path);
+  const video = attachment.kind === "video" ? attachment.path : null;
   return (
     <div className="viewer" onClick={onClose}>
       <button type="button" className="viewer-close" onClick={onClose}>
         закрыть
       </button>
-      {src && attachment.kind === "video" ? (
-        <video src={src} controls autoPlay playsInline onClick={(event) => event.stopPropagation()} />
+      {video ? (
+        <video src={video} controls autoPlay playsInline onClick={(event) => event.stopPropagation()} />
       ) : null}
-      {src && attachment.kind !== "video" ? <img src={src} alt="" /> : null}
+      {image ? <img src={image} alt="" /> : null}
     </div>
   );
 }

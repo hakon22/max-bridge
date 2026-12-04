@@ -1,4 +1,9 @@
-import {lazy, Suspense, useRef, useState} from "react";
+import {AudioOutlined, PaperClipOutlined} from "@ant-design/icons";
+import {Attachments, Sender} from "@ant-design/x";
+import type {AttachmentsProps} from "@ant-design/x";
+import type {UploadFile} from "antd";
+import {Button} from "antd";
+import {lazy, Suspense, useEffect, useRef, useState, type ComponentRef} from "react";
 
 import {durationLabel} from "../format";
 import {useVoiceRecorder} from "../hooks/useVoiceRecorder";
@@ -19,13 +24,7 @@ const emojiCategories = [
   {category: "flags", name: "Флаги"},
 ] as const;
 
-/** Что пользователь уже выбрал, но ещё не отправил. */
-export interface PendingFile {
-  file: File;
-  preview: string;
-}
-
-/** Поле ввода: текст, эмодзи, вложения и голосовые. */
+/** Поле ввода: текст, эмодзи, одна скрепка и голосовые. */
 export function Composer({
   reply,
   busy,
@@ -38,28 +37,35 @@ export function Composer({
   onSend: (text: string, files: File[], voice: {blob: Blob; durationMs: number} | null) => void;
 }) {
   const [text, setText] = useState("");
-  const [files, setFiles] = useState<PendingFile[]>([]);
-  const [panel, setPanel] = useState<"emoji" | "attach" | null>(null);
+  const [files, setFiles] = useState<UploadFile[]>([]);
+  const [emoji, setEmoji] = useState(false);
   const [notice, setNotice] = useState("");
   const voice = useVoiceRecorder();
-  const photo = useRef<HTMLInputElement>(null);
-  const video = useRef<HTMLInputElement>(null);
-  const file = useRef<HTMLInputElement>(null);
+  const attach = useRef<ComponentRef<typeof Attachments>>(null);
+  const noticeTimer = useRef(0);
 
-  function addFiles(list: FileList | null): void {
-    if (!list) return;
-    const next = [...files];
-    for (const item of list) {
-      next.push({file: item, preview: item.type.startsWith("image/") ? URL.createObjectURL(item) : ""});
-    }
-    setFiles(next);
-    setPanel(null);
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
+
+  function flash(message: string): void {
+    setNotice(message);
+    window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(""), 6000);
   }
+
+  const onFiles: AttachmentsProps["onChange"] = (info) => {
+    setFiles(info.fileList);
+  };
 
   async function record(): Promise<void> {
     haptic("medium");
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      flash("Микрофон в Telegram на iPhone доступен только по HTTPS. Разрешите его в настройках Telegram.");
+      return;
+    }
     const ok = await voice.start();
-    if (!ok) setNotice("Микрофон недоступен");
+    if (!ok) {
+      flash("Микрофон не разрешён. В настройках Telegram включите доступ к микрофону и откройте чаты снова.");
+    }
   }
 
   async function finishVoice(): Promise<void> {
@@ -70,31 +76,28 @@ export function Composer({
 
   function submit(): void {
     const trimmed = text.trim();
-    if (!trimmed && files.length === 0) return;
+    const picked = files.flatMap((item) => (item.originFileObj ? [item.originFileObj] : []));
+    if (!trimmed && picked.length === 0) return;
     haptic("light");
-    onSend(
-      trimmed,
-      files.map((item) => item.file),
-      null,
-    );
+    onSend(trimmed, picked, null);
     setText("");
     setFiles([]);
-    setPanel(null);
+    setEmoji(false);
   }
 
   if (voice.recording) {
     return (
       <footer className="composer recording">
-        <button type="button" onClick={voice.cancel}>
-          отмена
-        </button>
+        <Button onClick={voice.cancel}>отмена</Button>
         <span>запись {durationLabel(voice.elapsed)}</span>
-        <button type="button" className="send" onClick={() => void finishVoice()}>
+        <Button type="primary" onClick={() => void finishVoice()}>
           отправить
-        </button>
+        </Button>
       </footer>
     );
   }
+
+  const ready = Boolean(text.trim()) || files.some((item) => item.originFileObj);
 
   return (
     <footer className="composer">
@@ -106,77 +109,56 @@ export function Composer({
           </button>
         </p>
       ) : null}
-      {files.length > 0 ? (
-        <div className="pending">
-          {files.map((item, index) => (
-            <button
-              key={`${item.file.name}-${index}`}
-              type="button"
-              onClick={() => setFiles(files.filter((_, at) => at !== index))}
-            >
-              {item.preview ? <img src={item.preview} alt="" /> : null}
-              {item.file.name}
-            </button>
-          ))}
-        </div>
-      ) : null}
       {notice ? <p className="notice">{notice}</p> : null}
-      <div className="composer-row">
-        <button type="button" className="icon" onClick={() => setPanel(panel === "attach" ? null : "attach")}>
-          +
-        </button>
-        <textarea
-          rows={1}
-          value={text}
-          placeholder="Сообщение"
-          disabled={busy}
-          onChange={(event) => setText(event.target.value)}
-        />
-        <button type="button" className="icon" onClick={() => setPanel(panel === "emoji" ? null : "emoji")}>
-          🙂
-        </button>
-        {text.trim() || files.length > 0 ? (
-          <button type="button" className="send" disabled={busy} onClick={submit}>
-            ↑
-          </button>
-        ) : (
-          <button type="button" className="send" aria-label="голосовое" onClick={() => void record()}>
-            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V20H9v2h6v-2h-2v-2.1A7 7 0 0 0 19 11h-2z"
-              />
-            </svg>
-          </button>
-        )}
-      </div>
-      {panel === "attach" ? (
-        <div className="sheet">
-          <button type="button" onClick={() => photo.current?.click()}>
-            Фото
-          </button>
-          <button type="button" onClick={() => video.current?.click()}>
-            Видео
-          </button>
-          <button type="button" onClick={() => file.current?.click()}>
-            Файл
-          </button>
-          <input ref={photo} type="file" accept="image/*" hidden multiple onChange={(event) => addFiles(event.target.files)} />
-          <input ref={video} type="file" accept="video/*" hidden onChange={(event) => addFiles(event.target.files)} />
-          <input ref={file} type="file" hidden onChange={(event) => addFiles(event.target.files)} />
-        </div>
-      ) : null}
-      {panel === "emoji" ? (
+      <Sender
+        value={text}
+        loading={busy}
+        disabled={busy}
+        placeholder="Сообщение"
+        autoSize={{minRows: 1, maxRows: 4}}
+        submitType="shiftEnter"
+        onChange={(value) => setText(value)}
+        onSubmit={submit}
+        header={
+          <Attachments
+            ref={attach}
+            className={files.length === 0 ? "clip-empty" : undefined}
+            items={files}
+            beforeUpload={() => false}
+            onChange={onFiles}
+          />
+        }
+        prefix={
+          <span className="composer-tools">
+            <Button
+              type="text"
+              aria-label="Вложение"
+              icon={<PaperClipOutlined />}
+              onClick={() => attach.current?.select({accept: "image/*,video/*,*/*", multiple: true})}
+            />
+            <Button type="text" aria-label="эмодзи" onClick={() => setEmoji((open) => !open)}>
+              🙂
+            </Button>
+          </span>
+        }
+        suffix={
+          ready
+            ? undefined
+            : () => (
+                <Button type="text" aria-label="голосовое" icon={<AudioOutlined />} onClick={() => void record()} />
+              )
+        }
+      />
+      {emoji ? (
         <Suspense fallback={<p className="notice">эмодзи</p>}>
           <EmojiPicker
             width="100%"
             height={280}
-            searchPlaceHolder="Поиск"
-            searchClearButtonLabel="Очистить"
+            labels={{searchPlaceholder: "Поиск", searchClear: "Очистить"}}
             categories={emojiCategories as never}
             previewConfig={{showPreview: false, defaultCaption: "Эмодзи", defaultEmoji: "1f60a"}}
             theme={(document.documentElement.dataset.theme === "light" ? "light" : "dark") as never}
-            onEmojiClick={(emoji) => setText((value) => value + emoji.emoji)}
+            onEmojiClick={(picked) => setText((value) => value + picked.emoji)}
           />
         </Suspense>
       ) : null}

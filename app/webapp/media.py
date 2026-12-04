@@ -1,5 +1,7 @@
 """Откуда брать байты вложения. Ссылку с клиента не принимаем: только то, что вернул MAX."""
 
+import re
+
 from app.webapp.cache import http_url
 from app.webapp.present import attachment_kind, chat_avatar_url, user_avatar_url
 
@@ -110,4 +112,48 @@ async def _remote_url(
         return None
     if info is None:
         return None
+    if method == "get_video_by_id":
+        return best_video_url(info)
+    return http_url(getattr(info, "url", None))
+
+
+def best_video_url(info: object) -> str | None:
+    """Берёт самый качественный MP4 из ответа VIDEO_PLAY.
+
+    PyMax уже выбирает MP4_*, но если в кадре есть url=null рядом с качествами,
+    модель оставляет пустой url. Тогда смотрим все поля сами.
+
+    Args:
+        info: VideoRequest или похожий объект.
+
+    Returns:
+        http(s)-ссылка или None.
+    """
+    raw: dict = {}
+    dump = getattr(info, "model_dump", None)
+    if dump is not None:
+        try:
+            raw.update(dump())
+        except Exception:
+            raw = {}
+    extra = getattr(info, "model_extra", None) or {}
+    if isinstance(extra, dict):
+        raw.update(extra)
+    if not raw:
+        return http_url(getattr(info, "url", None))
+    ranked: list[tuple[int, str]] = []
+    plain: list[str] = []
+    for key, value in raw.items():
+        url = http_url(value)
+        if url is None:
+            continue
+        match = re.fullmatch(r"mp4_(\d+)", str(key), flags=re.IGNORECASE)
+        if match:
+            ranked.append((int(match.group(1)), url))
+        elif str(key).lower() in {"url", "dynamicurl", "dynamic_url"}:
+            plain.append(url)
+    if ranked:
+        return max(ranked, key=lambda item: item[0])[1]
+    if plain:
+        return plain[0]
     return http_url(getattr(info, "url", None))

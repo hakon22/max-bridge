@@ -1,59 +1,97 @@
+import {Lottie} from "lottie-react";
 import {useEffect, useState} from "react";
-import Lottie from "lottie-react";
 
 import {authHeaders} from "../api";
 import {durationLabel} from "../format";
 import {useAuthedBlob} from "../hooks/useAuthedBlob";
 
-/** Картинка, ролик или голосовое. Грузится с подписью Telegram. */
+/** Картинка, ролик, стикер или голосовое. Грузится с подписью Telegram. */
 export function AuthedMedia({
   path,
   kind,
   durationMs,
   lottie,
+  poster,
   onOpen,
 }: {
   path: string;
   kind: string;
   durationMs: number | null;
   lottie: boolean;
+  poster: boolean;
   onOpen: () => void;
 }) {
   if (kind === "voice" || kind === "audio") {
     return <VoiceNote path={path} durationMs={durationMs} />;
   }
-  if (kind === "sticker" && lottie) return <Sticker path={`${path}?role=lottie`} />;
-  return <Picture path={path} kind={kind} onOpen={onOpen} />;
+  if (kind === "sticker") {
+    return <Sticker path={path} lottie={lottie} />;
+  }
+  if (kind === "video") {
+    return <VideoNote path={path} poster={poster} durationMs={durationMs} onOpen={onOpen} />;
+  }
+  return <Picture path={path} onOpen={onOpen} />;
 }
 
-/** Фото или видео. Нажатие открывает просмотр. */
-function Picture({path, kind, onOpen}: {path: string; kind: string; onOpen: () => void}) {
+/** Фото. Нажатие открывает просмотр. */
+function Picture({path, onOpen}: {path: string; onOpen: () => void}) {
   const src = useAuthedBlob(path);
   if (!src) return <span className="media-pending">загрузка</span>;
-  if (kind === "video") {
-    return <video className="bubble-media" src={src} playsInline onClick={onOpen} />;
-  }
   return <img className="bubble-media" src={src} alt="" onClick={onOpen} />;
 }
 
-/** Стикер Lottie. JSON тоже идёт через прокси. */
-function Sticker({path}: {path: string}) {
+/**
+ * Видео сначала показывает кадр и длительность.
+ * Само видео берётся по адресу API: браузер шлёт Range, так ролик играет на iPhone.
+ */
+function VideoNote({
+  path,
+  poster,
+  durationMs,
+  onOpen,
+}: {
+  path: string;
+  poster: boolean;
+  durationMs: number | null;
+  onOpen: () => void;
+}) {
+  const posterSrc = useAuthedBlob(poster ? `${path}?role=poster` : null);
+  return (
+    <button type="button" className="video-card" onClick={onOpen}>
+      {posterSrc ? <img src={posterSrc} alt="" /> : <span className="video-fallback" />}
+      <span className="video-play">▶</span>
+      {durationMs ? <span className="video-time">{durationLabel(durationMs)}</span> : null}
+    </button>
+  );
+}
+
+/** Стикер: картинка или Lottie. Если анимация не пришла, остаётся статичный кадр. */
+function Sticker({path, lottie}: {path: string; lottie: boolean}) {
+  const still = useAuthedBlob(lottie ? null : path);
   const [data, setData] = useState<object | null>(null);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
+    if (!lottie) return;
     let cancelled = false;
-    if (path.startsWith("data:")) return;
-    fetch(path, {headers: authHeaders()})
+    fetch(`${path}?role=lottie`, {headers: authHeaders()})
       .then((response) => (response.ok ? response.json() : null))
       .then((json) => {
-        if (!cancelled) setData(json);
+        if (cancelled) return;
+        if (json) setData(json);
+        else setFailed(true);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
     return () => {
       cancelled = true;
     };
-  }, [path]);
-  if (!data) return <span className="media-pending">стикер</span>;
-  return <Lottie className="sticker" animationData={data} loop />;
+  }, [lottie, path]);
+  const fallback = useAuthedBlob(lottie && failed ? path : null);
+  if (data) return <Lottie className="sticker" src={data} loop autoplay />;
+  const src = still || fallback;
+  if (!src) return <span className="media-pending">стикер</span>;
+  return <img className="sticker" src={src} alt="" />;
 }
 
 /** Голосовое: кнопка и длительность, без наведения. */
@@ -85,4 +123,3 @@ function VoiceNote({path, durationMs}: {path: string; durationMs: number | null}
     </span>
   );
 }
-

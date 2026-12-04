@@ -1,4 +1,4 @@
-import type {ChatBundle, ChatMessage} from "./types";
+import type {ChatBundle, ChatMessage, Contact} from "./types";
 
 const photo =
   "data:image/svg+xml," +
@@ -45,9 +45,23 @@ export function previewBundle(): ChatBundle {
   };
 }
 
+/** Контакты для экрана нового чата в предпросмотре. */
+export function previewContacts(query: string): Contact[] {
+  const needle = query.trim().toLowerCase();
+  const people: Contact[] = [
+    {id: 8, name: "Анна", phone: "+7 999 000-00-01", hasAvatar: false, avatarVersion: ""},
+    {id: 9, name: "Илья", phone: "+7 999 000-00-02", hasAvatar: false, avatarVersion: ""},
+  ];
+  if (!needle) return people;
+  return people.filter(
+    (person) => person.name.toLowerCase().includes(needle) || person.phone.includes(needle),
+  );
+}
+
 /** Несколько сообщений, чтобы проверить ленту, ответ и просмотр фото. */
 export function previewMessages(chatId: number): ChatMessage[] {
   const now = Date.now();
+  if (chatId !== 2 && chatId !== 3) return [];
   if (chatId === 3) {
     return [
       {

@@ -8,16 +8,19 @@
     "preview": "vite preview --host 0.0.0.0 --port 3021 --strictPort"
   },
   "dependencies": {
-    "emoji-picker-react": "4.22.3",
-    "lottie-react": "2.4.2",
-    "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "@ant-design/icons": "^6.3.4",
+    "@ant-design/x": "^2.10.0",
+    "antd": "^6.7.2",
+    "emoji-picker-react": "^5.1.4",
+    "lottie-react": "^3.1.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@types/react": "19.3.3",
-    "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "5.2.0",
-    "typescript": "5.9.3",
-    "vite": "8.4.1"
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
   }
 }

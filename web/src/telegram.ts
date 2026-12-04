@@ -68,6 +68,34 @@ export function bindBack(handler: (() => void) | null): () => void {
   };
 }
 
+/** Цвета, которыми красится и страница, и Ant Design. */
+export interface TelegramColors {
+  scheme: "light" | "dark";
+  bg: string;
+  text: string;
+  hint: string;
+  secondary: string;
+  button: string;
+  buttonText: string;
+}
+
+/** Читает уже применённую тему. До Telegram остаются тёмные цвета из CSS. */
+export function readTheme(): TelegramColors {
+  const root = document.documentElement;
+  const scheme = root.dataset.theme === "light" ? "light" : "dark";
+  const style = getComputedStyle(root);
+  const pick = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
+  return {
+    scheme,
+    bg: pick("--bg", scheme === "light" ? "#ffffff" : "#0e1621"),
+    text: pick("--text", scheme === "light" ? "#222222" : "#f5f5f5"),
+    hint: pick("--hint", "#8b9bb0"),
+    secondary: pick("--secondary", scheme === "light" ? "#f4f4f5" : "#17212b"),
+    button: pick("--button", "#3390ec"),
+    buttonText: pick("--button-text", "#ffffff"),
+  };
+}
+
 /** Переносит цвета Telegram в CSS-переменные. */
 function applyTheme(scheme: string, params: Record<string, string>): void {
   const root = document.documentElement;
