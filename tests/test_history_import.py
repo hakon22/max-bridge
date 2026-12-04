@@ -64,6 +64,12 @@ class _Repo:
         del chat_row_id, max_message_id, telegram_chat_id
         return self.linked
 
+    async def max_linked_message_id(self, chat_row_id: int, telegram_chat_id: int) -> int | None:
+        del chat_row_id, telegram_chat_id
+        if not self.linked:
+            return None
+        return 10**18
+
 
 def _message(message_id: int, moment: int, sender: int):
     return SimpleNamespace(
@@ -203,6 +209,57 @@ async def test_missing_topic_gets_history_without_moving_the_cursor(monkeypatch)
     assert repo.seen == []
     assert row.last_sync_message_id == 3
     assert notice.events == ["started", "finished"]
+
+
+async def test_live_own_message_is_copied_unless_it_is_an_echo() -> None:
+    row = _Row(cursor=None, topic=42)
+    repo = _Repo(row, linked=False)
+
+    async def has_message_link(chat_row_id: int, message_id: int) -> bool:
+        del chat_row_id, message_id
+        return False
+
+    async def add_message_links(*args, **kwargs) -> None:
+        del args, kwargs
+
+    repo.has_message_link = has_message_link
+    repo.add_message_links = add_message_links
+    bridge = Bridge(repo, SimpleNamespace(), None, None)
+    copied: list[str] = []
+
+    async def deliver(user, chat_row, title, message, body, reply_to, silent):
+        del user, chat_row, title, reply_to, silent
+        copied.append(body)
+        return (-100555, [11])
+
+    bridge._deliver = deliver
+    client = SimpleNamespace(
+        me=SimpleNamespace(contact=SimpleNamespace(id=7, names=[])),
+        contacts=[],
+        chats=[],
+    )
+    message = SimpleNamespace(
+        id=9,
+        chat_id=100,
+        sender=7,
+        text="из приложения",
+        attaches=[],
+        link=None,
+    )
+    assert await bridge.forward_max_message(1, client, message) is True
+    assert copied == ["Вы:\nиз приложения"]
+
+    bridge.remember_outgoing(100, 10)
+    echo = SimpleNamespace(
+        id=10,
+        chat_id=100,
+        sender=7,
+        text="из темы",
+        attaches=[],
+        link=None,
+    )
+    assert await bridge.forward_max_message(1, client, echo) is True
+    assert copied == ["Вы:\nиз приложения"]
 
 
 def test_own_history_line_is_marked() -> None:

@@ -15,6 +15,23 @@ def private_command_reply(username: str | None) -> str:
     return "Эта команда работает в личном чате с ботом."
 
 
+def fullscreen_direct_link(username: str | None) -> str | None:
+    """Обычная ссылка t.me, которая открывает основное Mini App на весь экран.
+
+    Её нельзя класть в web_app: туда принимается только прямой HTTPS-адрес страницы.
+
+    Args:
+        username: username бота без собаки.
+
+    Returns:
+        Ссылка или None, если username нет.
+    """
+    name = (username or "").strip().lstrip("@")
+    if not name:
+        return None
+    return f"https://t.me/{name}?startapp=chats&mode=fullscreen"
+
+
 def forum_topic_link(forum_chat_id: int, topic_id: int) -> str:
     """Ссылка на тему супергруппы.
 

@@ -11,7 +11,7 @@ from fastapi import APIRouter, FastAPI
 from app.api import register_http
 from app.bot.notifier import UserNotifier
 from app.bot.setup import register_handlers, setup_bot_commands
-from app.config import Settings, get_settings
+from app.config import Settings, get_settings, warn_missing_ffmpeg
 from app.context import AppContext
 from app.crypto import SessionCipher
 from app.database import create_engine, create_session_factory
@@ -28,6 +28,11 @@ from app.telegram_setup import (
     http_bind_host,
     prepare_telegram_startup,
 )
+from app.tls import install_public_ca
+from app.webapp.hub import Hub
+from app.webapp.service import MiniAppService
+
+install_public_ca()
 
 
 def create_app(settings: Settings, *, start_runtime: bool = True) -> FastAPI:
@@ -47,6 +52,8 @@ def create_app(settings: Settings, *, start_runtime: bool = True) -> FastAPI:
     app.state.context = None
     app.state.dispatcher = None
     app.state.polling = None
+    app.state.hub = Hub()
+    app.state.webapp = None
     router = APIRouter()
     register_http(router)
     app.include_router(router)
@@ -66,6 +73,7 @@ async def lifespan(app: FastAPI):
 
     settings: Settings = app.state.settings
     configure_logging(settings)
+    warn_missing_ffmpeg(settings)
     cipher = _cipher(settings)
     engine = create_engine(settings)
     await upgrade_database_async(settings)
@@ -77,6 +85,8 @@ async def lifespan(app: FastAPI):
     app.state.context = context
     manager: MaxManager | None = None
     bot: Bot | None = None
+    webapp: MiniAppService | None = None
+    cache = MediaCache(settings.media_cache_dir)
 
     try:
         if settings.telegram_bot_token.strip():
@@ -91,7 +101,7 @@ async def lifespan(app: FastAPI):
                 context.bot = bot
                 context.storage = storage
                 context.bot_id = me.id
-                bridge = Bridge(repository, bot, settings, MediaCache(settings.media_cache_dir))
+                bridge = Bridge(repository, bot, settings, cache)
                 manager = MaxManager(
                     repository,
                     settings,
@@ -99,11 +109,15 @@ async def lifespan(app: FastAPI):
                     cipher,
                     UserNotifier(bot, storage, me.id),
                 )
+                webapp = MiniAppService(repository, manager, bridge, app.state.hub, cache)
+                manager.attach_webapp(webapp)
+                app.state.webapp = webapp
                 context.bridge = bridge
                 context.max_manager = manager
                 register_handlers(dispatcher, context)
                 await setup_bot_commands(bot, settings)
                 await manager.restore_all()
+                webapp.start()
                 await _open_updates(bot, dispatcher, startup, app)
         else:
             log.warning("Server", "бот не запущен: нужен TELEGRAM_BOT_TOKEN")
@@ -116,6 +130,8 @@ async def lifespan(app: FastAPI):
             polling.cancel()
             with suppress(asyncio.CancelledError):
                 await polling
+        if webapp is not None:
+            await webapp.stop()
         if manager is not None:
             await manager.stop_all()
         if bot is not None:

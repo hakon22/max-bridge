@@ -144,3 +144,90 @@ async def test_backfill_creates_forum_topics_for_peer_and_saved_chat(monkeypatch
     assert history[672452018][0].chat_id == 672452018
     assert all(item.chat_id == 0 for item in history[0])
     assert bridge._last_target == "forum:-100555:thread=42"
+
+
+class _LinkedRepo(_Repo):
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: set[tuple[int, int, int]] = set()
+
+    async def has_message_link(self, chat_row_id, max_message_id):
+        return any(
+            row_id == chat_row_id and message_id == max_message_id
+            for row_id, message_id, _telegram_chat_id in self.links
+        )
+
+    async def has_message_link_in_telegram(self, chat_row_id, max_message_id, telegram_chat_id):
+        return (chat_row_id, max_message_id, telegram_chat_id) in self.links
+
+    async def mark_seen(self, chat_row_id, message_id) -> None:
+        for row in self.rows.values():
+            if row.id == chat_row_id:
+                row.last_sync_message_id = message_id
+
+    async def max_linked_message_id(self, chat_row_id, telegram_chat_id):
+        found = [
+            message_id
+            for row_id, message_id, chat_id in self.links
+            if row_id == chat_row_id and chat_id == telegram_chat_id
+        ]
+        return max(found) if found else None
+
+    async def get_or_create_chat(self, account_id, chat_id, title, chat_type):
+        row = await super().get_or_create_chat(account_id, chat_id, title, chat_type)
+        row.last_sync_message_id = 11
+        return row
+
+    async def add_message_links(
+        self,
+        chat_row_id,
+        max_message_id,
+        telegram_chat_id,
+        telegram_message_ids,
+        direction,
+    ) -> None:
+        del direction
+        if not telegram_message_ids:
+            return
+        self.links.add((chat_row_id, max_message_id, telegram_chat_id))
+
+
+async def test_restart_does_not_import_a_topic_that_already_has_messages(monkeypatch) -> None:
+    import app.delivery.bridge as bridge_module
+
+    monkeypatch.setattr(bridge_module, "HISTORY_IMPORT_SEND_DELAY_SECONDS", 0)
+    ag = _dialog(672229340, 999, 11, 11)
+    history = {672229340: [_message(index, f"строка {index}") for index in range(1, 12)]}
+    asked: list[int] = []
+
+    class Client:
+        def __init__(self) -> None:
+            self.chats = [ag]
+            self.contacts: list = []
+            self.me = SimpleNamespace(contact=SimpleNamespace(id=618997018, names=[]))
+
+        async def get_users(self, ids: list[int]):
+            del ids
+            return [SimpleNamespace(id=999, names=[SimpleNamespace(name="AG")], options=[])]
+
+        async def fetch_history(self, chat_id: int, backward: int = 40, from_time=None):
+            del backward, from_time
+            asked.append(chat_id)
+            return history[chat_id]
+
+    bot = _Bot()
+    repo = _LinkedRepo()
+    bridge = Bridge(repo, bot, None, None)
+    client = Client()
+    await bridge.catch_up(1, client, None)
+    sent = len(bot.sent)
+    await bridge.catch_up(1, client, None)
+
+    assert sent == 11
+    assert len(bot.sent) == sent
+    assert asked == [672229340]
+
+    history[672229340].append(_message(12, "новое"))
+    ag.last_message = SimpleNamespace(id=12)
+    await bridge.catch_up(1, client, None)
+    assert len(bot.sent) == 12

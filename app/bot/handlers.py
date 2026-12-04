@@ -2,12 +2,17 @@
 
 from aiogram import F, Router
 from aiogram.enums import ChatMemberStatus
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
+from aiogram.types import (
+    CallbackQuery,
+    ChatMemberUpdated,
+    Message,
+)
 
 from app.access import AccessDecision
-from app.bot.keyboards import unlink_keyboard, whitelist_keyboard
+from app.bot.keyboards import app_open_keyboard, unlink_keyboard, whitelist_keyboard
 from app.bot.links import forum_topic_link, private_command_reply
 from app.bot.states import LinkingStates, WhitelistStates
 from app.constants import GENERAL_TOPIC_ID
@@ -35,6 +40,7 @@ async def forget_secret_message(message: Message) -> None:
 
 _PRIVATE_COMMANDS = (
     "start",
+    "app",
     "link",
     "unlink",
     "status",
@@ -79,6 +85,7 @@ class PrivateHandlers:
         """
         router.message.register(self.cancel, Command("cancel"))
         router.message.register(self.start, CommandStart())
+        router.message.register(self.open_app, Command("app"))
         router.message.register(self.link, Command("link"))
         router.message.register(self.new_dialog, Command("new"))
         router.message.register(self.status, Command("status"))
@@ -130,6 +137,27 @@ class PrivateHandlers:
         await message.answer(await self._status_text(message))
         if access == AccessDecision.ADMIN:
             await message.answer("Белый список:", reply_markup=whitelist_keyboard())
+
+    async def open_app(self, message: Message) -> None:
+        """Кнопка, которая открывает Mini App.
+
+        Args:
+            message: Команда /app.
+        """
+        url = self._context.settings.telegram_web_app_url.strip()
+        if not url:
+            await message.answer("Mini App ещё не включён.")
+            return
+        username = None
+        if message.bot is not None:
+            me = await message.bot.get_me()
+            username = me.username
+        keyboard = app_open_keyboard(url, username)
+        try:
+            await message.answer("Чаты MAX.", reply_markup=keyboard)
+        except TelegramBadRequest as error:
+            log.warning(self._tag, "кнопка чатов не отправилась", error)
+            await message.answer("Кнопка чатов не отправилась. Откройте Mini App из меню бота.")
 
     async def link(self, message: Message, state: FSMContext) -> None:
         """Начинает привязку или просит сначала отвязать текущий номер.
@@ -500,7 +528,10 @@ class PrivateHandlers:
             forum = "Группа-форум: привязана."
         else:
             forum = "Группа-форум: нет. /bind в супергруппе с темами."
-        return f"{max_line}\n{forum}"
+        lines = [max_line, forum]
+        if self._context.settings.telegram_web_app_url.strip():
+            lines.append("Чаты: /app")
+        return "\n".join(lines)
 
     async def _whitelist_text(self) -> str:
         """Список живых Telegram ID.

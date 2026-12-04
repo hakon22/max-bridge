@@ -1,0 +1,504 @@
+import {
+  AudioOutlined,
+  DeleteOutlined,
+  PaperClipOutlined,
+  SendOutlined,
+} from '@ant-design/icons';
+import { Attachments, Sender } from '@ant-design/x';
+import { Button } from 'antd';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentRef,
+  type PointerEvent,
+} from 'react';
+
+import { warmAudio } from '@/audio';
+import { durationLabel } from '@/format';
+import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
+import { haptic, holdVerticalSwipes, setClosingConfirmation } from '@/telegram';
+import { interruptedGesture, logGesture } from '@/voiceLog';
+
+import type { ChatMessageInterface } from '@/types';
+import type { AttachmentsProps } from '@ant-design/x';
+import type { UploadFile } from 'antd';
+
+const EmojiPicker = lazy(() => import('emoji-picker-react'));
+
+/** Жест микрофона. Живёт в ref, чтобы перерисовка не сбрасывала запись. */
+interface GestureInterface {
+  pointerId: number;
+  phase: 'pending' | 'arming' | 'recording' | 'locked' | 'dead';
+  released: boolean;
+}
+
+const emojiCategories = [
+  { category: 'suggested', name: 'Частые' },
+  { category: 'smileys_people', name: 'Смайлы' },
+  { category: 'animals_nature', name: 'Животные' },
+  { category: 'food_drink', name: 'Еда' },
+  { category: 'travel_places', name: 'Места' },
+  { category: 'activities', name: 'Занятия' },
+  { category: 'objects', name: 'Предметы' },
+  { category: 'symbols', name: 'Символы' },
+  { category: 'flags', name: 'Флаги' },
+] as const;
+
+/** Поле ввода: текст, эмодзи, одна скрепка и голосовые. */
+export const Composer = ({
+  reply,
+  busy,
+  onCancelReply,
+  onSend,
+}: {
+  reply: ChatMessageInterface | null;
+  busy: boolean;
+  onCancelReply: () => void;
+  onSend: (
+    text: string,
+    files: File[],
+    voice: { blob: Blob; durationMs: number; } | null,
+  ) => void;
+}) => {
+  const [text, setText] = useState('');
+  const [files, setFiles] = useState<UploadFile[]>([]);
+  const [emoji, setEmoji] = useState(false);
+  const [notice, setNotice] = useState('');
+  const voice = useVoiceRecorder();
+  const [locked, setLocked] = useState(false);
+  const [finger, setFinger] = useState(false);
+  const attach = useRef<ComponentRef<typeof Attachments>>(null);
+  const noticeTimer = useRef(0);
+  const gesture = useRef<GestureInterface | null>(null);
+  const micCleanup = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
+
+  useEffect(() => {
+    const rows = interruptedGesture();
+    if (rows.length === 0) {
+      return;
+    }
+    setNotice('Запись оборвалась: страница перезапустилась во время жеста.');
+    noticeTimer.current = window.setTimeout(() => setNotice(''), 4000);
+  }, []);
+
+  useEffect(() => {
+    setClosingConfirmation(voice.recording);
+    document.body.classList.toggle('voice-hold', voice.recording);
+    return () => {
+      document.body.classList.remove('voice-hold');
+      setClosingConfirmation(false);
+    };
+  }, [voice.recording]);
+
+  useEffect(() => {
+    if (!finger && !voice.recording) {
+      return;
+    }
+    const block = (event: TouchEvent) => {
+      if (event.type === 'touchstart') {
+        const target = event.target;
+        if (
+          target instanceof Element &&
+          target.closest('button, a, input, textarea')
+        ) {
+          return;
+        }
+      }
+      if (event.cancelable) {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener('touchstart', block, { capture: true, passive: false });
+    document.addEventListener('touchmove', block, { capture: true, passive: false });
+    return () => {
+      document.removeEventListener('touchstart', block, true);
+      document.removeEventListener('touchmove', block, true);
+    };
+  }, [finger, voice.recording]);
+
+  /**
+   * Забирает жест микрофона ещё на touchstart.
+   * Иначе клиент решает, что это прокрутка, и закрывает страницу.
+   *
+   * @param node - Кнопка микрофона или null, когда её уже нет.
+   */
+  function bindMic(node: HTMLButtonElement | null): void {
+    micCleanup.current?.();
+    micCleanup.current = null;
+    if (!node) {
+      return;
+    }
+    const block = (event: TouchEvent) => {
+      if (event.cancelable) {
+        event.preventDefault();
+      }
+    };
+    node.addEventListener('touchstart', block, { passive: false });
+    node.addEventListener('touchmove', block, { passive: false });
+    micCleanup.current = () => {
+      node.removeEventListener('touchstart', block);
+      node.removeEventListener('touchmove', block);
+    };
+  }
+
+  function flash(message: string, holdMs = 2500): void {
+    setNotice(message);
+    window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(''), holdMs);
+  }
+
+  const onFiles: AttachmentsProps['onChange'] = info => {
+    setFiles(info.fileList);
+  };
+
+  async function record(): Promise<boolean> {
+    haptic('medium');
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      flash(
+        'Микрофон в Telegram на iPhone доступен только по HTTPS. Разрешите его в настройках Telegram.',
+        6000,
+      );
+      return false;
+    }
+    const ok = await voice.start();
+    if (!ok) {
+      flash(
+        'Микрофон не разрешён. В настройках Telegram включите доступ к микрофону и откройте чаты снова.',
+        6000,
+      );
+    }
+    return ok;
+  }
+
+  /**
+   * Короткое нажатие только показывает подсказку.
+   * Удержание пишет, отпуск отправляет, влево отменяет, вверх закрепляет.
+   * Указатель захватывается кнопкой, чтобы жест не ушёл наружу.
+   *
+   * @param event - Нажатие на микрофон.
+   */
+  function pressMic(event: PointerEvent<HTMLButtonElement>): void {
+    if (gesture.current) {
+      return;
+    }
+    event.preventDefault();
+    warmAudio();
+    logGesture('down');
+    setFinger(true);
+    holdVerticalSwipes();
+    setClosingConfirmation(true);
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const target = event.currentTarget;
+    const current: GestureInterface = {
+      pointerId,
+      phase: 'pending',
+      released: false,
+    };
+    gesture.current = current;
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      // Указатель уже отпущен.
+    }
+
+    const arm = window.setTimeout(() => {
+      if (current.released || gesture.current !== current) {
+        return;
+      }
+      current.phase = 'arming';
+      record()
+        .then(ok => {
+          if (!ok || current.phase === 'dead') {
+            voice.cancel();
+            setLocked(false);
+            if (gesture.current === current) {
+              gesture.current = null;
+            }
+            return;
+          }
+          if (current.released && current.phase !== 'locked') {
+            voice.cancel();
+            setLocked(false);
+            if (gesture.current === current) {
+              gesture.current = null;
+            }
+            return;
+          }
+          if (current.phase === 'arming') {
+            current.phase = 'recording';
+          }
+        })
+        .catch(error => {
+          console.info('[voice] запись не началась', error);
+          logGesture('error');
+          voice.cancel();
+          setLocked(false);
+          if (gesture.current === current) {
+            gesture.current = null;
+          }
+        });
+    }, 280);
+
+    const stopListening = (): void => {
+      window.clearTimeout(arm);
+      current.released = true;
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+      window.removeEventListener('touchmove', blockTouch, true);
+      setFinger(false);
+      if (target.hasPointerCapture(pointerId)) {
+        target.releasePointerCapture(pointerId);
+      }
+    };
+
+    const finishGesture = (send: boolean): void => {
+      stopListening();
+      if (gesture.current === current) {
+        gesture.current = null;
+      }
+      if (current.phase === 'pending') {
+        logGesture('up');
+        flash('Удерживайте, чтобы записать');
+        return;
+      }
+      if (
+        current.phase === 'locked' ||
+        current.phase === 'dead' ||
+        current.phase === 'arming'
+      ) {
+        return;
+      }
+      if (!send) {
+        logGesture('cancel');
+        voice.cancel();
+        setLocked(false);
+        return;
+      }
+      logGesture('up');
+      finishVoice().catch(error => {
+        console.info('[voice] отправка записи', error);
+      });
+    };
+
+    const onMove = (move: globalThis.PointerEvent): void => {
+      if (move.pointerId !== pointerId || current.phase === 'dead' || current.phase === 'locked') {
+        return;
+      }
+      if (move.cancelable) {
+        move.preventDefault();
+      }
+      if (move.clientX - startX < -72) {
+        current.phase = 'dead';
+        logGesture('cancel');
+        voice.cancel();
+        setLocked(false);
+        stopListening();
+        if (gesture.current === current) {
+          gesture.current = null;
+        }
+        return;
+      }
+      if (current.phase === 'recording' && move.clientY - startY < -72) {
+        current.phase = 'locked';
+        logGesture('lock');
+        setLocked(true);
+      }
+    };
+
+    const onUp = (up: globalThis.PointerEvent): void => {
+      if (up.pointerId !== pointerId) {
+        return;
+      }
+      finishGesture(true);
+    };
+
+    const onCancel = (cancelEvent: globalThis.PointerEvent): void => {
+      if (cancelEvent.pointerId !== pointerId) {
+        return;
+      }
+      if (current.phase === 'recording' || current.phase === 'arming') {
+        current.phase = 'locked';
+        logGesture('lock');
+        setLocked(true);
+        stopListening();
+        return;
+      }
+      finishGesture(false);
+    };
+
+    const blockTouch = (touch: TouchEvent): void => {
+      if (touch.cancelable) {
+        touch.preventDefault();
+      }
+    };
+
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+    window.addEventListener('touchmove', blockTouch, { capture: true, passive: false });
+  }
+
+  async function finishVoice(): Promise<void> {
+    const take = await voice.stop();
+    setLocked(false);
+    if (!take || take.durationMs < 1000) {
+      flash('Слишком короткое');
+      return;
+    }
+    onSend('', [], take);
+  }
+
+  function dropVoice(): void {
+    voice.cancel();
+    setLocked(false);
+  }
+
+  function submit(): void {
+    const trimmed = text.trim();
+    const picked = files.flatMap(item =>
+      item.originFileObj ? [item.originFileObj] : [],
+    );
+    if (!trimmed && picked.length === 0) {
+      return;
+    }
+    haptic('light');
+    onSend(trimmed, picked, null);
+    setText('');
+    setFiles([]);
+    setEmoji(false);
+  }
+
+  const ready =
+    Boolean(text.trim()) || files.some(item => item.originFileObj);
+
+  return (
+    <footer className="composer">
+      {voice.recording ? (
+        <div className="rec-bar">
+          <Button
+            type="text"
+            aria-label="отмена"
+            icon={<DeleteOutlined />}
+            onClick={dropVoice}
+          />
+          <span className="rec-dot" />
+          <span>{durationLabel(voice.elapsed)}</span>
+          <span className="rec-wave" aria-hidden="true">
+            <canvas ref={voice.bindWave} />
+          </span>
+          {locked ? (
+            <Button
+              type="primary"
+              shape="circle"
+              aria-label="отправить"
+              icon={<SendOutlined />}
+              onClick={() => {
+                finishVoice().catch(() => undefined);
+              }}
+            />
+          ) : (
+            <span className="rec-hint">влево — отмена, вверх — закрепить</span>
+          )}
+        </div>
+      ) : null}
+      {reply ? (
+        <p className="reply-bar">
+          <span>ответ: {reply.text || 'вложение'}</span>
+          <button type="button" onClick={onCancelReply}>
+            закрыть
+          </button>
+        </p>
+      ) : null}
+      {notice ? <p className="notice">{notice}</p> : null}
+      <Sender
+        value={text}
+        loading={busy}
+        disabled={busy}
+        placeholder="Сообщение"
+        autoSize={{ minRows: 1, maxRows: 4 }}
+        submitType="shiftEnter"
+        onChange={value => setText(value)}
+        onSubmit={submit}
+        header={
+          <Attachments
+            ref={attach}
+            className={files.length === 0 ? 'clip-empty' : undefined}
+            items={files}
+            beforeUpload={() => false}
+            onChange={onFiles}
+          />
+        }
+        prefix={
+          <span className="composer-tools">
+            <Button
+              type="text"
+              aria-label="Вложение"
+              icon={<PaperClipOutlined />}
+              onClick={() =>
+                attach.current?.select({
+                  accept: 'image/*,video/*,*/*',
+                  multiple: true,
+                })
+              }
+            />
+            <Button
+              type="text"
+              aria-label="эмодзи"
+              onClick={() => setEmoji(open => !open)}
+            >
+              🙂
+            </Button>
+          </span>
+        }
+        suffix={
+          ready
+            ? undefined
+            : () => (
+                <Button
+                  ref={bindMic}
+                  type="text"
+                  className="mic"
+                  aria-label="голосовое"
+                  icon={<AudioOutlined />}
+                  onPointerDown={pressMic}
+                  onContextMenu={event => event.preventDefault()}
+                />
+              )
+        }
+      />
+      {emoji ? (
+        <Suspense fallback={<p className="notice">эмодзи</p>}>
+          <div className="emoji-panel">
+            <EmojiPicker
+              width="100%"
+              height="42vh"
+              labels={{ searchPlaceholder: 'Поиск', searchClear: 'Очистить' }}
+              categories={emojiCategories as never}
+              previewConfig={{
+                showPreview: false,
+                defaultCaption: 'Эмодзи',
+                defaultEmoji: '1f60a',
+              }}
+              theme={
+                (document.documentElement.dataset.theme === 'light'
+                  ? 'light'
+                  : 'dark') as never
+              }
+              onEmojiClick={picked =>
+                setText(value => value + picked.emoji)
+              }
+            />
+          </div>
+        </Suspense>
+      ) : null}
+    </footer>
+  );
+};

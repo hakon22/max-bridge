@@ -1,7 +1,6 @@
 """Лог в консоль и, если каталог доступен, в файл с московским временем.
 
-По духу это LoggerService из am-projects: у каждого класса свой тег,
-в сообщение не попадает текст переписки и токены.
+У каждого класса свой тег. В сообщение не попадает текст переписки и токены.
 """
 
 import logging
@@ -34,6 +33,16 @@ class MoscowFormatter(logging.Formatter):
 
 class Log:
     """Тонкая обёртка: log.info(тег, текст, подробности)."""
+
+    def debug(self, tag: str, message: str, *details: object) -> None:
+        """Пишет debug. Сюда уходит то, что не ошибка, например TOPIC_NOT_MODIFIED.
+
+        Args:
+            tag: Имя класса.
+            message: Что произошло.
+            details: Дополнительные куски.
+        """
+        logging.getLogger("max_bridge").debug("%s", _render(tag, message, details))
 
     def info(self, tag: str, message: str, *details: object) -> None:
         """Пишет info.

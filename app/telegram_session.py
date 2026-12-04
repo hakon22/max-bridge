@@ -1,8 +1,8 @@
-"""Сессия aiogram с тем же HTTPS-прокси, что HttpsProxyAgent в am-projects.
+"""Сессия aiogram с HTTPS-прокси на каждый запрос.
 
 Встроенный аргумент proxy у AiohttpSession понимает только http и socks.
-Там схема https:// отвергается. am-projects собирает URL
-https://user:pass@host, и aiohttp умеет такой прокси на каждом запросе.
+Схема https:// там отвергается. Здесь прокси вида
+https://user:pass@host подставляется в сам запрос aiohttp.
 Через эту сессию идут и методы Bot API, и скачивание файлов.
 """
 

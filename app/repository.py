@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -532,6 +532,32 @@ class Repository:
             chat.updated = datetime.now(UTC)
             await session.commit()
 
+    async def clear_topic(self, chat_row_id: int) -> None:
+        """Сбрасывает тему, которой в группе уже нет.
+
+        Args:
+            chat_row_id: max_chat.id.
+        """
+        async with self._sessions() as session:
+            chat = await session.get(MaxChat, chat_row_id)
+            if chat is None:
+                return
+            chat.telegram_topic_id = None
+            chat.updated = datetime.now(UTC)
+            await session.commit()
+
+    async def clear_message_links(self, chat_row_id: int) -> None:
+        """Забывает пары id этого чата, чтобы новая тема получила сообщения снова.
+
+        Пока тема та же, пары остаются и не дают отправить то же сообщение второй раз.
+
+        Args:
+            chat_row_id: max_chat.id.
+        """
+        async with self._sessions() as session:
+            await session.execute(delete(MessageLink).where(MessageLink.max_chat_id == chat_row_id))
+            await session.commit()
+
     async def set_muted(self, chat_row_id: int, muted: bool) -> None:
         """Включает или выключает звук темы.
 
@@ -614,6 +640,30 @@ class Repository:
                 .limit(1)
             )
             return result.scalar_one_or_none() is not None
+
+    async def max_linked_message_id(
+        self,
+        chat_row_id: int,
+        telegram_chat_id: int,
+    ) -> int | None:
+        """Самый большой id MAX, который уже ушёл в этот чат Telegram.
+
+        Args:
+            chat_row_id: max_chat.id.
+            telegram_chat_id: Форум или личка.
+
+        Returns:
+            id или None, если в этот чат ещё ничего не копировали.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(func.max(MessageLink.max_message_id)).where(
+                    MessageLink.max_chat_id == chat_row_id,
+                    MessageLink.telegram_chat_id == telegram_chat_id,
+                )
+            )
+            value = result.scalar_one_or_none()
+            return int(value) if value is not None else None
 
     async def add_message_links(
         self,

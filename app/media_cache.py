@@ -5,6 +5,10 @@ from uuid import uuid4
 
 import aiohttp
 
+from app.tls import install_public_ca, public_ssl_context
+
+install_public_ca()
+
 
 class MediaTooLargeError(Exception):
     """Файл больше лимита, который бот может переслать."""
@@ -25,6 +29,15 @@ class MediaCache:
         """
         self._directory = Path(directory)
         self._directory.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def directory(self) -> Path:
+        """Каталог временных файлов.
+
+        Returns:
+            Путь, который задали в MEDIA_CACHE_DIR.
+        """
+        return self._directory
 
     def allocate(self, suffix: str) -> Path:
         """Возвращает новый путь. Файл ещё не создан.
@@ -61,8 +74,9 @@ async def download_url(url: str, path: Path, size_limit: int) -> None:
     """
     timeout = aiohttp.ClientTimeout(total=120)
     written = 0
+    connector = aiohttp.TCPConnector(ssl=public_ssl_context())
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
             async with session.get(url) as response:
                 if response.status >= 400:
                     raise MediaDownloadError(f"HTTP {response.status}")

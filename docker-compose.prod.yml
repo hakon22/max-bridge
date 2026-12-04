@@ -1,5 +1,7 @@
-# Сервер. Postgres уже стоит на хосте, поэтому сеть контейнера — host,
-# и DATABASE_URL с localhost доходит до него так же, как у am-projects.
+# Сервер. Postgres уже стоит на хосте, поэтому сеть API — host,
+# и DATABASE_URL с localhost доходит до него.
+# web — статика Mini App, как у telegram-chat. Хостовый nginx
+# отдаёт её каталогом и проксирует /api/ на 3020.
 services:
   app:
     image: ${DOCKER_USERNAME}/max-bridge:latest
@@ -9,4 +11,10 @@ services:
       - /srv/logs:/srv/logs
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
+    restart: unless-stopped
+
+  web:
+    image: ${DOCKER_USERNAME}/max-bridge-web:latest
+    ports:
+      - "3021:80"
     restart: unless-stopped

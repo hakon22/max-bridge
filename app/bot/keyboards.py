@@ -1,7 +1,33 @@
-"""Кнопки администратора."""
+"""Кнопки администратора и открытия Mini App."""
 
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+from app.bot.links import fullscreen_direct_link
+
+
+def app_open_keyboard(page_url: str, username: str | None) -> InlineKeyboardMarkup:
+    """Кнопка команды /app.
+
+    Обычная ссылка t.me открывает приложение на весь экран.
+    Прямой HTTPS остаётся, только если имени бота нет: в web_app другая ссылка не принимается.
+
+    Args:
+        page_url: TELEGRAM_WEB_APP_URL.
+        username: username бота без собаки.
+
+    Returns:
+        Клавиатура под сообщением.
+    """
+    link = fullscreen_direct_link(username)
+    if link:
+        button = InlineKeyboardButton(text="Открыть чаты", url=link)
+    else:
+        button = InlineKeyboardButton(
+            text="Открыть чаты",
+            web_app=WebAppInfo(url=page_url.strip()),
+        )
+    return InlineKeyboardMarkup(inline_keyboard=[[button]])
 
 
 def whitelist_keyboard() -> InlineKeyboardMarkup:

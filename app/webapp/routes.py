@@ -1,0 +1,322 @@
+"""HTTP Mini App. Каждый запрос ещё раз проверяет initData и белый список."""
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse
+
+from app.webapp.auth import WebAppAuthError, read_init_data, viewer_from_init_data
+from app.webapp.cache import browser_audio
+from app.webapp.service import WebAppError, media_type_of
+
+
+def register_webapp(api_router: APIRouter) -> None:
+    """Добавляет чаты, историю, отправку и прокси файлов.
+
+    Args:
+        api_router: Общий роутер с префиксом не нужен: пути уже с /api.
+    """
+    api_router.add_api_route("/api/contacts", contact_list, methods=["GET"])
+    api_router.add_api_route("/api/chats/open", open_chat, methods=["POST"])
+    api_router.add_api_route("/api/chats", chat_list, methods=["GET"])
+    api_router.add_api_route("/api/chats/{chat_id}/messages", chat_messages, methods=["GET"])
+    api_router.add_api_route("/api/chats/{chat_id}/messages", post_message, methods=["POST"])
+    api_router.add_api_route("/api/chats/{chat_id}/read", mark_read, methods=["POST"])
+    api_router.add_api_route("/api/avatars/{kind}/{entity_id}", avatar, methods=["GET"])
+    api_router.add_api_route("/api/media/{chat_id}/{message_id}/{index}", media, methods=["GET"])
+
+
+async def chat_list(
+    request: Request,
+    fresh: int = Query(default=0),
+) -> dict:
+    """Список чатов своего аккаунта MAX.
+
+    Args:
+        request: Запрос с initData.
+        fresh: 1 — не верить короткому кэшу имён.
+
+    Returns:
+        Папки и чаты.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    try:
+        return await service.chats(viewer.telegram_id, force=bool(fresh))
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def contact_list(request: Request, q: str = Query(default="")) -> dict:
+    """Контакты MAX для нового чата.
+
+    Args:
+        request: Запрос с initData.
+        q: Поиск.
+
+    Returns:
+        Список контактов.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    try:
+        return await service.contacts(viewer.telegram_id, q)
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def open_chat(request: Request) -> dict:
+    """Новый диалог по номеру или id контакта.
+
+    Args:
+        request: JSON с phone или userId.
+
+    Returns:
+        Чат, который надо открыть.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    body = await request.json()
+    phone = body.get("phone")
+    raw_user = body.get("userId")
+    try:
+        user_id = int(raw_user) if raw_user not in (None, "") else None
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=400, detail="contact") from error
+    try:
+        return await service.start_chat(
+            viewer.telegram_id,
+            phone=str(phone) if phone else None,
+            user_id=user_id,
+        )
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def chat_messages(
+    chat_id: int,
+    request: Request,
+    before: int | None = Query(default=None),
+) -> dict:
+    """Страница истории чата.
+
+    Args:
+        chat_id: Чат MAX.
+        request: Запрос с initData.
+        before: Миллисекунды, старше которых нужна страница.
+
+    Returns:
+        Сообщения и hasMore.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    try:
+        return await service.messages(viewer.telegram_id, chat_id, before)
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def post_message(chat_id: int, request: Request) -> dict:
+    """Текст JSON или форма с файлами и голосовым.
+
+    Args:
+        chat_id: Чат MAX.
+        request: Тело сообщения.
+
+    Returns:
+        Отправленное сообщение.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    text, reply_to, files, voice, duration = await _outgoing(request)
+    try:
+        return await service.send(
+            viewer.telegram_id,
+            chat_id,
+            text,
+            reply_to,
+            files,
+            voice,
+            duration,
+        )
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def mark_read(chat_id: int, request: Request) -> dict:
+    """Отмечает сообщения прочитанными.
+
+    Args:
+        chat_id: Чат MAX.
+        request: JSON с messageId.
+
+    Returns:
+        ok.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    body = await request.json()
+    try:
+        message_id = int(body.get("messageId"))
+    except (TypeError, ValueError, AttributeError) as error:
+        raise HTTPException(status_code=400, detail="message_id") from error
+    try:
+        return await service.mark_read(viewer.telegram_id, chat_id, message_id)
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def avatar(kind: str, entity_id: int, request: Request) -> FileResponse:
+    """Аватар чата или человека через наш процесс.
+
+    Args:
+        kind: chat или user.
+        entity_id: id.
+        request: initData.
+
+    Returns:
+        Файл картинки.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    try:
+        path = await service.open_avatar(viewer.telegram_id, kind, entity_id)
+    except WebAppError as error:
+        raise _http(error) from error
+    if path is None:
+        raise HTTPException(status_code=404, detail="no_avatar")
+    versioned = bool(request.query_params.get("v"))
+    cache = "private, max-age=31536000, immutable" if versioned else "private, max-age=300"
+    return FileResponse(
+        path,
+        media_type=media_type_of(path),
+        headers={"Cache-Control": cache},
+    )
+
+
+async def media(
+    chat_id: int,
+    message_id: int,
+    index: int,
+    request: Request,
+    role: str = Query(default="file"),
+) -> FileResponse:
+    """Файл вложения. role=poster — кадр видео, role=lottie — json стикера.
+
+    Args:
+        chat_id: Чат.
+        message_id: Сообщение.
+        index: Номер вложения.
+        request: initData.
+        role: file, poster или lottie.
+
+    Returns:
+        Файл.
+    """
+    if role not in {"file", "poster", "lottie"}:
+        raise HTTPException(status_code=400, detail="role")
+    viewer = await _viewer(request)
+    service = _service(request)
+    try:
+        path = await service.open_media(viewer.telegram_id, chat_id, message_id, index, role)
+    except WebAppError as error:
+        raise _http(error) from error
+    if path is None:
+        raise HTTPException(status_code=404, detail="no_media")
+    path = await browser_audio(path)
+    media_type = "audio/mp4" if path.name.endswith(".m4a") else media_type_of(path)
+    headers = {
+        "Cache-Control": "private, max-age=3600",
+        "Accept-Ranges": "bytes",
+    }
+    if media_type.startswith("video/") or media_type.startswith("audio/"):
+        headers["Content-Disposition"] = "inline"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers=headers,
+    )
+
+
+async def _viewer(request: Request):
+    """Зритель этого запроса.
+
+    Args:
+        request: HTTP.
+
+    Returns:
+        Viewer.
+
+    Raises:
+        HTTPException: 401, 403 или 503.
+    """
+    settings = request.app.state.settings
+    repository = request.app.state.repository
+    try:
+        return await viewer_from_init_data(read_init_data(request), settings, repository)
+    except WebAppAuthError as error:
+        raise HTTPException(status_code=error.status, detail=error.detail) from error
+
+
+def _service(request: Request):
+    """Сервис Mini App. Пока процесс без MAX, его нет.
+
+    Args:
+        request: HTTP.
+
+    Returns:
+        MiniAppService.
+
+    Raises:
+        HTTPException: 503.
+    """
+    service = getattr(request.app.state, "webapp", None)
+    if service is None:
+        raise HTTPException(status_code=503, detail="not ready")
+    return service
+
+
+def _http(error: WebAppError) -> HTTPException:
+    """Переводит ошибку сервиса в ответ FastAPI.
+
+    Args:
+        error: Ошибка с кодом.
+
+    Returns:
+        HTTPException.
+    """
+    return HTTPException(status_code=error.status, detail=error.detail)
+
+
+async def _outgoing(request: Request):
+    """Разбирает JSON или multipart.
+
+    Args:
+        request: Тело.
+
+    Returns:
+        Текст, reply, файлы, голосовое и длительность.
+    """
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        body = await request.json()
+        reply = body.get("replyTo")
+        try:
+            reply_to = int(reply) if reply not in (None, "") else None
+        except (TypeError, ValueError) as error:
+            raise HTTPException(status_code=400, detail="reply") from error
+        return str(body.get("text") or ""), reply_to, [], None, None
+    form = await request.form()
+    reply = form.get("replyTo")
+    try:
+        reply_to = int(reply) if reply not in (None, "") else None
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=400, detail="reply") from error
+    files = [item for item in form.getlist("files") if hasattr(item, "read")]
+    voice = form.get("voice")
+    if voice is not None and not hasattr(voice, "read"):
+        voice = None
+    raw_duration = form.get("voiceDuration")
+    try:
+        duration = int(raw_duration) if raw_duration not in (None, "") else None
+    except (TypeError, ValueError):
+        duration = None
+    return str(form.get("text") or ""), reply_to, files, voice, duration

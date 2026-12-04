@@ -54,6 +54,7 @@ def user_commands() -> list[BotCommand]:
     """
     return [
         BotCommand(command="start", description="Старт"),
+        BotCommand(command="app", description="Открыть чаты"),
         BotCommand(command="link", description="Привязать MAX"),
         BotCommand(command="new", description="Диалог по номеру"),
         BotCommand(command="unlink", description="Отвязать MAX"),
@@ -63,7 +64,7 @@ def user_commands() -> list[BotCommand]:
 
 
 async def setup_bot_commands(bot: Bot, settings: Settings) -> None:
-    """Ставит меню команд и, если задан URL, кнопку Mini App администратору.
+    """Ставит меню команд и, если задан URL, кнопку Mini App.
 
     Args:
         bot: Бот.
@@ -85,7 +86,6 @@ async def setup_bot_commands(bot: Bot, settings: Settings) -> None:
         return
     try:
         await bot.set_chat_menu_button(
-            chat_id=settings.telegram_admin_id,
             menu_button=MenuButtonWebApp(text="Чаты", web_app=WebAppInfo(url=url)),
         )
     except Exception as error:

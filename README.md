@@ -4,7 +4,7 @@
 
 Неофициальный клиент — [PyMax](https://github.com/MaxApiTeam/PyMax) (`maxapi-python`). Он ходит во внутренний API MAX. Это может противоречить правилам сервиса: аккаунт теоретически могут ограничить. Риск принят.
 
-Сейчас работает бот и форум-группа. Telegram Mini App — следующий этап: HTTP и проверка `initData` уже есть, интерфейса чата ещё нет.
+Сейчас работает бот, форум-группа и Telegram Mini App: список чатов и переписка своего MAX.
 
 ## Как это устроено
 
@@ -12,7 +12,7 @@
 
 - **aiogram** — бот;
 - **PyMax** — мобильный клиент MAX, вход по номеру и SMS, не QR;
-- **FastAPI** — `/api/health`, webhook и заготовка Mini App;
+- **FastAPI** — `/api/health`, webhook, Mini App и сокет;
 - **PostgreSQL** — только служебные данные.
 
 У каждого человека из белого списка свой аккаунт MAX и своя супергруппа с темами. Чат MAX — отдельная тема. Ответ внутри темы уходит в этот чат.
@@ -22,12 +22,13 @@
 ## Требования
 
 - Python 3.12+
-- PostgreSQL
-- ffmpeg в образе уже есть (длительность голосовых считаем сами, перекодировать не нужно)
+- PostgreSQL, установленный на машине. Контейнера базы нет, адрес только в `DATABASE_URL`
+- Node.js 22 для Mini App
+- ffmpeg на машине, если голосовые из Mini App нужно перекодировать. Путь задаётся `FFMPEG_PATH`: сам файл или каталог с ним, в том числе путь Windows с пробелами и `ffmpeg.exe`. Пусто — берётся `ffmpeg` из PATH. В образе API он уже есть
 
 ## Локальный запуск
 
-Бэкенд и фронт — два процесса. Нужны Python 3.12, Node.js 22, токен бота и свой `TELEGRAM_ADMIN_ID`. Postgres слушает `localhost:54329`, как в `.env.example`. `TELEGRAM_WEBHOOK_URL` и `TELEGRAM_WEBHOOK_SECRET` локально не нужны. Прокси к Telegram необязателен: пустые `PROXY_USER`, `PROXY_PASS` и `PROXY_HOST` означают прямое соединение.
+Бэкенд и фронт — два процесса. Нужны Python 3.12, Node.js 22, свой PostgreSQL, токен бота и `TELEGRAM_ADMIN_ID`. База не поднимается из compose. `TELEGRAM_WEBHOOK_URL` и `TELEGRAM_WEBHOOK_SECRET` локально не нужны. Прокси к Telegram необязателен: пустые `PROXY_USER`, `PROXY_PASS` и `PROXY_HOST` означают прямое соединение.
 
 ```bash
 cp .env.example .env
@@ -49,21 +50,22 @@ npm install --prefix web
 Дальше из активированного окружения:
 
 ```bash
-make db
 make migrate
 make api
 make web
 ```
 
-`make db` поднимает только Postgres из `docker-compose.dev.yml` (порт **54329**) и ждёт, пока он ответит. Если база уже есть, эту команду можно пропустить. `make migrate` применяет миграции. `make api` запускает бэкенд с `ENVIRONMENT=development`: webhook снимается, апдейты идут long polling, правка кода в `app/` перезапускает процесс. Порт по умолчанию — **3020**, проверка `http://localhost:3020/api/health`. В логе будет строка `Telegram long polling`. Если задать `DEV_LAN_HOST` своим адресом в Wi-Fi, рядом появится URL, который открывается с телефона. `DEV_BIND_HOST` меняет адрес, на котором слушает этот запуск. По умолчанию `0.0.0.0`. При старте миграции применяются ещё раз сами.
+`make migrate` применяет миграции к базе из `DATABASE_URL`. `make api` запускает бэкенд с `ENVIRONMENT=development`: webhook снимается, апдейты идут long polling, правка кода в `app/` перезапускает процесс. Порт по умолчанию — **3020**, проверка `http://localhost:3020/api/health`. В логе будет строка `Telegram long polling`. Если задать `DEV_LAN_HOST` своим адресом в Wi-Fi, рядом появится URL, который открывается с телефона. `DEV_BIND_HOST` меняет адрес, на котором слушает этот запуск. По умолчанию `0.0.0.0`. При старте миграции применяются ещё раз сами.
 
-`make web` — Vite для `web/`, порт **3021**, `http://localhost:3021`. Это отдельный процесс. Сейчас там заглушка Mini App, чата ещё нет.
+`make web` — Vite для `web/`, порт **3021**. Запросы `/api` и сокет проксируются на 3020. В Telegram Mini App открывается по `TELEGRAM_WEB_APP_URL`. Без Telegram страница пишет «Откройте чаты из Telegram». Вёрстку можно посмотреть на `http://localhost:3021/?preview=1`: этот режим есть только у dev-сервера.
 
-Остановить Postgres: `docker compose -f docker-compose.dev.yml down`.
+`make web` держит сокет горячей перезагрузки. За туннелем этот сокет по умолчанию идёт на публичный хост и порт 3021, соединение обрывается, и страница перезагружается целиком. Для проверки с телефона нужен `make web-prod`: он собирает фронт и отдаёт его через `vite preview` на том же порту 3021, с тем же прокси `/api` и сокетом, но без горячей перезагрузки. Режим `?preview=1` там не работает. Чтобы оставить `make web`, в `.env` поставьте `VITE_HMR=false` или укажите сокет туннеля: `VITE_HMR_PROTOCOL=wss`, `VITE_HMR_HOST` — хост туннеля, `VITE_HMR_CLIENT_PORT=443`.
 
-Проверки без настоящих аккаунтов: `make check` (ruff и тесты). По отдельности — `make lint` и `make test`.
+Хосты, которым Vite разрешает открыть этот сервер и preview, читаются из `VITE_ALLOWED_HOSTS` (через запятую) и из хоста `TELEGRAM_WEB_APP_URL` / `MINIAPP_URL`. Файл — корневой `.env` или `web/.env`, оба не коммитятся. По умолчанию только `localhost` и `127.0.0.1`. На сервере страница отдаётся nginx с `max.am-projects.ru`, туда Vite не нужен. Свой ngrok-адрес пишется в `.env`, не в `vite.config.ts`.
 
-Контейнер целиком, вместе с приложением, по-прежнему `docker compose -f docker-compose.dev.yml up --build`. Там `ENVIRONMENT` тоже `development`. Для обычной работы удобнее `make api` и `make web`.
+Проверки без настоящих аккаунтов: `make check` (ruff и тесты). По отдельности — `make lint` и `make test`. Сборка фронта: `npm run build --prefix web`.
+
+Контейнер приложения: `docker compose -f docker-compose.dev.yml up --build`. В `.env` для этого запуска хост базы — `host.docker.internal`, не `localhost`: внутри контейнера localhost — это он сам. `make api` по-прежнему берёт `localhost` из `.env`. Остановить контейнер: `docker compose -f docker-compose.dev.yml down`.
 
 ## Переменные окружения
 
@@ -80,9 +82,15 @@ make web
 | `PROXY_USER`, `PROXY_PASS`, `PROXY_HOST` | Необязательный HTTPS-прокси к Bot API. Работает, если заполнены все три |
 | `DEV_BIND_HOST` | Адрес локального `python -m app.main`. В production не используется |
 | `DEV_LAN_HOST` | Необязательный IP в локальной сети, чтобы увидеть его в логе |
-| `TELEGRAM_WEB_APP_URL` | Пока пусто. На втором этапе — URL Mini App, бот повесит кнопку администратору |
+| `TELEGRAM_WEB_APP_URL` | HTTPS Mini App, например `https://max.am-projects.ru`. Пусто — кнопки меню нет. Кнопка меню принимает только этот адрес |
+| `VITE_ALLOWED_HOSTS` | Хосты dev-сервера и `vite preview` через запятую. Туннель сюда, не в репозиторий |
+| `VITE_HMR` | `false` выключает горячую перезагрузку `make web`. Пусто — как у Vite |
+| `VITE_HMR_PROTOCOL` | `wss` или `ws` для сокета обновлений за туннелем |
+| `VITE_HMR_HOST` | Хост этого сокета, без схемы |
+| `VITE_HMR_CLIENT_PORT` | Порт сокета у клиента. У https-туннеля это `443` |
 | `INIT_DATA_MAX_AGE_SECONDS` | Сколько секунд жива подпись Mini App, по умолчанию 1800 |
 | `MEDIA_CACHE_DIR` | Временные файлы |
+| `FFMPEG_PATH` | Файл ffmpeg или каталог с ним. Пусто — `ffmpeg` из PATH. На Windows подходит путь с пробелами и `ffmpeg.exe` |
 | `LOG_LEVEL` | `INFO` или `DEBUG` |
 | `LOG_DIR` | Файлы логов, на сервере `/srv/logs` |
 
@@ -94,7 +102,7 @@ make web
 2. `/setprivacy` → Disable. Иначе бот в группе видит только команды и ответы на свои сообщения. Права администратора это не всегда заменяют, privacy лучше выключить.
 3. `/setjoingroups` → Enable.
 
-Кнопка меню Mini App появится сама, когда заполните `TELEGRAM_WEB_APP_URL`. Сейчас её нет.
+Кнопка меню «Чаты» появляется у всех, когда заполнен `TELEGRAM_WEB_APP_URL`, и открывает этот прямой HTTPS-адрес: другое туда не принимается. Команда `/app` даёт обычную ссылку `https://t.me/<username>?startapp=chats&mode=fullscreen`, она открывает основное Mini App на весь экран. Если имя бота неизвестно, `/app` тоже открывает прямой адрес. Страница при запуске учитывает безопасные зоны и снова отключает вертикальный свайп после перехода в полный экран.
 
 ### Группа-форум
 
@@ -112,7 +120,7 @@ make web
 - новое сообщение MAX создаёт тему, если её ещё нет;
 - служебный диалог с аккаунтом «Безопасность» называется «MAX». Уже созданная тема с именем «Чат <id>» переименовывается. Чат id 0 — «Избранное». «Чат <id>» остаётся только у чата, про который правда ничего не известно;
 - ответ в теме уходит в этот чат MAX;
-- `/start`, `/link`, `/unlink`, `/status`, `/cancel`, `/new` и команды белого списка в группе не уходят в MAX. Бот отвечает, что команда работает в личном чате, и даёт ссылку на себя;
+- `/start`, `/link`, `/unlink`, `/status`, `/cancel`, `/new`, `/app` и команды белого списка в группе не уходят в MAX. Бот отвечает, что команда работает в личном чате, и даёт ссылку на себя;
 - `/mute` и `/unmute` внутри темы включают и выключают звук. Сообщение всё равно пишется в тему, чтобы его нельзя было пропустить;
 - общая тема для переписки не используется.
 
@@ -169,7 +177,7 @@ make web
 
 После простоя в тему уходит всё, что новее сохранённого курсора: история листается страницами, пока курсор не встретится, от старых сообщений к новым. Свои сообщения из самого MAX в эту догонку не входят. Между отправками короткая пауза, на flood limit бот ждёт `retry_after` и пробует снова. Курсор сдвигается только после того, как сообщение реально ушло в Telegram, поэтому обрыв на середине продолжается с того же места.
 
-При первой привязке курсор не прыгает в хвост. Список чатов из ответа входа неполный: PyMax пишет в лог только то, что вернул LOGIN (`chats=N`), а повторный вход с сохранённым `chatsSync` присылает изменения, не весь список. Перед импортом бот сам листает список чатов (opcode 53) по marker, пока страницы не кончатся, и добирает чаты, которые папки перечисляют в `include`. Так в темы попадают и диалоги из «Новые» и «Все», которых не было в куске login. Укороченное последнее сообщение без id чат из этого списка не выбрасывает. Пустой чат и контакт без диалога по-прежнему тему не получают. Для каждого такого чата, в котором уже есть сообщения, бот создаёт тему (или пишет в личку, если группы ещё нет) и переносит последние 50 сообщений, от старых к новым, вместе с вложениями. Входящее из чата, которого ещё не было в списке, тоже создаёт тему. 50 задано в коде, переменной окружения нет. Свои сообщения в этой истории не пропадают: в начале строки стоит «Вы:». На время переноса звук выключен, между сообщениями пауза около трёх секунд — в группе Telegram около 20 сообщений в минуту. На flood limit бот ждёт `retry_after`. Когда группу привязывают позже, то же самое делается для чатов без темы. В личку приходит сообщение, когда перенос начинается и когда он заканчивается.
+При первой привязке курсор не прыгает в хвост. Список чатов из ответа входа неполный: PyMax пишет в лог только то, что вернул LOGIN (`chats=N`), а повторный вход с сохранённым `chatsSync` присылает изменения, не весь список. Перед импортом бот сам листает список чатов (opcode 53) по marker, пока страницы не кончатся, и добирает чаты, которые папки перечисляют в `include`. Так в темы попадают и диалоги из «Новые» и «Все», которых не было в куске login. Укороченное последнее сообщение без id чат из этого списка не выбрасывает. Пустой чат и контакт без диалога по-прежнему тему не получают. Для каждого такого чата, в котором уже есть сообщения, бот создаёт тему (или пишет в личку, если группы ещё нет) и переносит последние 20 сообщений, от старых к новым, вместе с вложениями. Входящее из чата, которого ещё не было в списке, тоже создаёт тему. Если тему удалили, следующее сообщение создаёт её заново и снова переносит эти 20. Прокрутка более старых сообщений в Mini App читает их из MAX и в темы не копирует. 20 задано в коде, переменной окружения нет. Свои сообщения в этой истории не пропадают: в начале строки стоит «Вы:». На время переноса звук выключен, между сообщениями пауза около трёх секунд — в группе Telegram около 20 сообщений в минуту. На flood limit бот ждёт `retry_after`. Когда группу привязывают позже, то же самое делается для чатов без темы. В личку приходит сообщение, когда перенос начинается и когда он заканчивается.
 
 ## База
 
@@ -186,31 +194,38 @@ python -m app.migrate
 
 ## Деплой на max.am-projects.ru
 
-Схема как у telegram-chat: GitHub Actions собирает образ, пушит в Docker Hub и по SSH поднимает `docker-compose.prod.yml`. Каталог на сервере — `/var/www/max.am-projects.ru/`. Ветка деплоя — `production`.
+GitHub Actions собирает образ, пушит в Docker Hub и по SSH поднимает `docker-compose.prod.yml`. Каталог на сервере — `/var/www/max.am-projects.ru/`. Ветка деплоя — `production`.
 
-Отличие от telegram-chat: там внутри контейнера nginx со статикой. Здесь контейнер — это API, а TLS уже терминирует nginx сервера, как у am-projects. Сеть контейнера `host`, чтобы `DATABASE_URL` с `localhost` видел Postgres на этой же машине.
+API слушает сеть хоста, чтобы `DATABASE_URL` с `localhost` видел Postgres на этой же машине. Статику Mini App собирает `Dockerfile.web` (как у telegram-chat) и кладёт в образ `max-bridge-web`. Деплой копирует её в каталог, который отдаёт nginx сервера. Тот же образ поднимается контейнером на порту 3021.
 
 Перед первым деплоем положить на сервер `/var/www/max.am-projects.ru/.env` (в репозиторий он не копируется) и добавить в nginx сервера:
 
 ```nginx
 server {
     server_name max.am-projects.ru;
+    root /var/www/max.am-projects.ru/web;
+    index index.html;
+    client_max_body_size 50m;
 
-    location / {
+    location /api/ {
         proxy_pass http://127.0.0.1:3020;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        client_max_body_size 20m;
+        proxy_read_timeout 3600s;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
     }
 }
 ```
 
-`Upgrade` оставлен для сокета Mini App.
+`Upgrade` нужен сокету Mini App. Корень отдаёт собранный `web/`, `/api/` уходит на бэкенд.
 
 Секреты GitHub Actions, окружение `production`:
 
@@ -222,46 +237,21 @@ server {
 | `SERVER_USER` | Пользователь SSH |
 | `MAX_BRIDGE_SSH_PRIVATE_KEY` | Ключ деплоя |
 
-На сервере в `.env`: `ENVIRONMENT=production`, `TELEGRAM_ADMIN_ID`, `TELEGRAM_WEBHOOK_URL=https://max.am-projects.ru/api/telegram/webhook`, `TELEGRAM_WEBHOOK_SECRET` (без него процесс не стартует), `DATABASE_URL` на местный Postgres, токен бота и ключ сессий. Если до `api.telegram.org` нужен прокси, те же `PROXY_USER`, `PROXY_PASS`, `PROXY_HOST`, что у am-projects: пустые — бот ходит напрямую, заполнены все три — и методы, и скачивание файлов идут через HTTPS-прокси.
+На сервере в `.env`: `ENVIRONMENT=production`, `TELEGRAM_ADMIN_ID`, `TELEGRAM_WEBHOOK_URL=https://max.am-projects.ru/api/telegram/webhook`, `TELEGRAM_WEBHOOK_SECRET` (без него процесс не стартует), `DATABASE_URL` на местный Postgres, токен бота и ключ сессий. Если до `api.telegram.org` нужен прокси, задайте `PROXY_USER`, `PROXY_PASS` и `PROXY_HOST`. Пустые — бот ходит напрямую, заполнены все три — и методы, и скачивание файлов идут через HTTPS-прокси.
 
-Пуш в `production` (или ручной запуск workflow) собирает образ `<DOCKER_USERNAME>/max-bridge:latest` и делает `docker compose up -d`.
+Пуш в `production` (или ручной запуск workflow) собирает `<DOCKER_USERNAME>/max-bridge:latest` и `<DOCKER_USERNAME>/max-bridge-web:latest`, делает `docker compose up -d` и копирует статику из web-образа в `/var/www/max.am-projects.ru/web`.
 
-Запросы на `main` и pull request только гоняют тесты, на сервер ничего не выкладывают.
+Запросы на `main` и pull request гоняют тесты и `npm run build` в `web/`, на сервер ничего не выкладывают.
 
-`web/` — Vite-заготовка Mini App, локально `make web` (порт 3021). `Dockerfile.web` собирает её в nginx, как `Dockerfile.web` в telegram-chat. В боевой compose этого сервиса пока нет.
+## Mini App
 
-## Второй этап, Mini App
+Открывается кнопкой меню или `/app`. Внутри Telegram страница берёт `initData`, бэкенд проверяет HMAC токеном бота и свежесть `auth_date`. Чужой Telegram получает 403. Чаты — только своего привязанного MAX. Если MAX не привязан, Mini App просит сделать `/link`. Регистрации аккаунта MAX через бота нет.
 
-Уже есть:
+История и файлы в базу не пишутся: лента запрашивается у MAX, картинки и голосовые кэшируются на диске и проксируются. Аватар чата тоже идёт через бэкенд. Если фото нет, на кружке буквы.
 
-- `POST /api/telegram/webapp/session` — проверка подписи `initData`, ответ 200 / 401 / 403;
-- `WS /api/ws?initData=...` — та же проверка и сообщение `{"type":"ready"}`. Дальше сокет ничего не делает.
+Смена имени или аватара приходит сырым кадром PyMax (контакты и профиль) или событием чата. Если кадра не было, список обновляется при открытии и раз в несколько минут. Новое имя сразу уходит в `editForumTopic`, так что тема форума переименовывается вместе с Mini App.
 
-Подпись совпадает с `server/integrations/telegram/services/telegram-miniapp-init-data.service.ts` в am-projects.
-
-Чат на сайте, который надо перенести:
-
-Прокрутка ленты:
-
-- `src/hooks/use-chat-scroll-manager.ts` — основная логика: низ ленты, непрочитанные, подгрузка старых, кнопка «вниз»;
-- `src/lib/chat-scroll-dom-utils.ts` — измерения и прокрутка контейнера;
-- `src/lib/chat-scroll-request.ts` — запрос «прилипнуть к низу»;
-- `src/lib/chat-read-state.ts` — что считать прочитанным;
-- `src/components/chat/chat-message-list.tsx` — сама лента.
-
-Вложения и голос в композере:
-
-- `src/components/chat/chat-message-attachment.tsx` — как вложение рисуется в ленте;
-- `src/components/chat/chat-composer.tsx` — поле ввода;
-- `src/hooks/use-chat-pending-attachments.ts` — файлы, которые ещё не отправили;
-- `src/hooks/use-chat-composer-voice.tsx` и `src/hooks/use-chat-voice-recorder.ts` — запись голоса;
-- `src/components/chat/chat-voice-recorder-panel.tsx`, `chat-pending-voice-preview.tsx`, `chat-pending-attachment-preview.tsx` — превью до отправки;
-- `src/lib/upload-chat-file.ts` — загрузка файла;
-- `src/components/chat/chat-telegram-sticker-attachment.tsx` и `chat-sticker-tgs-player.tsx` — стикеры;
-- `server/services/chat/chat-message-attachment.service.ts`, `server/routes/api-chat-upload.route.ts`, `server/routes/api-chat-message-attachment.route.ts` — серверная часть вложений;
-- `shared/types/chat/chat-attachment-presentation.ts`, `shared/utils/chat-attachment-media-layout.ts` — размеры и вид.
-
-У telegram-chat своя, более простая прокрутка: `web/src/features/chat-shell/hooks/use-thread-scroll-down.tsx`. Для Mini App ориентир — am-projects, не она.
+Сокет присылает новые сообщения, правки, удаления, прочтение и смену профиля. В интерфейсе: поиск, папки MAX, пузыри, дни, ответ долгим нажатием, галочки прочтения, прокрутка вверх за историей, фото и видео, стикеры, файлы, эмодзи и голосовые. Цвета и отступы берутся из Telegram.
 
 ## Что без живого аккаунта не проверить
 

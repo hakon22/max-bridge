@@ -1,0 +1,609 @@
+"""Как чат и сообщение MAX выглядят в JSON Mini App.
+
+Текст переписки здесь только на время ответа. В базу он не пишется.
+"""
+
+import re
+
+from app.catch_up import history_time_millis
+from app.delivery.bridge import _chat_title, _chat_type, _own_id, _peers, _person_name
+from app.webapp.cache import http_url
+
+_KIND_LABEL = {
+    "photo": "Фото",
+    "video": "Видео",
+    "file": "Файл",
+    "voice": "Голосовое",
+    "audio": "Аудио",
+    "sticker": "Стикер",
+    "contact": "Контакт",
+    "share": "Ссылка",
+    "poll": "Опрос",
+    "call": "Звонок",
+}
+# Ключи, которые MAX кладёт в текст вместо перевода.
+_I18N = {
+    "welcome.saved.dialog.message": "Сохраняйте сюда сообщения, файлы и заметки.",
+}
+_I18N_KEY = re.compile(r"^[a-z0-9]+(?:\.[a-z0-9_]+){2,}$")
+_MEDIA_KINDS = {"photo", "video", "file", "voice", "audio", "sticker"}
+_STATIC_STICKER_TYPES = {"STATIC", "IMAGE", "PNG", "WEBP"}
+_RASTER_SUFFIX = (".webp", ".png", ".jpg", ".jpeg", ".gif")
+
+
+def attachment_kind(attach: object) -> str:
+    """Тип вложения строкой, без привязки к классу PyMax.
+
+    Args:
+        attach: Вложение сообщения.
+
+    Returns:
+        photo, video, file, voice, audio, sticker или другое.
+    """
+    raw = getattr(attach, "type", None)
+    value = getattr(raw, "value", raw)
+    text = str(value or type(attach).__name__).upper()
+    if "PHOTO" in text:
+        return "photo"
+    if "VIDEO" in text:
+        return "video"
+    if "STICKER" in text:
+        return "sticker"
+    if "AUDIO" in text or "VOICE" in text:
+        return "voice"
+    if "FILE" in text:
+        if _audio_file_name(getattr(attach, "name", None)):
+            return "voice"
+        return "file"
+    if "CONTACT" in text:
+        return "contact"
+    if "SHARE" in text:
+        return "share"
+    if "POLL" in text:
+        return "poll"
+    if "CALL" in text:
+        return "call"
+    if "CONTROL" in text:
+        return "control"
+    if "KEYBOARD" in text:
+        return "keyboard"
+    return "unknown"
+
+
+def attachment_label(attach: object) -> str:
+    """Короткая подпись вложения для списка чатов и ответа.
+
+    Args:
+        attach: Вложение.
+
+    Returns:
+        Русская подпись.
+    """
+    kind = attachment_kind(attach)
+    if kind == "file":
+        name = getattr(attach, "name", None)
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    if kind == "contact":
+        name = getattr(attach, "name", None)
+        if not name:
+            parts = [
+                part
+                for part in (
+                    getattr(attach, "first_name", None),
+                    getattr(attach, "last_name", None),
+                )
+                if part
+            ]
+            name = " ".join(parts)
+        if name:
+            return f"Контакт: {name}"
+    if kind == "share":
+        title = getattr(attach, "title", None) or getattr(attach, "url", None)
+        if isinstance(title, str) and title.strip():
+            return title.strip()
+    return _KIND_LABEL.get(kind, "Вложение")
+
+
+def human_text(raw: str) -> str:
+    """Переводит служебный ключ MAX или оставляет обычный текст.
+
+    Args:
+        raw: Текст сообщения.
+
+    Returns:
+        Строка для человека. Пустая, если это незнакомый ключ локализации.
+    """
+    cleaned = " ".join(raw.split())
+    if not cleaned:
+        return ""
+    if cleaned in _I18N:
+        return _I18N[cleaned]
+    if _I18N_KEY.fullmatch(cleaned):
+        return ""
+    return cleaned
+
+
+def _has_media(attach: object, kind: str) -> bool:
+    """Есть ли у вложения то, что можно скачать.
+
+    Args:
+        attach: Вложение.
+        kind: Уже определённый тип.
+
+    Returns:
+        False для пустой карточки, которую не надо запрашивать.
+    """
+    if kind == "photo":
+        return http_url(getattr(attach, "base_url", None)) is not None
+    if kind == "sticker":
+        return (
+            http_url(getattr(attach, "url", None)) is not None
+            or sticker_lottie_url(attach) is not None
+        )
+    if kind == "video":
+        return getattr(attach, "video_id", None) is not None
+    if kind == "file":
+        return getattr(attach, "file_id", None) is not None
+    if kind in {"voice", "audio"}:
+        return (
+            http_url(getattr(attach, "url", None)) is not None
+            or getattr(attach, "file_id", None) is not None
+            or getattr(attach, "audio_id", None) is not None
+        )
+    return False
+
+
+def _keyboard_rows(attach: object) -> list[list[dict]]:
+    """Кнопки inline-клавиатуры. Ссылка открывается, остальные только подпись.
+
+    Args:
+        attach: InlineKeyboardAttachment.
+
+    Returns:
+        Строки кнопок.
+    """
+    keyboard = getattr(attach, "keyboard", None)
+    rows = getattr(keyboard, "buttons", None) or []
+    result: list[list[dict]] = []
+    for row in rows:
+        buttons = []
+        for button in row or []:
+            text = str(getattr(button, "text", "") or "").strip()
+            if not text:
+                continue
+            url = getattr(button, "url", None)
+            buttons.append({"text": text, "url": url if isinstance(url, str) and url else None})
+        if buttons:
+            result.append(buttons)
+    return result
+
+
+def message_preview(message: object, *, own: bool) -> str:
+    """Последняя строка чата в списке.
+
+    Args:
+        message: Последнее сообщение или None.
+        own: Сообщение наше.
+
+    Returns:
+        Одна короткая строка.
+    """
+    if message is None:
+        return ""
+    text = human_text(str(getattr(message, "text", "") or ""))
+    if not text:
+        attaches = list(getattr(message, "attaches", None) or [])
+        preview_kinds = _MEDIA_KINDS | {"contact", "share", "poll", "call"}
+        if attaches and attachment_kind(attaches[0]) in preview_kinds:
+            text = attachment_label(attaches[0])
+    text = " ".join(text.split())
+    if own and text:
+        text = f"Вы: {text}"
+    return text[:140]
+
+
+def user_avatar_url(user: object) -> str | None:
+    """Ссылка на аватар человека, если MAX её прислал.
+
+    Args:
+        user: Контакт PyMax.
+
+    Returns:
+        http(s)-ссылка или None.
+    """
+    if user is None:
+        return None
+    for attr in ("base_url", "base_raw_url"):
+        url = http_url(getattr(user, attr, None))
+        if url:
+            return url
+    return None
+
+
+def chat_avatar_url(client: object, chat: object) -> str | None:
+    """Ссылка на аватар чата: иконка группы или фото собеседника.
+
+    Args:
+        client: Клиент с контактами.
+        chat: Чат MAX.
+
+    Returns:
+        http(s)-ссылка или None.
+    """
+    for attr in ("base_icon_url", "base_raw_icon_url"):
+        url = http_url(getattr(chat, attr, None))
+        if url:
+            return url
+    if _chat_type(chat) != "DIALOG":
+        return None
+    for user in _peers(client, chat):
+        url = user_avatar_url(user)
+        if url:
+            return url
+    return None
+
+
+def present_chat(client: object, chat: object, *, muted: bool = False) -> dict:
+    """Одна строка списка чатов.
+
+    Args:
+        client: Клиент MAX.
+        chat: Чат.
+        muted: Звук темы выключен.
+
+    Returns:
+        JSON для списка.
+    """
+    me = _own_id(client)
+    last = getattr(chat, "last_message", None)
+    sender = getattr(last, "sender", None) if last is not None else None
+    own = me is not None and sender == me
+    moment = _message_time(last) or _millis(getattr(chat, "last_event_time", 0))
+    avatar = chat_avatar_url(client, chat)
+    unread = getattr(chat, "new_messages", 0) or 0
+    try:
+        unread = int(unread)
+    except (TypeError, ValueError):
+        unread = 0
+    return {
+        "id": int(chat.id),
+        "title": _chat_title(client, chat),
+        "type": _chat_type(chat) or "CHAT",
+        "preview": message_preview(last, own=own),
+        "time": moment or None,
+        "unread": max(unread, 0),
+        "muted": muted,
+        "hasAvatar": avatar is not None,
+        "avatarVersion": _version(avatar),
+    }
+
+
+def present_message(message: object, client: object, chat: object | None) -> dict:
+    """Сообщение для ленты.
+
+    Args:
+        message: Сообщение MAX.
+        client: Клиент, чтобы понять «своё» и имя отправителя.
+        chat: Чат, чтобы понять, прочитали ли собеседники.
+
+    Returns:
+        JSON сообщения.
+    """
+    me = _own_id(client)
+    sender = getattr(message, "sender", None)
+    try:
+        sender_id = int(sender) if sender is not None else None
+    except (TypeError, ValueError):
+        sender_id = None
+    own = me is not None and sender_id == me
+    attaches = list(getattr(message, "attaches", None) or [])
+    visual: list[dict] = []
+    notes: list[str] = []
+    keyboard: list[list[dict]] = []
+    for index, attach in enumerate(attaches):
+        kind = attachment_kind(attach)
+        if kind == "keyboard":
+            keyboard.extend(_keyboard_rows(attach))
+            continue
+        if kind == "control":
+            continue
+        if kind in {"contact", "share", "poll", "call"}:
+            notes.append(attachment_label(attach))
+            continue
+        if kind not in _MEDIA_KINDS or not _has_media(attach, kind):
+            continue
+        visual.append(_present_attach(message, attach, index, kind))
+    text = human_text(str(getattr(message, "text", "") or ""))
+    if notes:
+        extra = "\n".join(notes)
+        text = f"{text}\n{extra}".strip() if text else extra
+    status = getattr(message, "status", None)
+    status_text = str(getattr(status, "value", status) or "").upper()
+    return {
+        "id": int(message.id),
+        "chatId": _int_or_none(getattr(message, "chat_id", None)),
+        "senderId": sender_id,
+        "senderName": None if own else _sender_name(client, sender_id),
+        "text": text,
+        "time": _message_time(message) or 0,
+        "own": own,
+        "read": peer_has_read(chat, message, me) if own else None,
+        "edited": status_text == "EDITED",
+        "reply": _reply(message),
+        "attachments": visual,
+        "keyboard": keyboard,
+    }
+
+
+def peer_has_read(chat: object | None, message: object, me: int | None) -> bool | None:
+    """Прочитали ли исходящее. У MAX это отметка участника, не отдельный статус.
+
+    Args:
+        chat: Чат с participants.
+        message: Наше сообщение.
+        me: Наш id.
+
+    Returns:
+        True, False или None, если отметки нет.
+    """
+    if chat is None or me is None:
+        return None
+    raw = getattr(chat, "participants", None)
+    if not isinstance(raw, dict):
+        return None
+    marks: list[int] = []
+    for key, value in raw.items():
+        try:
+            user_id = int(key)
+            mark = int(value)
+        except (TypeError, ValueError):
+            continue
+        if user_id != me:
+            marks.append(mark)
+    if not marks:
+        return None
+    mark = max(marks)
+    message_time = _message_time(message) or 0
+    if mark > 10_000_000_000:
+        return mark >= message_time
+    try:
+        return mark >= int(message.id)
+    except (TypeError, ValueError):
+        return None
+
+
+def _present_attach(message: object, attach: object, index: int, kind: str) -> dict:
+    """Описание вложения. Сам файл забирается отдельным запросом.
+
+    Args:
+        message: Сообщение-владелец.
+        attach: Вложение.
+        index: Позиция во вложениях.
+        kind: Уже определённый тип.
+
+    Returns:
+        JSON вложения.
+    """
+    chat_id = _int_or_none(getattr(message, "chat_id", None))
+    message_id = _int_or_none(getattr(message, "id", None))
+    path = None
+    if chat_id is not None and message_id is not None:
+        path = f"/api/media/{chat_id}/{message_id}/{index}"
+    duration = _duration_ms(getattr(attach, "duration", None))
+    name = getattr(attach, "name", None)
+    poster = kind == "video" and http_url(getattr(attach, "thumbnail", None)) is not None
+    return {
+        "kind": kind,
+        "path": path,
+        "name": name if isinstance(name, str) else None,
+        "width": _int_or_none(getattr(attach, "width", None)),
+        "height": _int_or_none(getattr(attach, "height", None)),
+        "durationMs": duration,
+        "lottie": kind == "sticker" and sticker_lottie_url(attach) is not None,
+        "poster": poster,
+        "wave": _wave(attach),
+    }
+
+
+def sticker_lottie_url(attach: object) -> str | None:
+    """Ссылка на Lottie, только если стикер и правда анимированный.
+
+    Статичный стикер часто приходит с lottieUrl, по которому файла нет.
+    Такой адрес не отдаём: иначе клиент дважды спрашивает пустой ролик.
+
+    Args:
+        attach: Вложение стикера.
+
+    Returns:
+        http(s)-ссылка или None.
+    """
+    extra = getattr(attach, "model_extra", None) or {}
+    if not isinstance(extra, dict):
+        extra = {}
+    raw_type = (
+        getattr(attach, "sticker_type", None)
+        or extra.get("stickerType")
+        or extra.get("sticker_type")
+    )
+    kind = str(raw_type or "").strip().upper()
+    if kind in _STATIC_STICKER_TYPES:
+        return None
+    for value in (
+        getattr(attach, "lottie_url", None),
+        extra.get("lottieUrl"),
+        extra.get("lottie_url"),
+        extra.get("lottie"),
+    ):
+        url = http_url(value)
+        if url is None:
+            continue
+        path = url.split("?", 1)[0].lower()
+        if path.endswith(_RASTER_SUFFIX):
+            continue
+        return url
+    return None
+
+
+def _audio_file_name(name: object) -> bool:
+    """Файл с голосовым именем, которое MAX сохранил как обычный файл.
+
+    Args:
+        name: Имя вложения.
+
+    Returns:
+        True для ogg, opus, webm, m4a, mp3, aac и wav.
+    """
+    if not isinstance(name, str):
+        return False
+    lowered = name.strip().lower()
+    return lowered.endswith((".ogg", ".opus", ".webm", ".m4a", ".mp3", ".aac", ".wav"))
+
+
+def _wave(attach: object) -> str | None:
+    """Амплитуды голосового, если MAX их прислал.
+
+    Args:
+        attach: Вложение.
+
+    Returns:
+        Строка wave или None.
+    """
+    raw = getattr(attach, "wave", None)
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
+
+def _reply(message: object) -> dict | None:
+    """Цитата ответа или пересылки.
+
+    Args:
+        message: Сообщение с link.
+
+    Returns:
+        Короткая цитата или None.
+    """
+    link = getattr(message, "link", None)
+    nested = getattr(link, "message", None) if link is not None else None
+    if nested is None:
+        return None
+    text = human_text(str(getattr(nested, "text", "") or ""))
+    if not text:
+        attaches = list(getattr(nested, "attaches", None) or [])
+        text = attachment_label(attaches[0]) if attaches else ""
+    sender = getattr(link, "chat_name", None)
+    return {
+        "messageId": _int_or_none(getattr(nested, "id", None)),
+        "text": text[:200],
+        "senderName": sender if isinstance(sender, str) and sender.strip() else None,
+    }
+
+
+def _sender_name(client: object, sender_id: int | None) -> str | None:
+    """Имя отправителя из контактов.
+
+    Args:
+        client: Клиент.
+        sender_id: id отправителя.
+
+    Returns:
+        Имя или None.
+    """
+    if sender_id is None:
+        return None
+    for user in getattr(client, "contacts", None) or []:
+        if user is not None and getattr(user, "id", None) == sender_id:
+            return _person_name(user)
+    return None
+
+
+def _message_time(message: object | None) -> int:
+    """Время сообщения в миллисекундах.
+
+    Args:
+        message: Сообщение или None.
+
+    Returns:
+        Миллисекунды или 0.
+    """
+    if message is None:
+        return 0
+    try:
+        raw = int(getattr(message, "time", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+    if raw <= 0:
+        return 0
+    return history_time_millis(raw)
+
+
+def _millis(raw: object) -> int:
+    """Приводит время чата к миллисекундам.
+
+    Args:
+        raw: Секунды или миллисекунды.
+
+    Returns:
+        Миллисекунды или 0.
+    """
+    try:
+        value = int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+    if value <= 0:
+        return 0
+    return history_time_millis(value)
+
+
+def _duration_ms(raw: object) -> int | None:
+    """Длительность в миллисекундах. Короткое число считаем секундами.
+
+    Args:
+        raw: Поле duration.
+
+    Returns:
+        Миллисекунды или None.
+    """
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    if value <= 0:
+        return None
+    if value < 1000:
+        return value * 1000
+    return value
+
+
+def _int_or_none(raw: object) -> int | None:
+    """Целое или None.
+
+    Args:
+        raw: Что пришло из MAX.
+
+    Returns:
+        int или None.
+    """
+    try:
+        if raw is None:
+            return None
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _version(url: str | None) -> str:
+    """Короткий хвост ссылки, чтобы клиент переспросил картинку.
+
+    Args:
+        url: Ссылка аватара.
+
+    Returns:
+        12 символов или пустая строка.
+    """
+    if not url:
+        return ""
+    import hashlib
+
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]

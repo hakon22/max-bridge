@@ -89,11 +89,35 @@ def test_webapp_session_accepts_a_whitelisted_user(monkeypatch: pytest.MonkeyPat
     assert admin.json()["role"] == "ADMIN"
 
 
+def test_client_log_is_a_warning_and_rejects_a_bad_signature(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr("app.webapp.auth.validate_init_data", _validate_at_fixed_time)
+    app = create_app(_settings(), start_runtime=False)
+    app.state.repository = Members({77})
+    with TestClient(app) as client:
+        denied = client.post("/api/client-log", json={"lines": ["упало"]})
+        with caplog.at_level("WARNING", logger="max_bridge"):
+            accepted = client.post(
+                "/api/client-log",
+                json={"lines": ["gesture 1 down", "TypeError x"]},
+                headers={"X-Telegram-Init-Data": _signed(77)},
+            )
+    assert denied.status_code == 401
+    assert accepted.status_code == 204
+    assert any(
+        "сбой страницы" in record.message and "user=77" in record.message
+        for record in caplog.records
+    )
+
+
 def test_socket_closes_on_bad_init_data() -> None:
     app = create_app(_settings(), start_runtime=False)
     with TestClient(app) as client:
         with pytest.raises(WebSocketDisconnect) as caught:
-            with client.websocket_connect("/api/ws?initData=bad") as socket:
+            with client.websocket_connect("/api/ws") as socket:
+                socket.send_json({"initData": "bad"})
                 socket.receive_text()
     assert caught.value.code == 4401
 

@@ -1,0 +1,126 @@
+/** Папка MAX. Пустой chatIds не ограничивает список. */
+export interface FolderInterface {
+  id: string;
+  title: string;
+  chatIds: number[] | null;
+}
+
+/** Строка списка чатов. */
+export interface ChatSummaryInterface {
+  id: number;
+  title: string;
+  type: string;
+  preview: string;
+  time: number | null;
+  unread: number;
+  muted: boolean;
+  hasAvatar: boolean;
+  avatarVersion: string;
+}
+
+/** Свой профиль MAX, чтобы отличать исходящие. */
+export interface MeInterface {
+  id: number;
+  name: string;
+}
+
+/** Ответ списка чатов. */
+export interface ChatBundleInterface {
+  me: MeInterface;
+  folders: FolderInterface[];
+  chats: ChatSummaryInterface[];
+}
+
+/** Вложение. Файл лежит по path и забирается с заголовком initData. */
+export interface AttachmentInterface {
+  kind: string;
+  path: string | null;
+  name: string | null;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  lottie: boolean;
+  /** У видео есть отдельный кадр, его можно показать до воспроизведения. */
+  poster?: boolean;
+  /** Амплитуды голосового, если MAX их прислал. */
+  wave?: string | null;
+}
+
+/** Кнопка под сообщением. Ссылка открывается, остальные только подпись. */
+export interface KeyButtonInterface {
+  text: string;
+  url: string | null;
+}
+
+/** Цитата ответа. */
+export interface ReplyQuoteInterface {
+  messageId: number | null;
+  text: string;
+  senderName: string | null;
+}
+
+/** Сообщение в ленте. */
+export interface ChatMessageInterface {
+  id: number;
+  chatId: number | null;
+  senderId: number | null;
+  senderName: string | null;
+  text: string;
+  time: number;
+  own: boolean;
+  read: boolean | null;
+  edited: boolean;
+  reply: ReplyQuoteInterface | null;
+  attachments: AttachmentInterface[];
+  keyboard?: KeyButtonInterface[][];
+}
+
+/** Контакт MAX для нового чата. */
+export interface ContactInterface {
+  id: number;
+  name: string;
+  phone: string;
+  hasAvatar: boolean;
+  avatarVersion: string;
+}
+
+/** Страница истории. */
+export interface HistoryPageInterface {
+  messages: ChatMessageInterface[];
+  hasMore: boolean;
+}
+
+/** Что уже загружено по одному чату. */
+export interface ThreadInterface {
+  items: ChatMessageInterface[];
+  hasMore: boolean;
+  loading: boolean;
+}
+
+/** Сессия Mini App. */
+export interface SessionInterface {
+  telegramUserId: number;
+  role: string;
+  linked: boolean;
+}
+
+/** Событие сокета. */
+export type LiveEvent =
+  | { type: 'ready'; telegramUserId: number; }
+  | { type: 'message'; message: ChatMessageInterface; }
+  | { type: 'edit'; message: ChatMessageInterface; }
+  | { type: 'delete'; chatId: number | null; messageIds: number[]; }
+  | {
+      type: 'read';
+      chatId: number | null;
+      userId: number | null;
+      mark: number | null;
+      unread: boolean;
+    }
+  | {
+      type: 'profile';
+      chatId: number;
+      title: string;
+      hasAvatar: boolean;
+      avatarVersion: string;
+    };
