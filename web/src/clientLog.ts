@@ -86,7 +86,7 @@ export const watchPageLife = (): void => {
 };
 
 /**
- * Отправляет снимок прошлого запуска, сбои и журнал жеста.
+ * Отправляет снимок, только если прошлая страница кончилась нештатно.
  * Повторный вызов на этой странице ничего не шлёт. Журнал жеста не стирается.
  */
 export const flushClientLog = (): Promise<void> => {
@@ -97,8 +97,35 @@ export const flushClientLog = (): Promise<void> => {
   return flushPromise;
 };
 
+/**
+ * Обычное первое открытие отчёт не шлёт.
+ * Шлёт, если документ перезагружен или выброшен, жест или ошибка не закрыты,
+ * либо пульс прошлой страницы есть, а pagehide она записать не успела.
+ *
+ * @returns true, если строки стоит отправить.
+ */
+const abnormalEnd = (): boolean => {
+  const timing = performance.getEntriesByType('navigation')[0] as
+    | PerformanceNavigationTiming
+    | undefined;
+  if (timing?.type === 'reload' || pageDiscarded()) {
+    return true;
+  }
+  if (peekFaults().length > 0 || peekGesture().length > 0) {
+    return true;
+  }
+  if (!previous?.t) {
+    return false;
+  }
+  const hide = previous.hide;
+  return !hide.startsWith('pagehide@') && !hide.startsWith('persisted@');
+};
+
 /** Отправляет накопленное. После удачи строки сбоев стираются. */
 const sendFaults = async (): Promise<void> => {
+  if (!abnormalEnd()) {
+    return;
+  }
   const lines = [
     ...bootLines(),
     ...peekGesture().slice(0, 8),
