@@ -15,24 +15,20 @@ def private_command_reply(username: str | None) -> str:
     return "Эта команда работает в личном чате с ботом."
 
 
-def fullscreen_launch_url(page_url: str, username: str | None) -> str:
-    """Адрес, которым кнопка меню и /app открывают Mini App на весь экран.
+def fullscreen_direct_link(username: str | None) -> str | None:
+    """Обычная ссылка t.me, которая открывает основное Mini App на весь экран.
 
-    mode=fullscreen понимает ссылка t.me на основное приложение.
-    У описания WebApp нет такого поля, поэтому без username остаётся
-    прямой HTTPS-адрес, а полный экран запрашивает уже страница.
+    Её нельзя класть в web_app: туда принимается только прямой HTTPS-адрес страницы.
 
     Args:
-        page_url: TELEGRAM_WEB_APP_URL.
         username: username бота без собаки.
 
     Returns:
-        t.me с mode=fullscreen или исходный адрес.
+        Ссылка или None, если username нет.
     """
     name = (username or "").strip().lstrip("@")
-    page = page_url.strip()
     if not name:
-        return page
+        return None
     return f"https://t.me/{name}?startapp=chats&mode=fullscreen"
 
 

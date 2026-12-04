@@ -80,7 +80,8 @@ make web
 | `PROXY_USER`, `PROXY_PASS`, `PROXY_HOST` | Необязательный HTTPS-прокси к Bot API. Работает, если заполнены все три |
 | `DEV_BIND_HOST` | Адрес локального `python -m app.main`. В production не используется |
 | `DEV_LAN_HOST` | Необязательный IP в локальной сети, чтобы увидеть его в логе |
-| `TELEGRAM_WEB_APP_URL` | HTTPS Mini App, например `https://max.am-projects.ru`. Пусто — кнопки меню нет |
+| `TELEGRAM_WEB_APP_URL` | HTTPS Mini App, например `https://max.am-projects.ru`. Пусто — кнопки меню нет. Кнопка web_app и кнопка меню принимают только этот адрес |
+| `TELEGRAM_MAIN_MINI_APP` | `true`, если в BotFather настроено основное Mini App на тот же адрес. Тогда `/app` добавляет обычную ссылку `t.me/<bot>?startapp=chats&mode=fullscreen`. По умолчанию `false` |
 | `VITE_ALLOWED_HOSTS` | Хосты dev-сервера Vite через запятую. Туннель сюда, не в репозиторий |
 | `INIT_DATA_MAX_AGE_SECONDS` | Сколько секунд жива подпись Mini App, по умолчанию 1800 |
 | `MEDIA_CACHE_DIR` | Временные файлы |
@@ -96,7 +97,7 @@ make web
 2. `/setprivacy` → Disable. Иначе бот в группе видит только команды и ответы на свои сообщения. Права администратора это не всегда заменяют, privacy лучше выключить.
 3. `/setjoingroups` → Enable.
 
-Кнопка меню «Чаты» появляется у всех, когда заполнен `TELEGRAM_WEB_APP_URL`. Та же страница открывается командой `/app` в личке. Если у бота есть username, кнопка и `/app` ведут на `https://t.me/<username>?startapp=chats&mode=fullscreen`: так клиент открывает основное Mini App на весь экран, и этот адрес должен быть задан в BotFather. Без username остаётся прямой `TELEGRAM_WEB_APP_URL`. Страница при запуске сама просит полный экран, учитывает безопасные зоны и отключает вертикальный свайп, который закрывает окно во время записи голосового.
+Кнопка меню «Чаты» появляется у всех, когда заполнен `TELEGRAM_WEB_APP_URL`. Она и кнопка web_app в `/app` открывают этот прямой HTTPS-адрес. Полный экран включает сама страница. Если в BotFather настроено основное Mini App на тот же адрес, поставьте `TELEGRAM_MAIN_MINI_APP=true`: тогда `/app` добавляет обычную ссылку `https://t.me/<username>?startapp=chats&mode=fullscreen`. Страница при запуске учитывает безопасные зоны и отключает вертикальный свайп, который закрывает окно во время записи голосового.
 
 ### Группа-форум
 

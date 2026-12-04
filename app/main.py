@@ -115,7 +115,7 @@ async def lifespan(app: FastAPI):
                 context.bridge = bridge
                 context.max_manager = manager
                 register_handlers(dispatcher, context)
-                await setup_bot_commands(bot, settings, me.username)
+                await setup_bot_commands(bot, settings)
                 await manager.restore_all()
                 webapp.start()
                 await _open_updates(bot, dispatcher, startup, app)

@@ -2,20 +2,18 @@
 
 from aiogram import F, Router
 from aiogram.enums import ChatMemberStatus
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     CallbackQuery,
     ChatMemberUpdated,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
     Message,
-    WebAppInfo,
 )
 
 from app.access import AccessDecision
-from app.bot.keyboards import unlink_keyboard, whitelist_keyboard
-from app.bot.links import forum_topic_link, fullscreen_launch_url, private_command_reply
+from app.bot.keyboards import app_open_keyboard, unlink_keyboard, whitelist_keyboard
+from app.bot.links import forum_topic_link, private_command_reply
 from app.bot.states import LinkingStates, WhitelistStates
 from app.constants import GENERAL_TOPIC_ID
 from app.context import AppContext
@@ -151,20 +149,15 @@ class PrivateHandlers:
             await message.answer("Mini App ещё не включён.")
             return
         username = None
-        if message.bot is not None:
+        if self._context.settings.telegram_main_mini_app and message.bot is not None:
             me = await message.bot.get_me()
             username = me.username
-        keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="Открыть чаты",
-                        web_app=WebAppInfo(url=fullscreen_launch_url(url, username)),
-                    )
-                ]
-            ]
-        )
-        await message.answer("Чаты MAX.", reply_markup=keyboard)
+        keyboard = app_open_keyboard(url, username, self._context.settings.telegram_main_mini_app)
+        try:
+            await message.answer("Чаты MAX.", reply_markup=keyboard)
+        except TelegramBadRequest as error:
+            log.warning(self._tag, "кнопка чатов не отправилась", error)
+            await message.answer("Кнопка чатов не отправилась. Откройте Mini App из меню бота.")
 
     async def link(self, message: Message, state: FSMContext) -> None:
         """Начинает привязку или просит сначала отвязать текущий номер.

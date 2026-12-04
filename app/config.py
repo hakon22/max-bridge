@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     dev_bind_host: str = "0.0.0.0"
     dev_lan_host: str = ""
     telegram_web_app_url: str = ""
+    telegram_main_mini_app: bool = False
     init_data_max_age_seconds: int = 1800
     media_cache_dir: str = "/tmp/max-bridge-media"
     ffmpeg_path: str = ""

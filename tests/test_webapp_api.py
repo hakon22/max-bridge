@@ -3,13 +3,17 @@
 import hashlib
 import hmac
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
+from aiogram.exceptions import TelegramBadRequest
 from fastapi.testclient import TestClient
 
+from app.bot.handlers import PrivateHandlers
+from app.bot.keyboards import app_open_keyboard
 from app.bot.setup import setup_bot_commands, user_commands
 from app.config import Settings
 from app.init_data import validate_init_data
@@ -233,6 +237,86 @@ def test_dev_compose_does_not_start_postgres() -> None:
     assert "make db" not in makefile
 
 
+def test_app_keyboard_keeps_the_https_address() -> None:
+    markup = app_open_keyboard(" https://max.am-projects.ru ", "bridge_bot", False)
+    assert len(markup.inline_keyboard) == 1
+    button = markup.inline_keyboard[0][0]
+    assert button.web_app is not None
+    assert button.web_app.url == "https://max.am-projects.ru"
+    assert button.url is None
+
+
+def test_app_keyboard_adds_a_plain_fullscreen_link_when_enabled() -> None:
+    markup = app_open_keyboard("https://max.am-projects.ru", "@bridge_bot", True)
+    web_app = markup.inline_keyboard[0][0]
+    link = markup.inline_keyboard[1][0]
+    assert web_app.web_app is not None
+    assert web_app.web_app.url == "https://max.am-projects.ru"
+    assert link.web_app is None
+    assert link.url == "https://t.me/bridge_bot?startapp=chats&mode=fullscreen"
+
+
+async def test_open_app_sends_the_https_button_and_the_plain_link() -> None:
+    class Bot:
+        async def get_me(self) -> SimpleNamespace:
+            return SimpleNamespace(username="bridge_bot")
+
+    class Message:
+        def __init__(self) -> None:
+            self.bot = Bot()
+            self.markup = None
+
+        async def answer(self, text: str, reply_markup: object = None) -> None:
+            del text
+            self.markup = reply_markup
+
+    handler = PrivateHandlers(
+        SimpleNamespace(
+            settings=_settings(
+                telegram_web_app_url="https://max.am-projects.ru",
+                telegram_main_mini_app=True,
+            )
+        )
+    )
+    message = Message()
+    await handler.open_app(message)
+    assert message.markup.inline_keyboard[0][0].web_app.url == "https://max.am-projects.ru"
+    assert message.markup.inline_keyboard[1][0].url == (
+        "https://t.me/bridge_bot?startapp=chats&mode=fullscreen"
+    )
+
+
+async def test_open_app_answers_with_text_when_telegram_rejects_the_button(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Message:
+        bot = None
+        sent: list[str]
+
+        def __init__(self) -> None:
+            self.sent = []
+
+        async def answer(self, text: str, reply_markup: object = None) -> None:
+            if reply_markup is not None:
+                raise TelegramBadRequest(SimpleNamespace(), "BUTTON_URL_INVALID")
+            self.sent.append(text)
+
+    handler = PrivateHandlers(
+        SimpleNamespace(settings=_settings(telegram_web_app_url="https://max.am-projects.ru"))
+    )
+    message = Message()
+    with caplog.at_level(logging.WARNING, logger="max_bridge"):
+        await handler.open_app(message)
+    assert message.sent == ["Кнопка чатов не отправилась. Откройте Mini App из меню бота."]
+    assert any("кнопка чатов не отправилась" in record.message for record in caplog.records)
+
+
+def test_fullscreen_link_is_skipped_without_a_username() -> None:
+    markup = app_open_keyboard("https://max.am-projects.ru", None, True)
+    assert len(markup.inline_keyboard) == 1
+    assert markup.inline_keyboard[0][0].web_app.url == "https://max.am-projects.ru"
+
+
 def test_app_command_is_in_the_menu() -> None:
     commands = {item.command: item.description for item in user_commands()}
     assert commands["app"] == "Открыть чаты"
@@ -252,18 +336,6 @@ async def test_menu_button_opens_the_mini_app_for_every_chat() -> None:
     bot = Bot()
     await setup_bot_commands(bot, _settings(telegram_web_app_url=" https://max.am-projects.ru "))
     assert bot.menu == (None, "Чаты", "https://max.am-projects.ru")
-
-    named = Bot()
-    await setup_bot_commands(
-        named,
-        _settings(telegram_web_app_url="https://max.am-projects.ru"),
-        "bridge_bot",
-    )
-    assert named.menu == (
-        None,
-        "Чаты",
-        "https://t.me/bridge_bot?startapp=chats&mode=fullscreen",
-    )
 
     quiet = Bot()
     await setup_bot_commands(quiet, _settings())

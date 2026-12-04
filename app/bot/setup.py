@@ -5,7 +5,6 @@ from aiogram.enums import ChatType
 from aiogram.types import BotCommand, BotCommandScopeChat, MenuButtonWebApp, WebAppInfo
 
 from app.bot.handlers import GroupHandlers, PrivateHandlers
-from app.bot.links import fullscreen_launch_url
 from app.bot.middlewares import WhitelistMiddleware
 from app.config import Settings
 from app.context import AppContext
@@ -64,17 +63,12 @@ def user_commands() -> list[BotCommand]:
     ]
 
 
-async def setup_bot_commands(
-    bot: Bot,
-    settings: Settings,
-    username: str | None = None,
-) -> None:
+async def setup_bot_commands(bot: Bot, settings: Settings) -> None:
     """Ставит меню команд и, если задан URL, кнопку Mini App.
 
     Args:
         bot: Бот.
         settings: Администратор и необязательный URL Mini App.
-        username: username бота. С ним кнопка открывает t.me в режиме fullscreen.
     """
     common = user_commands()
     await bot.set_my_commands(common)
@@ -92,10 +86,7 @@ async def setup_bot_commands(
         return
     try:
         await bot.set_chat_menu_button(
-            menu_button=MenuButtonWebApp(
-                text="Чаты",
-                web_app=WebAppInfo(url=fullscreen_launch_url(url, username)),
-            ),
+            menu_button=MenuButtonWebApp(text="Чаты", web_app=WebAppInfo(url=url)),
         )
     except Exception as error:
         log.warning("BotCommands", "кнопка Mini App не поставилась", error)
