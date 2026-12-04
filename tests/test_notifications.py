@@ -1,7 +1,9 @@
 """Без группы-форума в личку уходит короткое уведомление, не сообщение и не файл."""
 
+import logging
 from types import SimpleNamespace
 
+import pytest
 from pymax.types.domain import PhotoAttachment
 from sqlalchemy import BigInteger
 
@@ -182,6 +184,36 @@ async def test_group_notification_names_the_chat_and_a_photo_is_not_downloaded()
     assert delivered is True
     assert bot.media == []
     assert bot.sent[0]["text"] == "Работа · Аня: [Фото]"
+
+
+async def test_forum_still_gets_live_messages_the_cursor_already_passed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Курсор и чужая отметка прочтения не глушат тему. Это только режим без группы."""
+    caplog.set_level(logging.INFO, logger="max_bridge")
+    repo = _Repo()
+    repo.user.forum_chat_id = -1005828324462
+    repo.row.telegram_topic_id = 28
+    repo.row.last_sync_message_id = _SNOW
+    bridge, _repo, bot = _bridge(repo)
+    copied: list[str] = []
+
+    async def deliver(user, row, title, message, body, reply_to, silent, quote=None):
+        del user, row, title, message, reply_to, silent, quote
+        copied.append(body)
+        return (-1005828324462, [11])
+
+    bridge._deliver = deliver
+    client = _client(mark=_SNOW)
+    incoming = _message(_SNOW - 5, "привет")
+    own = _message(_SNOW - 4, "своё", sender=7)
+    assert await bridge.forward_max_message(1, client, incoming) is True
+    assert await bridge.forward_max_message(1, client, own) is True
+    assert copied == ["привет", "Вы:\nсвоё"]
+    assert bot.sent == []
+    assert "decision=delivered" in caplog.text
+    assert "reason=forum" in caplog.text
+    assert "max_message=" + str(_SNOW - 5) in caplog.text
 
 
 async def test_own_and_already_read_messages_stay_quiet() -> None:

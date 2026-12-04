@@ -16,6 +16,7 @@ from app.max_runtime.reply_wire import (
     link_shape,
     log_inbound_reply,
     log_reply_result,
+    message_from_notice,
     reply_link_variant,
     send_message_keeping_text,
 )
@@ -225,3 +226,24 @@ async def test_unrelated_api_error_is_not_resent() -> None:
             attachments=None,
             quote="↩ Аня: было",
         )
+
+
+def test_opcode_128_notice_keeps_the_nested_message_id() -> None:
+    frame = SimpleNamespace(
+        opcode=128,
+        payload={
+            "chatId": 672229340,
+            "message": {
+                "id": _SNOWFLAKE,
+                "text": "привет",
+                "time": 20,
+                "type": "USER",
+                "sender": 8,
+            },
+        },
+    )
+    message = message_from_notice(frame)
+    assert message is not None
+    assert message.id == _SNOWFLAKE
+    assert message.chat_id == 672229340
+    assert message_from_notice(SimpleNamespace(opcode=64, payload={})) is None

@@ -523,7 +523,7 @@ const MessageBubble = ({
       placement={message.own ? 'end' : 'start'}
       shape="default"
       variant={shell === 'sticker' ? 'borderless' : 'filled'}
-      rootClassName={`${message.own ? 'tg-own' : 'tg-in'} ${follows ? 'msg-follow' : 'msg-break'}${message.reply ? ' tg-quote' : ''}${shell === 'sticker' ? ' tg-sticker' : ''}${shell === 'media' ? ' tg-media' : ''}`}
+      rootClassName={`${message.own ? 'tg-own' : 'tg-in'} ${follows ? 'msg-follow' : 'msg-break'}${shell === 'sticker' ? ' tg-sticker' : ''}${shell === 'media' ? ' tg-media' : ''}`}
       classNames={{
         content:
           shell === 'media'

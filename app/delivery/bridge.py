@@ -784,8 +784,10 @@ class Bridge:
             своё или пустое. False — отправка не удалась, курсор трогать нельзя.
         """
         self._last_target = "skip:no_chat_id"
+        live = not history_import
         if message.chat_id is None:
             log.warning(self._tag, "у сообщения нет чата", f"max_message={message.id}")
+            self._log_live(message, "skipped", "no_chat", live=live)
             return True
         chat = await chat_for_incoming(client, message.chat_id)
         title = (
@@ -802,6 +804,7 @@ class Bridge:
         )
         user = await self._owner(account_id)
         if user is None:
+            self._log_live(message, "skipped", "no_user", live=live)
             return False
         destination = user.forum_chat_id if user.forum_chat_id is not None else user.telegram_id
         own = message.sender is not None and message.sender == _own_id(client)
@@ -815,13 +818,17 @@ class Bridge:
                 self._last_target = "skip:linked"
                 return True
         else:
-            if row.last_sync_message_id is not None and message.id <= row.last_sync_message_id:
-                return True
+            # Курсор не заменяет пару id: сообщение новее курсора и сообщение,
+            # которое курсор уже перескочил, но в тему не клал, оба идут в Telegram.
             if await self._repository.has_message_link(row.id, message.id):
                 await self._note_seen(row.id, message.id, advance_cursor)
+                self._last_target = "skip:linked"
+                self._log_live(message, "skipped", "linked", live=live)
                 return True
             if own and self._is_echo(message):
                 await self._note_seen(row.id, message.id, advance_cursor)
+                self._last_target = "skip:echo"
+                self._log_live(message, "skipped", "echo", live=live)
                 return True
 
         body = _compose_body(message, client, chat_type, as_own=own)
@@ -831,7 +838,7 @@ class Bridge:
             body = _prepend_quote(body, quote)
             quote = None
         if user.forum_chat_id is None:
-            return await self._notify_incoming(
+            delivered = await self._notify_incoming(
                 client,
                 message,
                 row,
@@ -841,9 +848,14 @@ class Bridge:
                 advance_cursor,
                 history_import=history_import,
             )
+            reason = self._last_target.removeprefix("skip:")
+            decision = "skipped" if self._last_target.startswith("skip:") else "delivered"
+            self._log_live(message, decision, reason, live=live)
+            return delivered
         if not body and not _file_attaches(message):
             await self._note_seen(row.id, message.id, advance_cursor)
             self._last_target = "skip:empty"
+            self._log_live(message, "skipped", "empty", live=live)
             return True
         silent = True if force_silent else row.notifications_muted
         try:
@@ -859,8 +871,12 @@ class Bridge:
             )
         except Exception as error:
             log.error(self._tag, "не ушло в Telegram", f"max_message={message.id}", error)
+            self._last_target = "skip:telegram"
+            self._log_live(message, "skipped", "telegram", live=live)
             return False
         if not sent:
+            self._last_target = "skip:not_sent"
+            self._log_live(message, "skipped", "not_sent", live=live)
             return False
         chat_id, message_ids = sent
         in_forum = user.forum_chat_id is not None and chat_id == user.forum_chat_id
@@ -878,6 +894,7 @@ class Bridge:
         )
         await self._note_seen(row.id, message.id, advance_cursor)
         await self._refill_new_topic(account_id, client, row, _own_id(client))
+        self._log_live(message, "delivered", "forum" if in_forum else "dm", live=live)
         return True
 
     async def _note_seen(self, chat_row_id: int, message_id: int, advance_cursor: bool) -> None:
@@ -890,6 +907,27 @@ class Bridge:
         """
         if advance_cursor:
             await self._repository.mark_seen(chat_row_id, message_id)
+
+    def _log_live(self, message: object, decision: str, reason: str, *, live: bool) -> None:
+        """Пишет решение по живому событию. Импорт истории сюда не входит.
+
+        Args:
+            message: Сообщение MAX.
+            decision: delivered или skipped.
+            reason: Почему так, без текста переписки.
+            live: False, пока это шаг догона или импорта.
+        """
+        if not live:
+            return
+        log.info(
+            self._tag,
+            "событие",
+            f"decision={decision}",
+            f"reason={reason}",
+            f"chat={getattr(message, 'chat_id', None)}",
+            f"max_message={getattr(message, 'id', None)}",
+            f"target={self._last_target}",
+        )
 
     async def forward_max_edit(self, account_id: int, client: Client, message: MaxMessage) -> None:
         """Правит уже пересланный текст, если пара id сохранилась.
@@ -1144,9 +1182,17 @@ class Bridge:
         Returns:
             True, если событие закрыто.
         """
-        if own or history_import or _read_by_owner(chat, message, _own_id(client)):
+        if own:
+            quiet = "own"
+        elif history_import:
+            quiet = "history"
+        elif _read_by_owner(chat, message, _own_id(client)):
+            quiet = "read"
+        else:
+            quiet = ""
+        if quiet:
             await self._note_seen(row.id, message.id, advance_cursor)
-            self._last_target = "skip:notify"
+            self._last_target = f"skip:{quiet}"
             return True
         text = _notification_text(message, client, chat)
         if not text:
@@ -1166,6 +1212,7 @@ class Bridge:
             )
         except Exception as error:
             log.error(self._tag, "уведомление не ушло", f"max_message={message.id}", error)
+            self._last_target = "skip:telegram"
             return False
         self._last_target = f"dm:{user.telegram_id}"
         await self._repository.add_message_links(

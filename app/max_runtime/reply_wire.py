@@ -526,6 +526,43 @@ def _response_link(response: object) -> str:
     return json.dumps(link_shape(link), ensure_ascii=False, default=str)
 
 
+def message_from_notice(frame: object) -> object | None:
+    """Достаёт новое сообщение из сырого кадра 128.
+
+    Типизированный ``on_message`` срабатывает только на cmd=REQUEST. Кадр с
+    другим cmd или вложенным ``message`` всё равно надо положить в тему.
+
+    Args:
+        frame: Кадр PyMax.
+
+    Returns:
+        Сообщение или None, если это не новое сообщение.
+    """
+    opcode = getattr(frame, "opcode", None)
+    try:
+        code = int(opcode)
+    except (TypeError, ValueError):
+        return None
+    if code != 128:
+        return None
+    payload = getattr(frame, "payload", None)
+    if not isinstance(payload, dict):
+        return None
+    from pymax.types.domain import Message
+
+    try:
+        message = Message.model_validate(payload)
+    except Exception:
+        return None
+    status = getattr(message, "status", None)
+    label = str(getattr(status, "value", status) or "")
+    if label in {"EDITED", "REMOVED"}:
+        return None
+    if message.chat_id is None:
+        return None
+    return message
+
+
 def _attach_type(piece: object) -> str:
     """Короткий тип вложения без содержимого.
 
