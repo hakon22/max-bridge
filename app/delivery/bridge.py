@@ -48,6 +48,7 @@ from app.constants import (
     TELEGRAM_TEXT_LIMIT,
 )
 from app.logging import log
+from app.max_chats import chat_for_incoming, load_account_chats
 from app.media_cache import (
     MediaCache,
     MediaDownloadError,
@@ -126,8 +127,9 @@ class Bridge:
     ) -> None:
         """После входа досылает пропущенное и при необходимости забирает историю.
 
-        Берутся только чаты из списка аккаунта, и только те, где уже есть
-        сообщения. Курсора ещё нет — последние сообщения, включая свои.
+        Список login неполный, поэтому сначала долистывается CHATS_LIST и
+        чаты из папок. Дальше берутся только чаты, где уже есть сообщения.
+        Курсора ещё нет — последние сообщения, включая свои.
         Курсор есть — всё, что новее, без потолка. Если группа привязана, а
         темы ещё нет, те же последние сообщения уходят в тему.
 
@@ -139,8 +141,16 @@ class Bridge:
         me = _own_id(client)
         user = await self._owner(account_id)
         forum_id = user.forum_chat_id if user is not None else None
+        login_count = len(client.chats or [])
+        chats = await load_account_chats(client)
+        log.info(
+            self._tag,
+            "список чатов MAX",
+            f"login={login_count}",
+            f"full={len(chats)}",
+        )
         jobs: list[tuple[object, object]] = []
-        for chat in client.chats or []:
+        for chat in chats:
             if not chat_has_messages(chat):
                 continue
             row = await self._repository.get_or_create_chat(
@@ -570,7 +580,7 @@ class Bridge:
         """
         if message.chat_id is None:
             return True
-        chat = _find_chat(client, message.chat_id)
+        chat = await chat_for_incoming(client, message.chat_id)
         title = (
             _chat_title(client, chat)
             if chat is not None

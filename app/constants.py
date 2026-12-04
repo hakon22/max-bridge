@@ -36,3 +36,9 @@ HISTORY_IMPORT_SEND_DELAY_SECONDS = 3.0
 
 # Как в истории помечать сообщения, которые человек отправил сам из MAX.
 OWN_HISTORY_PREFIX = "Вы:"
+
+# Страница opcode CHATS_LIST. LOGIN отдаёт не весь список, его надо долистать.
+CHAT_LIST_PAGE_SIZE = 100
+
+# Предохранитель, чтобы сбойный marker не крутил запрос бесконечно.
+CHAT_LIST_MAX_PAGES = 50
