@@ -1,6 +1,6 @@
 import { ArrowDownOutlined } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
-import { Badge } from 'antd';
+import { Badge, Spin } from 'antd';
 import { Fragment, useEffect, useRef, useState } from 'react';
 
 import { fetchAuthedBlob } from '@/api';
@@ -72,7 +72,11 @@ export const MessageList = ({
       }}
     >
       <div className="thread-body" ref={body}>
-      {loading ? <p className="older">загрузка</p> : null}
+      {loading ? (
+        <div className="older">
+          <Spin size="small" />
+        </div>
+      ) : null}
       {items.map((message, index) => {
         const previous = items[index - 1];
         const showDay =
@@ -169,9 +173,7 @@ const MessageBubble = ({
     <span className={timeOnMedia ? 'meta on-media' : 'meta'}>
       {message.edited ? 'изменено · ' : ''}
       {clockTime(message.time)}
-      {message.own ? (
-        <span className="checks">{message.read ? '✓✓' : '✓'}</span>
-      ) : null}
+      {message.own ? <ReadMarks read={message.read === true} /> : null}
     </span>
   );
 
@@ -307,6 +309,24 @@ const shellOf = (
   }
   return 'text';
 };
+
+/**
+ * Одна или две галочки вплотную, без зазора между символами.
+ *
+ * @param read - Вторая галочка, если собеседник прочитал.
+ */
+const ReadMarks = ({ read }: { read: boolean; }) => (
+  <svg className="checks" viewBox="0 0 18 12" aria-hidden="true">
+    {read ? (
+      <>
+        <polyline points="1,6.2 4.1,9.2 8.2,3.2" />
+        <polyline points="6.2,6.2 9.3,9.2 16.2,2.4" />
+      </>
+    ) : (
+      <polyline points="2.2,6.2 5.4,9.4 13.2,2.2" />
+    )}
+  </svg>
+);
 
 /** Вложение внутри пузыря. Файл скачивается, картинка открывается. */
 const AttachmentView = ({

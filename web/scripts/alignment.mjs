@@ -12,7 +12,12 @@ const kinds = ['text', 'reply', 'photo', 'video', 'sticker', 'voice', 'file'];
 
 const browser = await chromium.launch({
   channel: 'chrome',
-  args: ['--no-sandbox', '--disable-dev-shm-usage'],
+  args: [
+    '--no-sandbox',
+    '--disable-dev-shm-usage',
+    '--use-fake-ui-for-media-stream',
+    '--use-fake-device-for-media-stream',
+  ],
 });
 const page = await browser.newPage({
   viewport: { width: 390, height: 844 },
@@ -72,11 +77,32 @@ try {
         playDy,
       };
     });
+    const meta = document.querySelector('[data-kind="text"][data-side="own"] .meta');
+    const checks = meta?.querySelector('.checks');
+    let checkGap = null;
+    let checkLines = 0;
+    if (meta && checks) {
+      const text = [...meta.childNodes].find(
+        node => node.nodeType === Node.TEXT_NODE && node.textContent.trim(),
+      );
+      if (text) {
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        checkGap = checks.getBoundingClientRect().left - range.getBoundingClientRect().right;
+      }
+      checkLines = checks.querySelectorAll('polyline').length;
+    }
+    const voices = nodes
+      .filter(node => node.getAttribute('data-kind') === 'voice')
+      .map(node => node.querySelector('.voice')?.getBoundingClientRect().width ?? 0);
     return {
       bodyLeft: box.left,
       bodyRight: box.right,
       bodyWidth: box.width,
       rows,
+      checkGap,
+      checkLines,
+      voices,
     };
   });
 
@@ -147,6 +173,20 @@ try {
         );
       }
     }
+    if (report.checkLines !== 2) {
+      failures.push(`галочки: ${report.checkLines} линий`);
+    }
+    if (report.checkGap === null || report.checkGap < 0 || report.checkGap > 8) {
+      failures.push(`зазор галочек ${report.checkGap}`);
+    }
+    if (report.voices.length >= 2 && report.voices[1] - report.voices[0] < 30) {
+      failures.push(`ширина голосовых ${report.voices.join(', ')}`);
+    }
+    for (const width of report.voices) {
+      if (width < 190 || width > report.bodyWidth * 0.75 + 4) {
+        failures.push(`голосовое ${width.toFixed(0)}px`);
+      }
+    }
     console.log(JSON.stringify(report, null, 2));
   }
 
@@ -168,6 +208,30 @@ try {
     await page.waitForTimeout(40);
   }
   await page.screenshot({ path: `${outDir}/r9-align-bottom.png` });
+
+  const mic = page.getByRole('button', { name: 'голосовое' });
+  await mic.click();
+  await page.getByText('Удерживайте, чтобы записать').waitFor();
+  await page.screenshot({ path: `${outDir}/r10-mic-hint.png` });
+
+  const box = await mic.boundingBox();
+  if (box) {
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: `${outDir}/r10-mic-hold.png` });
+    await page.mouse.move(x, y - 120);
+    await page.waitForTimeout(200);
+    await page.mouse.up();
+    await page.screenshot({ path: `${outDir}/r10-mic-lock.png` });
+  }
+
+  await page.goto(`${base}&loading=1`, { waitUntil: 'networkidle' });
+  await page.getByText('Анна', { exact: true }).click();
+  await page.locator('.thread-loading .ant-spin').waitFor();
+  await page.screenshot({ path: `${outDir}/r10-loading.png` });
 } finally {
   await browser.close();
 }

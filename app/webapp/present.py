@@ -50,10 +50,10 @@ def attachment_kind(attach: object) -> str:
     if "STICKER" in text:
         return "sticker"
     if "AUDIO" in text or "VOICE" in text:
-        if getattr(attach, "wave", None) or getattr(attach, "audio_id", None):
-            return "voice"
-        return "audio"
+        return "voice"
     if "FILE" in text:
+        if _audio_file_name(getattr(attach, "name", None)):
+            return "voice"
         return "file"
     if "CONTACT" in text:
         return "contact"
@@ -146,7 +146,11 @@ def _has_media(attach: object, kind: str) -> bool:
     if kind == "file":
         return getattr(attach, "file_id", None) is not None
     if kind in {"voice", "audio"}:
-        return http_url(getattr(attach, "url", None)) is not None
+        return (
+            http_url(getattr(attach, "url", None)) is not None
+            or getattr(attach, "file_id", None) is not None
+            or getattr(attach, "audio_id", None) is not None
+        )
     return False
 
 
@@ -439,6 +443,21 @@ def sticker_lottie_url(attach: object) -> str | None:
             continue
         return url
     return None
+
+
+def _audio_file_name(name: object) -> bool:
+    """Файл с голосовым именем, которое MAX сохранил как обычный файл.
+
+    Args:
+        name: Имя вложения.
+
+    Returns:
+        True для ogg, opus, webm, m4a, mp3, aac и wav.
+    """
+    if not isinstance(name, str):
+        return False
+    lowered = name.strip().lower()
+    return lowered.endswith((".ogg", ".opus", ".webm", ".m4a", ".mp3", ".aac", ".wav"))
 
 
 def _wave(attach: object) -> str | None:

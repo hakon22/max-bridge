@@ -43,6 +43,15 @@ def test_control_and_keyboard_are_not_files() -> None:
     assert body["keyboard"] == [[{"text": "Открыть", "url": "https://max.ru/app"}]]
 
 
+def test_audio_and_a_saved_voice_file_are_voice_bubbles() -> None:
+    audio = SimpleNamespace(type="AUDIO", url="https://cdn.example/a.ogg", wave=None, audio_id=None)
+    saved = SimpleNamespace(type="FILE", name="voice.webm", file_id=4, url=None)
+    notes = SimpleNamespace(type="FILE", name="заметка.txt", file_id=5)
+    assert attachment_kind(audio) == "voice"
+    assert attachment_kind(saved) == "voice"
+    assert attachment_kind(notes) == "file"
+
+
 def test_unknown_i18n_key_is_hidden() -> None:
     message = SimpleNamespace(
         id=1,

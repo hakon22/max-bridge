@@ -86,6 +86,7 @@ export function previewContacts(query: string): ContactInterface[] {
 /** Вложение превью. Картинка общая, голос и файл — заглушки. */
 const previewAttachment = (
   kind: string,
+  durationMs: number | null = null,
 ): ChatMessageInterface['attachments'][number] => ({
   kind,
   path:
@@ -99,7 +100,7 @@ const previewAttachment = (
   name: kind === 'file' ? 'заметка.txt' : null,
   width: kind === 'sticker' ? 48 : kind === 'photo' || kind === 'video' ? 640 : null,
   height: kind === 'sticker' ? 48 : kind === 'photo' || kind === 'video' ? 420 : null,
-  durationMs: kind === 'voice' ? 4_000 : kind === 'video' ? 12_000 : null,
+  durationMs: kind === 'voice' ? (durationMs ?? 4_000) : kind === 'video' ? 12_000 : null,
   lottie: false,
   wave: kind === 'voice' ? '10,40,20,60,30' : null,
 });
@@ -171,8 +172,8 @@ export function previewMessages(chatId: number): ChatMessageInterface[] {
     previewLine(11, true, '', [previewAttachment('video')]),
     previewLine(12, false, '', [previewAttachment('sticker')]),
     previewLine(13, true, '', [previewAttachment('sticker')]),
-    previewLine(14, false, '', [previewAttachment('voice')]),
-    previewLine(15, true, '', [previewAttachment('voice')]),
+    previewLine(14, false, '', [previewAttachment('voice', 2_500)]),
+    previewLine(15, true, '', [previewAttachment('voice', 18_000)]),
     previewLine(16, false, '', [previewAttachment('file')]),
     previewLine(17, true, '', [previewAttachment('file')]),
   ];

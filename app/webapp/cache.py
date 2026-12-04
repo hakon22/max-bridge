@@ -183,3 +183,89 @@ async def cached_download(
             path.unlink(missing_ok=True)
             return None
     return path
+
+
+_WEBM_MAGIC = b"\x1a\x45\xdf\xa3"
+
+
+def _needs_browser_audio(head: bytes) -> bool:
+    """OGG и WebM плеер телефона не открывает.
+
+    Args:
+        head: Начало файла.
+
+    Returns:
+        True, если перед отдачей нужен AAC в m4a.
+    """
+    return head.startswith(b"OggS") or head.startswith(_WEBM_MAGIC)
+
+
+async def browser_audio(path: Path) -> Path:
+    """Отдаёт m4a, если контейнер нельзя проиграть на телефоне.
+
+    Args:
+        path: Скачанный файл.
+
+    Returns:
+        m4a или исходный путь, если перекодировать не нужно или не вышло.
+    """
+    try:
+        head = path.read_bytes()[:16]
+    except OSError:
+        return path
+    if not _needs_browser_audio(head):
+        return path
+    target = path.with_name(f"{path.name}.m4a")
+    async with _lock_for(f"audio:{target.name}"):
+        try:
+            if target.is_file() and target.stat().st_size > 0:
+                return target
+        except OSError:
+            return path
+        encoded = await asyncio.to_thread(_encode_aac, path, target)
+        if not encoded:
+            target.unlink(missing_ok=True)
+            return path
+    return target
+
+
+def _encode_aac(source: Path, target: Path) -> bool:
+    """Собирает AAC в m4a. False, если ffmpeg недоступен.
+
+    Args:
+        source: Исходный файл.
+        target: Куда писать m4a.
+
+    Returns:
+        True, если файл появился и не пустой.
+    """
+    import subprocess
+
+    try:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(source),
+                "-vn",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "64k",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+                str(target),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+    try:
+        return target.is_file() and target.stat().st_size > 0
+    except OSError:
+        return False

@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from app.webapp.auth import WebAppAuthError, read_init_data, viewer_from_init_data
+from app.webapp.cache import browser_audio
 from app.webapp.service import WebAppError, media_type_of
 
 
@@ -220,7 +221,8 @@ async def media(
         raise _http(error) from error
     if path is None:
         raise HTTPException(status_code=404, detail="no_media")
-    media_type = media_type_of(path)
+    path = await browser_audio(path)
+    media_type = "audio/mp4" if path.name.endswith(".m4a") else media_type_of(path)
     headers = {
         "Cache-Control": "private, max-age=3600",
         "Accept-Ranges": "bytes",

@@ -73,7 +73,19 @@ async def attachment_source(
     if kind == "photo":
         return http_url(getattr(attach, "base_url", None))
     if kind in {"voice", "audio"}:
-        return http_url(getattr(attach, "url", None))
+        direct = http_url(getattr(attach, "url", None))
+        if direct is not None:
+            return direct
+        file_id = getattr(attach, "file_id", None)
+        if file_id is None:
+            return None
+        return await _remote_url(
+            client,
+            "get_file_by_id",
+            getattr(message, "chat_id", None),
+            getattr(message, "id", None),
+            file_id,
+        )
     if kind == "sticker":
         direct = http_url(getattr(attach, "url", None))
         return direct or http_url(getattr(attach, "lottie_url", None))

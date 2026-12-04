@@ -211,6 +211,19 @@ export const App = () => {
   /** Просит предыдущую страницу. before=null — самая свежая. */
   async function loadOlder(id: number, before: number | null): Promise<void> {
     if (import.meta.env.DEV && previewRef.current) {
+      if (new URLSearchParams(window.location.search).has('loading')) {
+        setDesk(current => ({
+          ...current,
+          threads: {
+            ...current.threads,
+            [id]: {
+              ...(current.threads[id] ?? emptyThread),
+              loading: true,
+            },
+          },
+        }));
+        return;
+      }
       const mod = await import('@/preview');
       setDesk(current => ({
         ...current,

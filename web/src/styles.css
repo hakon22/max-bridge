@@ -367,13 +367,28 @@ button {
 
 .meta {
   margin: 2px 0 0;
-  text-align: right;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
   font-size: 12px;
 }
 
 .checks {
-  margin-left: 4px;
+  width: 15px;
+  height: 11px;
+  margin: 0;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
   color: var(--button);
+}
+
+.meta.on-media .checks {
+  color: #fff;
 }
 
 .bubble-media,
@@ -467,7 +482,8 @@ button {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 160px;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .voice audio {
@@ -526,6 +542,30 @@ button {
   color: var(--hint);
   background: transparent;
   padding: 0;
+}
+
+.thread-loading {
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+}
+
+.older {
+  display: flex;
+  justify-content: center;
+}
+
+.rec-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px 8px;
+}
+
+.rec-hint {
+  font-size: 12px;
+  color: var(--hint);
+  white-space: nowrap;
 }
 
 .rec-dot {

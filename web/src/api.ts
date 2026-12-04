@@ -40,6 +40,9 @@ export function gateText(error: unknown): string {
     if (error.status === 413) {
       return 'Файл больше 48 МБ.';
     }
+    if (error.detail === 'voice_convert') {
+      return 'Не получилось подготовить голосовое.';
+    }
   }
   return 'Не удалось загрузить чаты.';
 }

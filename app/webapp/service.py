@@ -607,16 +607,13 @@ class MiniAppService:
             paths.append(source)
             source.write_bytes(payload)
             voice_path = _prepare_voice(source, self._cache, paths)
-            if looks_like_ogg(read_prefix(voice_path)):
-                items.append(
-                    Voice(
-                        path=str(voice_path),
-                        name="voice.ogg",
-                        duration=duration if duration and duration > 0 else 1000,
-                    )
+            items.append(
+                Voice(
+                    path=str(voice_path),
+                    name="voice.ogg",
+                    duration=duration if duration and duration > 0 else 1000,
                 )
-            else:
-                items.append(File(path=str(voice_path), name="voice.webm"))
+            )
         return items
 
     async def _push_message(self, run: object, client: object, message: object, kind: str) -> None:
@@ -790,7 +787,10 @@ def _as_attachment(path: Path, mime: str | None, name: str | None):
 
 
 def _prepare_voice(source: Path, cache: MediaCache, paths: list[Path]) -> Path:
-    """Делает OGG, если браузер прислал другой контейнер и ffmpeg на месте.
+    """Перекодирует запись браузера в OGG/Opus, который ждёт отправка голоса.
+
+    iPhone отдаёт mp4/aac, остальные браузеры — webm/opus. Без OGG голосовое
+    не отправляется файлом.
 
     Args:
         source: Исходный файл.
@@ -798,7 +798,10 @@ def _prepare_voice(source: Path, cache: MediaCache, paths: list[Path]) -> Path:
         paths: Пути на удаление.
 
     Returns:
-        OGG или исходный файл, если перекодировать нечем.
+        Путь к OGG.
+
+    Raises:
+        WebAppError: ffmpeg не смог собрать OGG.
     """
     if looks_like_ogg(read_prefix(source)):
         return source
@@ -808,14 +811,29 @@ def _prepare_voice(source: Path, cache: MediaCache, paths: list[Path]) -> Path:
 
     try:
         subprocess.run(
-            ["ffmpeg", "-y", "-i", str(source), "-c:a", "libopus", "-b:a", "32k", str(target)],
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(source),
+                "-vn",
+                "-c:a",
+                "libopus",
+                "-b:a",
+                "32k",
+                "-f",
+                "ogg",
+                str(target),
+            ],
             check=True,
             capture_output=True,
             timeout=60,
         )
     except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired) as error:
-        log.warning("MiniApp", "голосовое останется файлом", type(error).__name__)
-        return source
+        log.warning("MiniApp", "голосовое не перекодировалось", type(error).__name__)
+        raise WebAppError(422, "voice_convert") from error
+    if not looks_like_ogg(read_prefix(target)):
+        raise WebAppError(422, "voice_convert")
     return target
 
 

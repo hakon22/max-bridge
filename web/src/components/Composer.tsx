@@ -59,16 +59,16 @@ export const Composer = ({
   const [emoji, setEmoji] = useState(false);
   const [notice, setNotice] = useState('');
   const voice = useVoiceRecorder();
-  const hold = useRef<{ x: number; active: boolean; } | null>(null);
+  const [locked, setLocked] = useState(false);
   const attach = useRef<ComponentRef<typeof Attachments>>(null);
   const noticeTimer = useRef(0);
 
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
 
-  function flash(message: string): void {
+  function flash(message: string, holdMs = 2500): void {
     setNotice(message);
     window.clearTimeout(noticeTimer.current);
-    noticeTimer.current = window.setTimeout(() => setNotice(''), 6000);
+    noticeTimer.current = window.setTimeout(() => setNotice(''), holdMs);
   }
 
   const onFiles: AttachmentsProps['onChange'] = info => {
@@ -80,6 +80,7 @@ export const Composer = ({
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       flash(
         'Микрофон в Telegram на iPhone доступен только по HTTPS. Разрешите его в настройках Telegram.',
+        6000,
       );
       return false;
     }
@@ -87,47 +88,109 @@ export const Composer = ({
     if (!ok) {
       flash(
         'Микрофон не разрешён. В настройках Telegram включите доступ к микрофону и откройте чаты снова.',
+        6000,
       );
     }
     return ok;
   }
 
+  /**
+   * Короткое нажатие только показывает подсказку.
+   * Удержание пишет, отпуск отправляет, влево отменяет, вверх закрепляет.
+   *
+   * @param event - Нажатие на микрофон.
+   */
   function pressMic(event: PointerEvent<HTMLButtonElement>): void {
-    hold.current = { x: event.clientX, active: true };
-    event.currentTarget.setPointerCapture(event.pointerId);
-    record().then(ok => {
-      if (!ok && hold.current) {
-        hold.current.active = false;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let phase: 'pending' | 'arming' | 'recording' | 'locked' | 'dead' = 'pending';
+    let released = false;
+    const arm = window.setTimeout(() => {
+      if (released) {
+        return;
       }
-    });
-  }
+      phase = 'arming';
+      record().then(ok => {
+        if (!ok || released || phase === 'dead') {
+          voice.cancel();
+          setLocked(false);
+          return;
+        }
+        phase = 'recording';
+      });
+    }, 280);
 
-  function moveMic(event: PointerEvent<HTMLButtonElement>): void {
-    const current = hold.current;
-    if (!current?.active) {
-      return;
-    }
-    if (event.clientX - current.x < -72) {
-      current.active = false;
-      voice.cancel();
-    }
-  }
+    const finishGesture = (send: boolean): void => {
+      window.clearTimeout(arm);
+      released = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (phase === 'pending') {
+        flash('Удерживайте, чтобы записать');
+        return;
+      }
+      if (phase === 'locked' || phase === 'dead' || phase === 'arming') {
+        return;
+      }
+      if (!send) {
+        voice.cancel();
+        setLocked(false);
+        return;
+      }
+      finishVoice().catch(() => undefined);
+    };
 
-  function releaseMic(): void {
-    const current = hold.current;
-    hold.current = null;
-    if (!current?.active) {
-      return;
-    }
-    finishVoice().catch(() => undefined);
+    const onMove = (move: globalThis.PointerEvent): void => {
+      if (move.pointerId !== pointerId || phase === 'dead' || phase === 'locked') {
+        return;
+      }
+      if (move.clientX - startX < -72) {
+        phase = 'dead';
+        window.clearTimeout(arm);
+        voice.cancel();
+        setLocked(false);
+        return;
+      }
+      if (phase === 'recording' && move.clientY - startY < -72) {
+        phase = 'locked';
+        setLocked(true);
+      }
+    };
+
+    const onUp = (up: globalThis.PointerEvent): void => {
+      if (up.pointerId !== pointerId) {
+        return;
+      }
+      finishGesture(true);
+    };
+
+    const onCancel = (cancelEvent: globalThis.PointerEvent): void => {
+      if (cancelEvent.pointerId !== pointerId) {
+        return;
+      }
+      finishGesture(false);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
   }
 
   async function finishVoice(): Promise<void> {
     const take = await voice.stop();
-    if (!take) {
+    setLocked(false);
+    if (!take || take.durationMs < 1000) {
+      flash('Слишком короткое');
       return;
     }
     onSend('', [], take);
+  }
+
+  function dropVoice(): void {
+    voice.cancel();
+    setLocked(false);
   }
 
   function submit(): void {
@@ -145,38 +208,41 @@ export const Composer = ({
     setEmoji(false);
   }
 
-  if (voice.recording) {
-    return (
-      <footer className="composer recording">
-        <Button
-          type="text"
-          aria-label="отмена"
-          icon={<DeleteOutlined />}
-          onClick={voice.cancel}
-        />
-        <span className="rec-dot" />
-        <span>{durationLabel(voice.elapsed)}</span>
-        <span className="rec-wave" aria-hidden="true">
-          {(voice.bars.length > 0 ? voice.bars : [0.2]).map((level, index) => (
-            <i key={index} style={{ height: `${4 + level * 16}px` }} />
-          ))}
-        </span>
-        <Button
-          type="primary"
-          shape="circle"
-          aria-label="отправить"
-          icon={<SendOutlined />}
-          onClick={() => finishVoice()}
-        />
-      </footer>
-    );
-  }
-
   const ready =
     Boolean(text.trim()) || files.some(item => item.originFileObj);
 
   return (
     <footer className="composer">
+      {voice.recording ? (
+        <div className="rec-bar">
+          <Button
+            type="text"
+            aria-label="отмена"
+            icon={<DeleteOutlined />}
+            onClick={dropVoice}
+          />
+          <span className="rec-dot" />
+          <span>{durationLabel(voice.elapsed)}</span>
+          <span className="rec-wave" aria-hidden="true">
+            {(voice.bars.length > 0 ? voice.bars : [0.2]).map((level, index) => (
+              <i key={index} style={{ height: `${4 + level * 16}px` }} />
+            ))}
+          </span>
+          {locked ? (
+            <Button
+              type="primary"
+              shape="circle"
+              aria-label="отправить"
+              icon={<SendOutlined />}
+              onClick={() => {
+                finishVoice().catch(() => undefined);
+              }}
+            />
+          ) : (
+            <span className="rec-hint">влево — отмена, вверх — закрепить</span>
+          )}
+        </div>
+      ) : null}
       {reply ? (
         <p className="reply-bar">
           <span>ответ: {reply.text || 'вложение'}</span>
@@ -235,12 +301,7 @@ export const Composer = ({
                   aria-label="голосовое"
                   icon={<AudioOutlined />}
                   onPointerDown={pressMic}
-                  onPointerMove={moveMic}
-                  onPointerUp={releaseMic}
-                  onPointerCancel={() => {
-                    hold.current = null;
-                    voice.cancel();
-                  }}
+                  onContextMenu={event => event.preventDefault()}
                 />
               )
         }

@@ -1,3 +1,5 @@
+import { Spin } from 'antd';
+
 import { Avatar } from '@/components/Avatar';
 import { Composer } from '@/components/Composer';
 import { MessageList } from '@/components/MessageList';
@@ -54,7 +56,9 @@ export const ChatScreen = ({
         <h1>{chat.title}</h1>
       </header>
       {!thread || (thread.loading && items.length === 0) ? (
-        <p className="empty">загрузка</p>
+        <div className="thread thread-loading">
+          <Spin />
+        </div>
       ) : null}
       {thread && !thread.loading && items.length === 0 ? (
         <p className="empty">Пока пусто</p>

@@ -20,10 +20,13 @@ export const VoiceNote = ({
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
   const [speed, setSpeed] = useState(1);
-  const [levels, setLevels] = useState<number[]>(() => levelsFromWave(wave));
+  const [levels, setLevels] = useState<number[]>(() => {
+    const parsed = levelsFromWave(wave);
+    return waveHasShape(parsed) ? parsed : [];
+  });
 
   useEffect(() => {
-    if (levels.length > 0 || !src) {
+    if (waveHasShape(levels) || !src) {
       return;
     }
     let cancelled = false;
@@ -35,7 +38,7 @@ export const VoiceNote = ({
     return () => {
       cancelled = true;
     };
-  }, [levels.length, src]);
+  }, [levels, src]);
 
   function toggle(): void {
     const node = audio.current;
@@ -63,7 +66,7 @@ export const VoiceNote = ({
   const played = Math.round(progress * shown.length);
 
   return (
-    <span className="voice">
+    <span className="voice" style={{ width: voiceBubbleWidth(durationMs) }}>
       <button
         type="button"
         className="voice-play"
@@ -107,6 +110,32 @@ export const VoiceNote = ({
   );
 };
 
+/**
+ * Ширина пузыря растёт с длительностью: от 200px до 75% экрана.
+ *
+ * @param durationMs - Длительность записи.
+ * @returns Ширина в пикселях.
+ */
+const voiceBubbleWidth = (durationMs: number | null): number => {
+  const seconds = Math.min(30, Math.max(0, (durationMs ?? 0) / 1000));
+  const max = Math.round(Math.min(window.innerWidth * 0.75, 360));
+  const min = Math.min(200, max);
+  return Math.round(min + ((max - min) * seconds) / 30);
+};
+
+/**
+ * Волна с различимым рельефом. Почти ровный ряд считается пустым.
+ *
+ * @param levels - Столбики от 0 до 1.
+ * @returns true, если перепад больше порога.
+ */
+const waveHasShape = (levels: number[]): boolean => {
+  if (levels.length < 8) {
+    return false;
+  }
+  return Math.max(...levels) - Math.min(...levels) > 0.2;
+};
+
 /** Делит строку wave на столбики от 0 до 1. */
 function levelsFromWave(wave: string | null | undefined): number[] {
   if (!wave) {
@@ -140,16 +169,19 @@ async function decodeLevels(src: string): Promise<number[]> {
     const step = Math.max(1, Math.floor(channel.length / 28));
     const peaks: number[] = [];
     for (let index = 0; index < 28; index += 1) {
-      let peak = 0;
+      let energy = 0;
+      let count = 0;
       const start = index * step;
       for (
         let offset = 0;
         offset < step && start + offset < channel.length;
         offset += 1
       ) {
-        peak = Math.max(peak, Math.abs(channel[start + offset] ?? 0));
+        const sample = channel[start + offset] ?? 0;
+        energy += sample * sample;
+        count += 1;
       }
-      peaks.push(peak);
+      peaks.push(Math.sqrt(energy / Math.max(count, 1)));
     }
     const top = Math.max(...peaks, 0.01);
     return peaks.map(value => value / top);
