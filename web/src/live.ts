@@ -1,3 +1,5 @@
+import { fillReply } from '@/replyGesture';
+
 import type {
   ChatMessageInterface,
   ChatSummaryInterface,
@@ -71,7 +73,25 @@ function insertMessage(
     return { ...state, chats };
   }
   if (thread.items.some(item => item.id === message.id)) {
-    return { ...state, chats };
+    let changed = false;
+    const items = thread.items.map(item => {
+      if (item.id !== message.id) {
+        return item;
+      }
+      const next = fillReply(item, message);
+      if (next !== item) {
+        changed = true;
+      }
+      return next;
+    });
+    if (!changed) {
+      return { ...state, chats };
+    }
+    return {
+      ...state,
+      chats,
+      threads: { ...state.threads, [chatId]: { ...thread, items } },
+    };
   }
   const items = [...thread.items, message].sort(byTime);
   return {

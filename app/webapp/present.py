@@ -330,7 +330,7 @@ def present_message(message: object, client: object, chat: object | None) -> dic
         "own": own,
         "read": peer_has_read(chat, message, me) if own else None,
         "edited": status_text == "EDITED",
-        "reply": _reply(message),
+        "reply": _reply(message, client),
         "attachments": visual,
         "keyboard": keyboard,
     }
@@ -475,11 +475,15 @@ def _wave(attach: object) -> str | None:
     return None
 
 
-def _reply(message: object) -> dict | None:
+def _reply(message: object, client: object) -> dict | None:
     """Цитата ответа или пересылки.
+
+    У ответа MAX нет имени чата в связи: автор берётся из исходного сообщения.
+    Своё сообщение подписывается «Вы», в том числе отправленное из Mini App.
 
     Args:
         message: Сообщение с link.
+        client: Клиент, чтобы отличить своё и найти контакт.
 
     Returns:
         Короткая цитата или None.
@@ -492,12 +496,33 @@ def _reply(message: object) -> dict | None:
     if not text:
         attaches = list(getattr(nested, "attaches", None) or [])
         text = attachment_label(attaches[0]) if attaches else ""
-    sender = getattr(link, "chat_name", None)
+    named = getattr(link, "chat_name", None)
+    if isinstance(named, str) and named.strip():
+        sender = named.strip()
+    else:
+        sender = _nested_author(nested, client)
     return {
         "messageId": _int_or_none(getattr(nested, "id", None)),
         "text": text[:200],
-        "senderName": sender if isinstance(sender, str) and sender.strip() else None,
+        "senderName": sender,
     }
+
+
+def _nested_author(nested: object, client: object) -> str | None:
+    """Имя автора исходного сообщения.
+
+    Args:
+        nested: Сообщение, на которое ответили.
+        client: Клиент.
+
+    Returns:
+        «Вы», имя контакта или None.
+    """
+    sender_id = _int_or_none(getattr(nested, "sender", None))
+    me = _own_id(client)
+    if me is not None and sender_id == me:
+        return "Вы"
+    return _sender_name(client, sender_id)
 
 
 def _sender_name(client: object, sender_id: int | None) -> str | None:

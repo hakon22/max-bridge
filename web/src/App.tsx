@@ -8,6 +8,7 @@ import { MediaViewer } from '@/components/MediaViewer';
 import { NewChat } from '@/components/NewChat';
 import { useSocket } from '@/hooks/useSocket';
 import { applyLiveEvent, mergePage, type LiveStateInterface } from '@/live';
+import { quoteFrom } from '@/replyGesture';
 import {
   bindBack,
   bootTelegram,
@@ -364,13 +365,26 @@ export const App = () => {
     setBusy(true);
     setError('');
     try {
-      const message = await postMessage(
+      const sent = await postMessage(
         openId,
         text,
         reply?.id ?? null,
         files,
         voice,
       );
+      const message =
+        sent.reply || !reply
+          ? sent
+          : {
+              ...sent,
+              reply: quoteFrom(
+                reply.id,
+                reply.text,
+                reply.own,
+                reply.senderName,
+                reply.attachments[0] ? reply.attachments[0].kind : null,
+              ),
+            };
       setDesk(current =>
         applyLiveEvent(current, { type: 'message', message }, openId),
       );
@@ -598,11 +612,13 @@ function localMessage(
     read: false,
     edited: false,
     reply: reply
-      ? {
-          messageId: reply.id,
-          text: reply.text || 'вложение',
-          senderName: reply.senderName,
-        }
+      ? quoteFrom(
+          reply.id,
+          reply.text,
+          reply.own,
+          reply.senderName,
+          reply.attachments[0] ? reply.attachments[0].kind : null,
+        )
       : null,
     attachments: [],
   };

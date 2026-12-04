@@ -9,7 +9,7 @@ from typing import Protocol
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import FSInputFile
+from aiogram.types import FSInputFile, ReplyParameters
 from aiogram.types import Message as TelegramMessage
 from pymax import Client
 from pymax import Message as MaxMessage
@@ -813,12 +813,15 @@ class Bridge:
                 return True
 
         body = _compose_body(message, client, chat_type, as_own=own)
+        reply_to = await self._reply_target(row.id, message, destination)
+        quote = _reply_quote_line(message, client)
+        if reply_to is None and quote:
+            body = _prepend_quote(body, quote)
+            quote = None
         if not body and not _file_attaches(message):
             await self._note_seen(row.id, message.id, advance_cursor)
             self._last_target = "skip:empty"
             return True
-
-        reply_to = await self._reply_target(row.id, message)
         silent = True if force_silent else row.notifications_muted
         try:
             sent = await self._deliver(
@@ -829,6 +832,7 @@ class Bridge:
                 body,
                 reply_to,
                 silent,
+                quote=quote,
             )
         except Exception as error:
             log.error(self._tag, "не ушло в Telegram", f"max_message={message.id}", error)
@@ -1059,6 +1063,7 @@ class Bridge:
         body: str,
         reply_to: int | None,
         silent: bool,
+        quote: str | None = None,
     ) -> tuple[int, list[int]] | None:
         """Пишет в тему, а если форума нет или он не пустил — в личку.
 
@@ -1070,13 +1075,16 @@ class Bridge:
             body: Уже собранный текст.
             reply_to: Telegram id, на которое ответить.
             silent: Без звука.
+            quote: Цитата, если связь ответа Telegram не примет.
 
         Returns:
             Чат Telegram и id отправленных сообщений.
         """
         if user.forum_chat_id is not None:
             try:
-                return await self._post_in_forum(user, row, title, message, body, reply_to, silent)
+                return await self._post_in_forum(
+                    user, row, title, message, body, reply_to, silent, quote
+                )
             except TelegramBadRequest as error:
                 if _topic_missing(error):
                     log.warning(
@@ -1088,15 +1096,17 @@ class Bridge:
                     await self._forget_topic(user.forum_chat_id, row)
                     try:
                         return await self._post_in_forum(
-                            user, row, title, message, body, reply_to, silent
+                            user, row, title, message, body, reply_to, silent, quote
                         )
                     except (TelegramBadRequest, TelegramForbiddenError) as again:
                         log.warning(self._tag, "новую тему не создал", str(again))
                         return None
                 log.warning(self._tag, "форум не принял сообщение, пишу в личку", error)
+                body = _prepend_quote(body, quote)
                 body = f"Не смог написать в тему «{title}».\n{body}".strip()
             except TelegramForbiddenError as error:
                 log.warning(self._tag, "форум не принял сообщение, пишу в личку", error)
+                body = _prepend_quote(body, quote)
                 body = f"Не смог написать в тему «{title}».\n{body}".strip()
         ids = await self._send_content(user.telegram_id, None, message, body, None, silent)
         return user.telegram_id, ids
@@ -1110,6 +1120,7 @@ class Bridge:
         body: str,
         reply_to: int | None,
         silent: bool,
+        quote: str | None = None,
     ) -> tuple[int, list[int]]:
         """Пишет в тему. Если тема только что создана, потом в неё дольётся хвост.
 
@@ -1121,6 +1132,7 @@ class Bridge:
             body: Уже собранный текст.
             reply_to: Telegram id, на которое ответить.
             silent: Без звука.
+            quote: Цитата, если связь ответа Telegram не примет.
 
         Returns:
             Чат форума и id отправленных сообщений.
@@ -1134,6 +1146,7 @@ class Bridge:
             body,
             reply_to,
             silent,
+            quote,
         )
         if before != topic_id and getattr(row, "id", None) is not None:
             self._pending_refill.add(int(row.id))
@@ -1331,6 +1344,7 @@ class Bridge:
         body: str,
         reply_to: int | None,
         silent: bool,
+        quote: str | None = None,
     ) -> list[int]:
         """Отправляет текст и вложения по порядку.
 
@@ -1341,6 +1355,7 @@ class Bridge:
             body: Текст.
             reply_to: На что ответить.
             silent: Без звука.
+            quote: Цитата для первого куска, если ответ не примут.
 
         Returns:
             id сообщений Telegram.
@@ -1350,11 +1365,12 @@ class Bridge:
         caption_budget = body if len(body) <= TELEGRAM_CAPTION_LIMIT else ""
         leading = body if files and not caption_budget else ""
         if leading:
-            ids.extend(await self._send_text(chat_id, topic_id, leading, reply_to, silent))
+            ids.extend(await self._send_text(chat_id, topic_id, leading, reply_to, silent, quote))
             reply_to = None
+            quote = None
         if not files:
             if body:
-                ids.extend(await self._send_text(chat_id, topic_id, body, reply_to, silent))
+                ids.extend(await self._send_text(chat_id, topic_id, body, reply_to, silent, quote))
             return ids
 
         caption_used = False
@@ -1368,14 +1384,16 @@ class Bridge:
                 caption,
                 reply_to if not ids else None,
                 silent,
+                quote if not ids else None,
             )
             reply_to = None
+            quote = None
             if sent is not None:
                 ids.append(sent)
                 if caption:
                     caption_used = True
         if body and not caption_used and not leading:
-            ids.extend(await self._send_text(chat_id, topic_id, body, reply_to, silent))
+            ids.extend(await self._send_text(chat_id, topic_id, body, reply_to, silent, quote))
         return ids
 
     async def _send_text(
@@ -1385,6 +1403,7 @@ class Bridge:
         text: str,
         reply_to: int | None,
         silent: bool,
+        quote: str | None = None,
     ) -> list[int]:
         """Шлёт текст кусками по лимиту Telegram.
 
@@ -1394,25 +1413,58 @@ class Bridge:
             text: Текст.
             reply_to: Ответ только у первого куска.
             silent: Без звука.
+            quote: Цитата, если первый ответ Telegram не примет.
 
         Returns:
             id сообщений.
         """
         ids: list[int] = []
         for index, chunk in enumerate(split_text(text, TELEGRAM_TEXT_LIMIT)):
-            sent = await self._call(
-                lambda chunk=chunk, index=index: self._bot.send_message(
-                    **_target(
-                        chat_id,
-                        topic_id,
-                        reply_to if index == 0 else None,
-                        silent,
-                        text=chunk,
+            reply = reply_to if index == 0 else None
+            piece_quote = quote if index == 0 else None
+            sent = await self._deliver_payload(
+                lambda reply_id, body, chat_id=chat_id, topic_id=topic_id, silent=silent: (
+                    self._bot.send_message(
+                        **_target(chat_id, topic_id, reply_id, silent, text=body or "")
                     )
-                )
+                ),
+                reply,
+                chunk,
+                piece_quote,
             )
             ids.append(sent.message_id)
         return ids
+
+    async def _deliver_payload(
+        self,
+        sender,
+        reply_to: int | None,
+        text: str | None,
+        quote: str | None,
+    ):
+        """Отправляет кусок. Если оригинал в Telegram не найден, повторяет с цитатой.
+
+        Args:
+            sender: Функция (reply_to, text), которая возвращает корутину Bot API.
+            reply_to: Сообщение Telegram или None.
+            text: Текст или подпись.
+            quote: Короткая цитата. В лог текст переписки не пишется.
+
+        Returns:
+            Ответ Bot API.
+        """
+        try:
+            return await self._call(lambda: sender(reply_to, text))
+        except TelegramBadRequest as error:
+            if reply_to is None or not _reply_rejected(error):
+                raise
+            log.warning(
+                self._tag,
+                "Telegram не принял ответ, шлю с цитатой",
+                f"reply={reply_to}",
+            )
+            fallback = _prepend_quote(text, quote) if quote else text
+            return await self._call(lambda: sender(None, fallback))
 
     async def _send_attach(
         self,
@@ -1423,6 +1475,7 @@ class Bridge:
         caption: str | None,
         reply_to: int | None,
         silent: bool,
+        quote: str | None = None,
     ) -> int | None:
         """Скачивает одно вложение и отправляет его в Telegram.
 
@@ -1434,6 +1487,7 @@ class Bridge:
             caption: Подпись или None.
             reply_to: Ответ.
             silent: Без звука.
+            quote: Цитата, если ответ Telegram не примет.
 
         Returns:
             id сообщения или None, если файл не скачался.
@@ -1443,20 +1497,23 @@ class Bridge:
             kind, path = await self._download_attach(message, attach)
             if path is None or kind is None:
                 note = "Вложение из MAX не скачалось."
-                sent = await self._send_text(chat_id, topic_id, note, reply_to, silent)
+                sent = await self._send_text(chat_id, topic_id, note, reply_to, silent, quote)
                 return sent[0] if sent else None
             file = FSInputFile(path)
-            target = _target(chat_id, topic_id, reply_to, silent, caption=caption)
-            if kind == "photo":
-                sent = await self._call(lambda: self._bot.send_photo(photo=file, **target))
-            elif kind == "video":
-                sent = await self._call(lambda: self._bot.send_video(video=file, **target))
-            elif kind == "voice":
-                sent = await self._call(lambda: self._bot.send_voice(voice=file, **target))
-            elif kind == "audio":
-                sent = await self._call(lambda: self._bot.send_audio(audio=file, **target))
-            else:
-                sent = await self._call(lambda: self._bot.send_document(document=file, **target))
+
+            def post(reply_id: int | None, body: str | None):
+                target = _target(chat_id, topic_id, reply_id, silent, caption=body)
+                if kind == "photo":
+                    return self._bot.send_photo(photo=file, **target)
+                if kind == "video":
+                    return self._bot.send_video(video=file, **target)
+                if kind == "voice":
+                    return self._bot.send_voice(voice=file, **target)
+                if kind == "audio":
+                    return self._bot.send_audio(audio=file, **target)
+                return self._bot.send_document(document=file, **target)
+
+            sent = await self._deliver_payload(post, reply_to, caption, quote)
             return sent.message_id
         except MediaTooLargeError:
             sent = await self._send_text(
@@ -1465,6 +1522,7 @@ class Bridge:
                 "Файл из MAX больше 48 МБ, бот его не перешлёт.",
                 reply_to,
                 silent,
+                quote,
             )
             return sent[0] if sent else None
         except (MediaDownloadError, TelegramBadRequest) as error:
@@ -1664,24 +1722,42 @@ class Bridge:
             raise
         return path
 
-    async def _reply_target(self, chat_row_id: int, message: MaxMessage) -> int | None:
-        """Ищет Telegram-сообщение, на которое MAX ответил.
+    async def _reply_target(
+        self,
+        chat_row_id: int,
+        message: MaxMessage,
+        telegram_chat_id: int,
+    ) -> int | None:
+        """Ищет Telegram-сообщение в этом чате, на которое MAX ответил.
+
+        Свои сообщения из темы и из Mini App тоже находятся: пара id пишется
+        и для исходящих, и для эха, которое легло в тему.
 
         Args:
             chat_row_id: max_chat.id.
             message: Сообщение с link.
+            telegram_chat_id: Форум или личка, куда сейчас пишем.
 
         Returns:
             telegram message id или None.
         """
         link = message.link
-        if link is None or link.type != LinkType.REPLY:
+        if not _is_reply_link(link):
             return None
-        ids = await self._repository.list_telegram_message_ids(chat_row_id, link.message.id)
-        return ids[0] if ids else None
+        message_id = _linked_message_id(link)
+        if message_id is None:
+            return None
+        finder = getattr(self._repository, "find_telegram_message_id", None)
+        if finder is None:
+            ids = await self._repository.list_telegram_message_ids(chat_row_id, message_id)
+            return ids[0] if ids else None
+        found = await finder(chat_row_id, message_id, telegram_chat_id)
+        return int(found) if found is not None else None
 
     async def _max_reply_target(self, message: TelegramMessage) -> int | None:
         """Ищет сообщение MAX, на которое ответили в теме.
+
+        Служебный ответ на шапку темы не считается ответом на сообщение MAX.
 
         Args:
             message: Сообщение Telegram.
@@ -1691,6 +1767,9 @@ class Bridge:
         """
         replied = message.reply_to_message
         if replied is None:
+            return None
+        thread_id = message.message_thread_id
+        if thread_id is not None and replied.message_id == thread_id:
             return None
         link = await self._repository.find_link_by_telegram(message.chat.id, replied.message_id)
         if link is None:
@@ -1816,7 +1895,10 @@ def _target(
     if topic_id is not None:
         payload["message_thread_id"] = topic_id
     if reply_to is not None:
-        payload["reply_to_message_id"] = reply_to
+        payload["reply_parameters"] = ReplyParameters(
+            message_id=reply_to,
+            allow_sending_without_reply=True,
+        )
     if text is not None:
         payload["text"] = text
     if caption:
@@ -2162,6 +2244,195 @@ def _person_name(user) -> str | None:
         if parts:
             return " ".join(parts)
     return None
+
+
+def _is_reply_link(link: object) -> bool:
+    """Это ответ MAX, а не пересылка и не пустая связь.
+
+    Args:
+        link: Поле message.link или None.
+
+    Returns:
+        True только для типа REPLY.
+    """
+    if link is None:
+        return False
+    raw = getattr(link, "type", None)
+    if raw == LinkType.REPLY or raw == LinkType.REPLY.value:
+        return True
+    value = getattr(raw, "value", None)
+    return value == LinkType.REPLY.value
+
+
+def _linked_message_id(link: object) -> int | None:
+    """id исходного сообщения внутри связи.
+
+    Args:
+        link: Связь с вложенным сообщением или с message_id.
+
+    Returns:
+        id или None.
+    """
+    nested = getattr(link, "message", None)
+    raw = getattr(nested, "id", None)
+    if raw is None:
+        raw = getattr(link, "message_id", None)
+    try:
+        return int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _reply_quote_line(message: MaxMessage, client: Client) -> str | None:
+    """Короткая строка «автор: фрагмент», если сообщение — ответ.
+
+    Текст переписки дальше этой строки не логируется.
+
+    Args:
+        message: Сообщение MAX.
+        client: Клиент, чтобы назвать отправителя.
+
+    Returns:
+        Одна строка или None, если это не ответ.
+    """
+    link = message.link
+    if not _is_reply_link(link):
+        return None
+    nested = getattr(link, "message", None)
+    author = _reply_author(link, nested, client)
+    snippet = _reply_snippet(nested)
+    if author and snippet:
+        return f"↩ {author}: {snippet}"
+    if snippet:
+        return f"↩ {snippet}"
+    if author:
+        return f"↩ {author}"
+    return "↩ сообщение"
+
+
+def _reply_author(link: object, nested: object, client: Client) -> str:
+    """Имя автора цитаты. Своё сообщение подписывается «Вы».
+
+    Args:
+        link: Связь. У пересылки здесь бывает имя чата, у ответа обычно нет.
+        nested: Исходное сообщение или None.
+        client: Клиент с контактами.
+
+    Returns:
+        Имя или пустая строка.
+    """
+    named = getattr(link, "chat_name", None)
+    if isinstance(named, str) and named.strip():
+        return named.strip()
+    sender = getattr(nested, "sender", None)
+    try:
+        sender_id = int(sender) if sender is not None else None
+    except (TypeError, ValueError):
+        sender_id = None
+    me = _own_id(client)
+    if me is not None and sender_id == me:
+        return "Вы"
+    if sender_id is None:
+        return ""
+    for user in client.contacts or []:
+        if user is not None and getattr(user, "id", None) == sender_id:
+            name = _person_name(user)
+            if name:
+                return name
+    return f"id {sender_id}"
+
+
+def _reply_snippet(nested: object) -> str:
+    """Фрагмент исходного сообщения: текст или вид вложения.
+
+    Args:
+        nested: Исходное сообщение или None.
+
+    Returns:
+        Короткая строка без переводов строк. Пустая, если взять нечего.
+    """
+    if nested is None:
+        return ""
+    text = " ".join(str(getattr(nested, "text", "") or "").split())
+    if text:
+        if len(text) > 80:
+            return f"{text[:80]}…"
+        return text
+    for attach in getattr(nested, "attaches", None) or []:
+        label = _short_attach(attach)
+        if label:
+            return label
+    return ""
+
+
+def _short_attach(attach: object) -> str | None:
+    """Короткий вид вложения для цитаты.
+
+    Args:
+        attach: Вложение PyMax.
+
+    Returns:
+        Слово или None.
+    """
+    if isinstance(attach, PhotoAttachment):
+        return "фото"
+    if isinstance(attach, VideoAttachment):
+        return "видео"
+    if isinstance(attach, AudioAttachment):
+        return "голосовое"
+    if isinstance(attach, StickerAttachment):
+        return "стикер"
+    if isinstance(attach, FileAttachment):
+        name = getattr(attach, "name", None)
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+        return "файл"
+    note = _attach_note(attach)
+    return note
+
+
+def _prepend_quote(body: str | None, quote: str | None) -> str:
+    """Ставит цитату первой строкой, не повторяя её.
+
+    Args:
+        body: Уже собранный текст.
+        quote: Строка цитаты или None.
+
+    Returns:
+        Текст для Telegram.
+    """
+    text = body or ""
+    if not quote:
+        return text
+    if text == quote or text.startswith(f"{quote}\n"):
+        return text
+    if not text:
+        return quote
+    return f"{quote}\n{text}"
+
+
+def _reply_rejected(error: TelegramBadRequest) -> bool:
+    """Telegram не нашёл сообщение, на которое мы ответили.
+
+    В теме форума флаг allow_sending_without_reply не спасает: ответ
+    в другую тему отклоняется, и сообщение надо послать ещё раз.
+
+    Args:
+        error: Ответ Bot API.
+
+    Returns:
+        True, если причина именно в reply.
+    """
+    text = str(error).lower()
+    return any(
+        needle in text
+        for needle in (
+            "message to be replied not found",
+            "replied message not found",
+            "reply message not found",
+            "message_id_invalid",
+        )
+    )
 
 
 def _compose_body(

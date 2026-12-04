@@ -1,5 +1,6 @@
 import {
   AudioOutlined,
+  CloseOutlined,
   DeleteOutlined,
   PaperClipOutlined,
   SendOutlined,
@@ -19,6 +20,7 @@ import {
 import { warmAudio } from '@/audio';
 import { durationLabel } from '@/format';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
+import { replyAuthor, snippetOf } from '@/replyGesture';
 import { haptic, holdVerticalSwipes, setClosingConfirmation } from '@/telegram';
 import { interruptedGesture, logGesture } from '@/voiceLog';
 
@@ -381,6 +383,29 @@ export const Composer = ({
 
   return (
     <footer className="composer">
+      {reply ? (
+        <div className="reply-bar">
+          <span className="reply-copy">
+            <span className="reply-author">
+              {replyAuthor(reply.own, reply.senderName)}
+            </span>
+            <span className="reply-snippet">
+              {snippetOf(
+                reply.text,
+                reply.attachments[0] ? reply.attachments[0].kind : null,
+              )}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="reply-close"
+            aria-label="закрыть"
+            onClick={onCancelReply}
+          >
+            <CloseOutlined />
+          </button>
+        </div>
+      ) : null}
       {voice.recording ? (
         <div className="rec-bar">
           <Button
@@ -408,14 +433,6 @@ export const Composer = ({
             <span className="rec-hint">влево — отмена, вверх — закрепить</span>
           )}
         </div>
-      ) : null}
-      {reply ? (
-        <p className="reply-bar">
-          <span>ответ: {reply.text || 'вложение'}</span>
-          <button type="button" onClick={onCancelReply}>
-            закрыть
-          </button>
-        </p>
       ) : null}
       {notice ? <p className="notice">{notice}</p> : null}
       <Sender

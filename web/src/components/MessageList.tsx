@@ -1,4 +1,4 @@
-import { ArrowDownOutlined } from '@ant-design/icons';
+import { ArrowDownOutlined, RollbackOutlined } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
 import { Badge, Spin } from 'antd';
 import { Fragment, useEffect, useRef, useState } from 'react';
@@ -7,10 +7,282 @@ import { fetchAuthedBlob, releaseBlobUrl } from '@/api';
 import { AuthedMedia } from '@/components/AuthedMedia';
 import { clockTime, dayLabel } from '@/format';
 import { useThreadScroll } from '@/hooks/useThreadScroll';
+import {
+  isDoubleTap,
+  SWIPE_REPLY_PX,
+  swipeArmed,
+  swipeBlockedByEdge,
+  swipeLock,
+  swipeShift,
+} from '@/replyGesture';
+import { haptic } from '@/telegram';
 
 import type { AttachmentInterface, ChatMessageInterface } from '@/types';
 
-/** Лента: дни, пузыри Ant Design X, ответ по долгому нажатию, история вверх. */
+/** Кнопки, у которых свой жест: их свайп ответа не забирает. */
+const SKIP_SWIPE =
+  'a, input, textarea, .quote, .voice-play, .voice-speed, .file, .jump';
+
+/** Что жест читает в момент события, а не в момент подписки. */
+interface GestureBagInterface {
+  items: () => ChatMessageInterface[];
+  onReply: (message: ChatMessageInterface) => void;
+  drag: { current: DragInterface | null; };
+  lastTap: { current: { id: number; at: number; } | null; };
+}
+
+/**
+ * Находит сообщение ряда и отдаёт его в ответ.
+ *
+ * @param row - Строка пузыря.
+ * @param bag - Лента и колбэк.
+ */
+function replyFromRow(row: HTMLElement, bag: GestureBagInterface): void {
+  const raw = row.dataset.messageId;
+  if (!raw) {
+    return;
+  }
+  const id = Number(raw);
+  const message = bag.items().find(item => item.id === id);
+  if (!message) {
+    return;
+  }
+  haptic('medium');
+  bag.onReply(message);
+}
+
+/**
+ * Сдвигает пузырь и проявляет стрелку. Состояние React не трогает.
+ *
+ * @param row - Строка пузыря.
+ * @param dx - Сдвиг пальца вправо.
+ * @returns Ограниченный сдвиг.
+ */
+function paintRow(row: HTMLElement, dx: number): number {
+  const shift = swipeShift(dx);
+  const bubble = row.querySelector('.swipe-shift');
+  const icon = row.querySelector('.swipe-icon');
+  if (bubble instanceof HTMLElement) {
+    bubble.style.transition = 'none';
+    bubble.style.transform = `translate3d(${shift}px,0,0)`;
+  }
+  if (icon instanceof HTMLElement) {
+    const progress = Math.min(shift / SWIPE_REPLY_PX, 1);
+    icon.style.opacity = String(progress);
+    icon.style.transform = `scale(${0.72 + 0.28 * progress})`;
+  }
+  return shift;
+}
+
+/**
+ * Возвращает пузырь на место после жеста.
+ *
+ * @param row - Строка пузыря.
+ */
+function releaseRow(row: HTMLElement): void {
+  const bubble = row.querySelector('.swipe-shift');
+  const icon = row.querySelector('.swipe-icon');
+  if (bubble instanceof HTMLElement) {
+    bubble.style.transition = 'transform 160ms ease';
+    bubble.style.transform = 'translate3d(0,0,0)';
+    window.setTimeout(() => {
+      bubble.style.transition = '';
+    }, 180);
+  }
+  if (icon instanceof HTMLElement) {
+    icon.style.opacity = '0';
+  }
+}
+
+/**
+ * Глотает клик после свайпа, чтобы фото не открылось следом.
+ *
+ * @param row - Строка пузыря.
+ */
+function swallowClick(row: HTMLElement): void {
+  const swallow = (event: Event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  row.addEventListener('click', swallow, { capture: true, once: true });
+}
+
+/**
+ * Вешает один жест на ленту: свайп вправо, долгое и двойное касание.
+ *
+ * @param node - Прокручиваемая лента.
+ * @param bag - Сообщения и колбэк ответа.
+ * @returns Снятие слушателей.
+ */
+function attachReplyGesture(
+  node: HTMLElement,
+  bag: GestureBagInterface,
+): () => void {
+  /**
+   * Запоминает палец, если это пузырь, а не кнопка и не край экрана.
+   *
+   * @param event - Нажатие.
+   */
+  function begin(event: PointerEvent): void {
+    if (event.button !== 0) {
+      return;
+    }
+    if (!(event.target instanceof Element)) {
+      return;
+    }
+    if (event.target.closest(SKIP_SWIPE)) {
+      return;
+    }
+    if (document.body.classList.contains('voice-hold')) {
+      return;
+    }
+    if (swipeBlockedByEdge(event.clientX)) {
+      return;
+    }
+    const row = event.target.closest('.swipe-row');
+    if (!(row instanceof HTMLElement)) {
+      return;
+    }
+    window.clearTimeout(bag.drag.current?.timer);
+    const pointerId = event.pointerId;
+    const timer = window.setTimeout(() => {
+      const current = bag.drag.current;
+      if (!current || current.pointerId !== pointerId || current.locked !== 'wait') {
+        return;
+      }
+      current.fired = true;
+      swallowClick(current.row);
+      replyFromRow(current.row, bag);
+    }, 450);
+    bag.drag.current = {
+      pointerId,
+      row,
+      x: event.clientX,
+      y: event.clientY,
+      locked: 'wait',
+      shift: 0,
+      armed: false,
+      fired: false,
+      timer,
+    };
+  }
+
+  /**
+   * Отличает вертикальную прокрутку от свайпа и двигает пузырь.
+   *
+   * @param event - Движение пальца.
+   */
+  function move(event: PointerEvent): void {
+    const current = bag.drag.current;
+    if (!current || current.pointerId !== event.pointerId || current.fired) {
+      return;
+    }
+    const dx = event.clientX - current.x;
+    const dy = event.clientY - current.y;
+    if (current.locked === 'wait') {
+      const decision = swipeLock(dx, dy);
+      if (decision === 'wait') {
+        return;
+      }
+      window.clearTimeout(current.timer);
+      current.locked = decision;
+      if (decision !== 'reply') {
+        return;
+      }
+      try {
+        current.row.setPointerCapture(event.pointerId);
+      } catch {
+        // Слушатель висит на ленте, так что жест жив и без захвата.
+      }
+    }
+    if (current.locked !== 'reply') {
+      return;
+    }
+    const shift = paintRow(current.row, dx);
+    current.shift = shift;
+    const armed = swipeArmed(shift);
+    if (armed && !current.armed) {
+      haptic('light');
+    }
+    current.armed = armed;
+  }
+
+  /**
+   * Отпускание: ответ, двойное касание или просто возврат пузыря.
+   *
+   * @param event - Отпускание или отмена.
+   * @param commit - false, если жест отменила система.
+   */
+  function finish(event: PointerEvent, commit: boolean): void {
+    const current = bag.drag.current;
+    if (!current || current.pointerId !== event.pointerId) {
+      return;
+    }
+    window.clearTimeout(current.timer);
+    bag.drag.current = null;
+    releaseRow(current.row);
+    if (!commit || current.fired) {
+      if (current.fired) {
+        bag.lastTap.current = null;
+      }
+      return;
+    }
+    if (current.locked === 'reply' && swipeArmed(current.shift)) {
+      swallowClick(current.row);
+      bag.lastTap.current = null;
+      replyFromRow(current.row, bag);
+      return;
+    }
+    if (current.locked !== 'wait') {
+      return;
+    }
+    const raw = current.row.dataset.messageId;
+    const id = raw ? Number(raw) : 0;
+    const now = Date.now();
+    const previous = bag.lastTap.current;
+    if (previous && isDoubleTap(previous.id, previous.at, id, now)) {
+      bag.lastTap.current = null;
+      swallowClick(current.row);
+      replyFromRow(current.row, bag);
+      return;
+    }
+    bag.lastTap.current = { id, at: now };
+  }
+
+  const end = (event: PointerEvent) => {
+    finish(event, true);
+  };
+  const cancel = (event: PointerEvent) => {
+    finish(event, false);
+  };
+  node.addEventListener('pointerdown', begin);
+  node.addEventListener('pointermove', move);
+  node.addEventListener('pointerup', end);
+  node.addEventListener('pointercancel', cancel);
+  return () => {
+    node.removeEventListener('pointerdown', begin);
+    node.removeEventListener('pointermove', move);
+    node.removeEventListener('pointerup', end);
+    node.removeEventListener('pointercancel', cancel);
+    window.clearTimeout(bag.drag.current?.timer);
+    bag.drag.current = null;
+  };
+}
+
+/** Жест одного пальца. В React его нет: кадры пишутся в transform. */
+interface DragInterface {
+  pointerId: number;
+  row: HTMLElement;
+  x: number;
+  y: number;
+  locked: 'wait' | 'scroll' | 'reply';
+  shift: number;
+  armed: boolean;
+  fired: boolean;
+  timer: number;
+}
+
+/** Лента: дни, пузыри, свайп вправо для ответа и история вверх. */
 export const MessageList = ({
   items,
   hasMore,
@@ -34,6 +306,17 @@ export const MessageList = ({
   const [away, setAway] = useState(false);
   const [below, setBelow] = useState(0);
   const seen = useRef(items.length);
+  const itemsRef = useRef(items);
+  const drag = useRef<DragInterface | null>(null);
+  const lastTap = useRef<{ id: number; at: number; } | null>(null);
+  const jumpId = useRef<number | null>(null);
+  const jumpGuard = useRef(0);
+  const onReplyRef = useRef(onReply);
+  const loadOlderRef = useRef(onLoadOlder);
+  const revealRef = useRef<() => void>(() => undefined);
+  itemsRef.current = items;
+  onReplyRef.current = onReply;
+  loadOlderRef.current = onLoadOlder;
   const { box, body, stick, onScroll, jumpDown } = useThreadScroll(
     items.length,
     loading,
@@ -56,6 +339,68 @@ export const MessageList = ({
       setBelow(items.length - seen.current);
     }
   }, [items.length, stick]);
+
+  revealRef.current = () => {
+    const id = jumpId.current;
+    if (id === null) {
+      return;
+    }
+    const node = body.current?.querySelector(`[data-message-id="${id}"]`);
+    if (node instanceof HTMLElement) {
+      jumpId.current = null;
+      stick.current = false;
+      node.scrollIntoView({ block: 'center' });
+      const mark = node.querySelector('.tg-own, .tg-in');
+      const target = mark instanceof HTMLElement ? mark : node;
+      target.classList.remove('flash');
+      requestAnimationFrame(() => {
+        target.classList.add('flash');
+        window.setTimeout(() => target.classList.remove('flash'), 1100);
+      });
+      return;
+    }
+    if (loading) {
+      return;
+    }
+    if (!hasMore || jumpGuard.current >= 15) {
+      jumpId.current = null;
+      return;
+    }
+    jumpGuard.current += 1;
+    loadOlderRef.current();
+  };
+
+  useEffect(() => {
+    const node = box.current;
+    if (!node) {
+      return;
+    }
+    return attachReplyGesture(node, {
+      items: () => itemsRef.current,
+      onReply: message => onReplyRef.current(message),
+      drag,
+      lastTap,
+    });
+  }, [box]);
+
+  useEffect(() => {
+    revealRef.current();
+  }, [items, loading, hasMore]);
+
+  /**
+   * Просит доскроллить к сообщению, подгружая старые страницы, пока его нет.
+   *
+   * @param id - id исходного сообщения или null.
+   */
+  function jumpTo(id: number | null): void {
+    if (id === null || id === undefined) {
+      return;
+    }
+    jumpId.current = id;
+    jumpGuard.current = 0;
+    stick.current = false;
+    revealRef.current();
+  }
 
   return (
     <div
@@ -95,7 +440,7 @@ export const MessageList = ({
               group={group}
               follows={follows}
               kind={kindOf(message)}
-              onReply={onReply}
+              onJump={jumpTo}
               onOpenMedia={onOpenMedia}
             />
           </Fragment>
@@ -123,36 +468,25 @@ export const MessageList = ({
   );
 };
 
-/** Один пузырь. Долгое нажатие готовит ответ. */
+/** Один пузырь. Ответ готовит жест ленты, цитата ведёт к исходной строке. */
 const MessageBubble = ({
   message,
   group,
   follows,
   kind,
-  onReply,
+  onJump,
   onOpenMedia,
 }: {
   message: ChatMessageInterface;
   group: boolean;
   follows: boolean;
   kind: string;
-  onReply: (message: ChatMessageInterface) => void;
+  onJump: (id: number | null) => void;
   onOpenMedia: (
     message: ChatMessageInterface,
     attachment: AttachmentInterface,
   ) => void;
 }) => {
-  const timer = useRef(0);
-
-  function press(): void {
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => onReply(message), 450);
-  }
-
-  function release(): void {
-    window.clearTimeout(timer.current);
-  }
-
   const shell = shellOf(message);
   const side = kind === 'service' ? 'service' : message.own ? 'own' : 'in';
   const place = follows ? 'same' : 'break';
@@ -163,6 +497,7 @@ const MessageBubble = ({
         data-kind="service"
         data-side="service"
         data-follow={place}
+        data-message-id={message.id}
       >
         {message.text}
       </p>
@@ -177,7 +512,7 @@ const MessageBubble = ({
     </span>
   );
 
-  return (
+  const bubble = (
     <Bubble
       placement={message.own ? 'end' : 'start'}
       shape="default"
@@ -197,10 +532,7 @@ const MessageBubble = ({
             <span className="sender">{message.senderName}</span>
           ) : null}
           {message.reply ? (
-            <span className="quote">
-              <span>{message.reply.senderName || 'сообщение'}</span>
-              {message.reply.text}
-            </span>
+            <QuoteBlock reply={message.reply} onJump={onJump} />
           ) : null}
           <span className={shell === 'media' ? 'media-frame' : 'stack'}>
             {message.attachments.map((attachment, index) => (
@@ -258,11 +590,43 @@ const MessageBubble = ({
       data-kind={kind}
       data-side={side}
       data-follow={place}
-      onPointerDown={press}
-      onPointerUp={release}
-      onPointerLeave={release}
       onContextMenu={event => event.preventDefault()}
     />
+  );
+
+  return (
+    <div className="swipe-row" data-message-id={message.id}>
+      <span className="swipe-icon" aria-hidden="true">
+        <RollbackOutlined />
+      </span>
+      <div className="swipe-shift">{bubble}</div>
+    </div>
+  );
+};
+
+/** Цитата в пузыре. Нажатие открывает исходное сообщение. */
+const QuoteBlock = ({
+  reply,
+  onJump,
+}: {
+  reply: NonNullable<ChatMessageInterface['reply']>;
+  onJump: (id: number | null) => void;
+}) => {
+  const author = reply.senderName || 'Сообщение';
+  if (reply.messageId === null || reply.messageId === undefined) {
+    return (
+      <span className="quote">
+        <span>{author}</span>
+        {reply.text}
+      </span>
+    );
+  }
+  const id = reply.messageId;
+  return (
+    <button type="button" className="quote" onClick={() => onJump(id)}>
+      <span>{author}</span>
+      {reply.text}
+    </button>
   );
 };
 

@@ -227,8 +227,8 @@ async def test_live_own_message_is_copied_unless_it_is_an_echo() -> None:
     bridge = Bridge(repo, SimpleNamespace(), None, None)
     copied: list[str] = []
 
-    async def deliver(user, chat_row, title, message, body, reply_to, silent):
-        del user, chat_row, title, reply_to, silent
+    async def deliver(user, chat_row, title, message, body, reply_to, silent, quote=None):
+        del user, chat_row, title, reply_to, silent, quote
         copied.append(body)
         return (-100555, [11])
 
