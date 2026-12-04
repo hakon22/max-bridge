@@ -13,5 +13,6 @@ export default defineConfig({
         ws: true,
       },
     },
+    allowedHosts: ["prediscontented-snodly-darla.ngrok-free.dev"],
   },
 });
