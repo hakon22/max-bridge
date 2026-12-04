@@ -14,15 +14,16 @@ def test_dialog_without_title_uses_the_person_name() -> None:
 
 
 def test_service_chat_without_a_name_is_called_max() -> None:
-    assert is_max_service_chat(0, "DIALOG", None) is True
-    assert resolve_chat_title(None, None, 0, service=True) == "MAX"
+    assert is_max_service_chat(0, "DIALOG", None) is False
+    assert resolve_chat_title(None, None, 0, service=True) == "Избранное"
+    assert resolve_chat_title("Поддержка", None, 0, service=True) == "Избранное"
     assert is_max_service_chat(15, "DIALOG", {"OFFICIAL": True}) is True
     assert is_max_service_chat(15, "DIALOG", None, ["BOT", "OFFICIAL"]) is True
     assert is_max_service_chat(15, "DIALOG", None, other_participants=0) is True
     assert is_max_service_chat(15, "CHAT", None, ["OFFICIAL"]) is False
     assert is_max_service_chat(15, "DIALOG", None, ["ONEME", "TT"], other_participants=1) is False
     assert resolve_chat_title(None, None, 15, service=False) == "Чат 15"
-    assert resolve_chat_title("Поддержка", None, 0, service=True) == "Поддержка"
+    assert resolve_chat_title("Поддержка", None, 15, service=True) == "Поддержка"
     assert (
         is_max_service_chat(
             619538753,

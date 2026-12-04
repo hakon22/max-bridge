@@ -119,6 +119,7 @@ class Bridge:
         self._settings = settings
         self._cache = cache
         self._tag = "Bridge"
+        self._last_target = "-"
 
     async def catch_up(
         self,
@@ -153,7 +154,7 @@ class Bridge:
         jobs: list[tuple[object, object]] = []
         for chat in chats:
             if not chat_has_messages(chat):
-                _log_import(chat, "skip", "no_messages", 0, 0)
+                _log_import(chat, "skip", "no_messages", 0, 0, target="-")
                 continue
             title = await self._titled(client, chat)
             row = await self._repository.get_or_create_chat(
@@ -283,11 +284,12 @@ class Bridge:
         reason = "cursor"
         loaded = 0
         delivered = 0
+        target = "-"
         try:
             if cursor is None:
                 decision = "import"
                 reason = "history"
-                loaded, delivered = await self._import_recent(
+                loaded, delivered, target = await self._import_recent(
                     account_id,
                     client,
                     chat,
@@ -330,7 +332,7 @@ class Bridge:
                 return
             decision = "import"
             reason = "backfill"
-            loaded, delivered = await self._import_recent(
+            loaded, delivered, target = await self._import_recent(
                 account_id,
                 client,
                 chat,
@@ -341,7 +343,16 @@ class Bridge:
             if loaded == 0:
                 reason = "empty_history"
         finally:
-            _log_import(chat, decision, reason, loaded, delivered)
+            requested = HISTORY_IMPORT_LIMIT if decision == "import" else None
+            _log_import(
+                chat,
+                decision,
+                reason,
+                loaded,
+                delivered,
+                target=target,
+                requested=requested,
+            )
 
     async def _needs_history_import(self, chat: object, row: object, forum_id: int | None) -> bool:
         """Надо ли заранее сказать человеку, что история сейчас поедет.
@@ -400,7 +411,7 @@ class Bridge:
         me: int | None,
         *,
         track_cursor: bool,
-    ) -> tuple[int, int]:
+    ) -> tuple[int, int, str]:
         """Кладёт в Telegram последние сообщения одного чата.
 
         Args:
@@ -413,15 +424,17 @@ class Bridge:
                 курсор уже стоит на хвосте и не должен перескочить дырку.
 
         Returns:
-            Сколько сообщений прочитали и сколько из них закрыли доставкой.
+            Сколько сообщений прочитали, сколько легло в Telegram и куда:
+            форум с темой или личка.
         """
         try:
             history = await self._load_recent(client, chat.id, HISTORY_IMPORT_LIMIT)
         except Exception as error:
             log.error(self._tag, "не прочиталась история", f"chat={chat.id}", error)
-            return 0, 0
+            return 0, 0, "skip:history_error"
         if not history:
-            return 0, 0
+            return 0, 0, "skip:empty_history"
+        target = await self._open_import_topic(account_id, client, chat)
         chosen = select_recent_messages(
             [SyncItem(item.id, item.time, item.sender) for item in history],
             HISTORY_IMPORT_LIMIT,
@@ -435,7 +448,7 @@ class Bridge:
                 None,
             )
             cursor = fresh.last_sync_message_id or 0
-        delivered = await self._deliver_missed(
+        delivered, targets = await self._deliver_missed(
             account_id,
             client,
             chat_row_id,
@@ -447,7 +460,42 @@ class Bridge:
             delay=HISTORY_IMPORT_SEND_DELAY_SECONDS,
             track_cursor=track_cursor,
         )
-        return len(chosen), delivered
+        if targets:
+            target = ",".join(targets)
+        return len(chosen), delivered, target
+
+    async def _open_import_topic(self, account_id: int, client: Client, chat: object) -> str:
+        """Создаёт тему форума до отправки, если группа уже привязана.
+
+        Раньше тема появлялась только побочным эффектом отправки. Сообщение
+        истории без chat_id закрывалось как доставленное и тему не создавало.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент MAX.
+            chat: Чат, для которого читаем историю. id 0 — «Избранное».
+
+        Returns:
+            Куда рассчитываем писать: форум с темой или личка.
+        """
+        user = await self._owner(account_id)
+        if user is None:
+            return "skip:no_user"
+        if user.forum_chat_id is None or self._bot is None:
+            return f"dm:{user.telegram_id}"
+        title = await self._titled(client, chat)
+        row = await self._repository.get_or_create_chat(
+            account_id,
+            chat.id,
+            title,
+            _chat_type(chat),
+        )
+        try:
+            topic_id = await self._ensure_topic(user.forum_chat_id, row, title)
+        except Exception as error:
+            log.error(self._tag, "тему импорта не создал", f"chat={chat.id}", error)
+            return "skip:topic_error"
+        return _delivery_target(user.forum_chat_id, topic_id, forum=True)
 
     async def _catch_up_chat(
         self,
@@ -501,7 +549,7 @@ class Bridge:
         force_silent: bool = False,
         delay: float | None = None,
         track_cursor: bool = True,
-    ) -> int:
+    ) -> tuple[int, list[str]]:
         """Шлёт выбранные сообщения по порядку.
 
         Курсор двигается только по закрытой цепочке и только когда track_cursor.
@@ -520,12 +568,13 @@ class Bridge:
             track_cursor: Записывать курсор после каждой закрытой цепочки.
 
         Returns:
-            Сколько сообщений удалось закрыть.
+            Сколько сообщений легло в Telegram и подписи мест (форум или личка).
         """
         by_id = {item.id: item for item in history}
         pending_ids = [item.message_id for item in chosen]
         resolved: set[int] = set()
         sent = 0
+        targets: list[str] = []
         pause = CATCH_UP_SEND_DELAY_SECONDS if delay is None else delay
         for index, item in enumerate(chosen):
             if index > 0 and pause:
@@ -548,7 +597,11 @@ class Bridge:
                     f"max_message={item.message_id}",
                 )
                 break
-            sent += 1
+            placed = _placed_target(self._last_target)
+            if placed:
+                sent += 1
+                if self._last_target not in targets:
+                    targets.append(self._last_target)
             if not track_cursor:
                 continue
             resolved.add(item.message_id)
@@ -556,12 +609,12 @@ class Bridge:
             if new_cursor > cursor:
                 await self._repository.mark_seen(chat_row_id, new_cursor)
                 cursor = new_cursor
-        return sent
+        return sent, targets
 
     async def _lookup_dialog(self, client: Client, chat_id: int):
         """Ищет уже существующий диалог. Отсутствие чата — не ошибка номера.
 
-        id 0 — служебный чат и одновременно признак «все чаты» в CHAT_INFO,
+        id 0 — «Избранное» и одновременно признак «все чаты» в CHAT_INFO,
         поэтому его не запрашивают отдельно: берётся только то, что уже в списке.
 
         Args:
@@ -620,7 +673,9 @@ class Bridge:
             True, если сообщение закрыто: ушло в Telegram, уже было там,
             своё или пустое. False — отправка не удалась, курсор трогать нельзя.
         """
+        self._last_target = "skip:no_chat_id"
         if message.chat_id is None:
+            log.warning(self._tag, "у сообщения нет чата", f"max_message={message.id}")
             return True
         chat = await chat_for_incoming(client, message.chat_id)
         title = (
@@ -638,7 +693,7 @@ class Bridge:
         user = await self._owner(account_id)
         if user is None:
             return False
-        destination = user.forum_chat_id or user.telegram_id
+        destination = user.forum_chat_id if user.forum_chat_id is not None else user.telegram_id
         own = message.sender is not None and message.sender == _own_id(client)
         if history_import:
             if await self._repository.has_message_link_in_telegram(
@@ -647,6 +702,11 @@ class Bridge:
                 destination,
             ):
                 await self._note_seen(row.id, message.id, advance_cursor)
+                self._last_target = _delivery_target(
+                    destination,
+                    row.telegram_topic_id,
+                    forum=user.forum_chat_id is not None,
+                )
                 return True
         else:
             if row.last_sync_message_id is not None and message.id <= row.last_sync_message_id:
@@ -661,6 +721,7 @@ class Bridge:
         body = _compose_body(message, client, chat_type, as_own=history_import and own)
         if not body and not _file_attaches(message):
             await self._note_seen(row.id, message.id, advance_cursor)
+            self._last_target = "skip:empty"
             return True
 
         reply_to = await self._reply_target(row.id, message)
@@ -681,6 +742,12 @@ class Bridge:
         if not sent:
             return False
         chat_id, message_ids = sent
+        in_forum = user.forum_chat_id is not None and chat_id == user.forum_chat_id
+        self._last_target = _delivery_target(
+            chat_id,
+            row.telegram_topic_id,
+            forum=in_forum,
+        )
         await self._repository.add_message_links(
             row.id,
             message.id,
@@ -1394,6 +1461,7 @@ class Bridge:
                 backward=HISTORY_PAGE_SIZE,
                 from_time=from_time,
             )
+            _bind_history_chat(batch, chat_id)
             fresh = [item for item in batch if item.id not in seen]
             if not fresh:
                 break
@@ -1418,9 +1486,19 @@ class Bridge:
             limit: Сколько просить. Это потолок импорта, не догонки.
 
         Returns:
-            Сообщения страницы, как их отдал MAX.
+            Сообщения страницы, как их отдал MAX. У них проставлен chat_id
+            запроса: в ответе истории его часто нет, а 0 — это «Избранное».
         """
-        return await client.fetch_history(chat_id, backward=limit)
+        history = list(await client.fetch_history(chat_id, backward=limit) or [])
+        _bind_history_chat(history, chat_id)
+        log.info(
+            self._tag,
+            "история",
+            f"chat={chat_id}",
+            f"requested={limit}",
+            f"returned={len(history)}",
+        )
+        return history
 
     async def _call(self, factory):
         """Повторяет вызов Telegram, пока flood limit не отпустит.
@@ -1490,7 +1568,16 @@ def _own_id(client: Client) -> int | None:
     return client.me.contact.id
 
 
-def _log_import(chat: object, decision: str, reason: str, loaded: int, delivered: int) -> None:
+def _log_import(
+    chat: object,
+    decision: str,
+    reason: str,
+    loaded: int,
+    delivered: int,
+    *,
+    target: str,
+    requested: int | None = None,
+) -> None:
     """Пишет одну строку про решение по чату. Текст сообщений сюда не входит.
 
     Args:
@@ -1498,11 +1585,11 @@ def _log_import(chat: object, decision: str, reason: str, loaded: int, delivered
         decision: import или skip.
         reason: Почему так.
         loaded: Сколько сообщений прочитали.
-        delivered: Сколько закрыли доставкой.
+        delivered: Сколько легло в Telegram, а не просто закрылось без отправки.
+        target: forum:<id>:thread=<id> или dm:<id>.
+        requested: Сколько сообщений просили у истории. None, если не просили.
     """
-    log.info(
-        "Bridge",
-        "чат импорта",
+    details = [
         f"chat={getattr(chat, 'id', None)}",
         f"type={_chat_type(chat) or '-'}",
         f"has_messages={chat_has_messages(chat)}",
@@ -1510,7 +1597,58 @@ def _log_import(chat: object, decision: str, reason: str, loaded: int, delivered
         f"reason={reason}",
         f"loaded={loaded}",
         f"delivered={delivered}",
-    )
+        f"target={target}",
+    ]
+    if requested is not None:
+        details.append(f"requested={requested}")
+    log.info("Bridge", "чат импорта", *details)
+
+
+def _placed_target(target: str) -> bool:
+    """Сообщение реально ушло в Telegram, а не закрылось без отправки.
+
+    Args:
+        target: Подпись места или skip:причина.
+
+    Returns:
+        False для пропусков без темы и без лички.
+    """
+    return not target.startswith("skip:")
+
+
+def _delivery_target(chat_id: int, topic_id: int | None, *, forum: bool) -> str:
+    """Подпись места доставки для лога.
+
+    Args:
+        chat_id: Чат Telegram.
+        topic_id: Тема форума. None в личке.
+        forum: Это супергруппа, а не личка.
+
+    Returns:
+        forum:<id>:thread=<id> или dm:<id>.
+    """
+    if forum:
+        thread = topic_id if topic_id is not None else "-"
+        return f"forum:{chat_id}:thread={thread}"
+    return f"dm:{chat_id}"
+
+
+def _bind_history_chat(messages: list, chat_id: int) -> None:
+    """Ставит чат запроса на сообщения истории, у которых MAX его не прислал.
+
+    id 0 остаётся 0: это «Избранное», а не «чата нет».
+
+    Args:
+        messages: Страница истории.
+        chat_id: Чат, который просили.
+    """
+    for message in messages:
+        if getattr(message, "chat_id", None) is not None:
+            continue
+        try:
+            message.chat_id = chat_id
+        except Exception as error:
+            log.error("Bridge", "не проставил chat_id истории", f"chat={chat_id}", error)
 
 
 def _topic_missing(error: TelegramBadRequest) -> bool:
@@ -1543,7 +1681,7 @@ async def _remember_peers(client: Client, chat: object) -> None:
         return
     me = _own_id(client)
     known = {user.id for user in (client.contacts or []) if user is not None}
-    missing = [peer for peer in _participant_ids(chat) if peer not in known and peer != me and peer]
+    missing = [peer for peer in _participant_ids(chat) if peer not in known and peer != me]
     if not missing:
         return
     try:

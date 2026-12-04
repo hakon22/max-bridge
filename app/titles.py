@@ -4,6 +4,10 @@ from app.constants import TOPIC_TITLE_LIMIT
 
 # Служебный чат MAX так и подписан в клиенте. Не путать с «Чат <id>» для неизвестных.
 MAX_SERVICE_TITLE = "MAX"
+# Чат id 0 — «Избранное», не служебный диалог «Безопасность» и не «Чат 0».
+# Ноль здесь настоящий id: его нельзя отбрасывать как пустое значение.
+SAVED_CHAT_ID = 0
+SAVED_MESSAGES_TITLE = "Избранное"
 _SERVICE_MARKERS = frozenset({"OFFICIAL", "SERVICE"})
 # Официальный собеседник служебного диалога. В списке чатов у него часто нет флагов.
 _SERVICE_NAMES = frozenset({"безопасность"})
@@ -42,6 +46,8 @@ def resolve_chat_title(
     Returns:
         Готовое имя темы.
     """
+    if chat_id == SAVED_CHAT_ID:
+        return topic_title(SAVED_MESSAGES_TITLE)
     if title and title.strip() and not is_service_label(title):
         return topic_title(title)
     if service or is_service_label(title) or is_service_label(fallback_name):
@@ -62,12 +68,12 @@ def is_max_service_chat(
 ) -> bool:
     """Отличает служебный чат MAX от просто безымянного.
 
-    Системный диалог с id 0, диалог без второго участника, чат с флагом
-    OFFICIAL или SERVICE и личный диалог со служебным собеседником.
+    Диалог без второго участника, чат с флагом OFFICIAL или SERVICE и личный
+    диалог со служебным собеседником. Чат id 0 — это «Избранное», не служебный.
     Чат, у которого второй участник есть, но имени нет, сюда не входит.
 
     Args:
-        chat_id: ID чата MAX. 0 — системный чат.
+        chat_id: ID чата MAX. 0 — «Избранное», сюда не относится.
         chat_type: DIALOG, CHAT, CHANNEL или None.
         options: Chat.options: словарь флагов, список или None.
         peer_options: User.options второго участника диалога.
@@ -78,9 +84,9 @@ def is_max_service_chat(
     Returns:
         True, если тему без имени надо назвать MAX.
     """
+    if chat_id == SAVED_CHAT_ID:
+        return False
     if is_service_label(peer_name):
-        return True
-    if chat_id == 0:
         return True
     if _marked_service(options):
         return True
