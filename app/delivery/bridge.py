@@ -51,6 +51,7 @@ from app.constants import (
 )
 from app.logging import log
 from app.max_chats import chat_for_incoming, load_account_chats
+from app.max_runtime.reply_wire import fallback_quote, send_message_keeping_text
 from app.media_cache import (
     MediaCache,
     MediaDownloadError,
@@ -987,11 +988,13 @@ class Bridge:
             if text is None and attachment is None:
                 await message.answer("Такое сообщение в MAX не отправить. Нужен текст или файл.")
                 return
-            sent = await client.send_message(
-                max_chat_id,
+            sent = await send_message_keeping_text(
+                client,
+                chat_id=max_chat_id,
                 text=text,
                 reply_to=reply_to,
                 attachments=[attachment] if attachment is not None else None,
+                quote=_telegram_reply_quote(message) if reply_to is not None else None,
             )
             self.remember_outgoing(max_chat_id, int(sent.id))
         except Exception as error:
@@ -2527,6 +2530,58 @@ def _file_attaches(message: MaxMessage) -> list[object]:
         if isinstance(attach, downloadable):
             result.append(attach)
     return result
+
+
+def _telegram_reply_quote(message: TelegramMessage) -> str:
+    """Цитата сообщения темы, если MAX не примет reply.
+
+    Args:
+        message: Сообщение из темы. Берётся то, на которое ответили.
+
+    Returns:
+        Строка «↩ автор: фрагмент».
+    """
+    replied = getattr(message, "reply_to_message", None)
+    if replied is None:
+        return fallback_quote(None, None)
+    user = getattr(replied, "from_user", None)
+    author = ""
+    if user is not None:
+        author = getattr(user, "full_name", None) or getattr(user, "first_name", None) or ""
+    text = (getattr(replied, "text", None) or getattr(replied, "caption", None) or "").strip()
+    if not text:
+        text = _telegram_kind(replied)
+    return fallback_quote(author, text)
+
+
+def _telegram_kind(message: object) -> str:
+    """Вид вложения, если у сообщения темы нет текста.
+
+    Args:
+        message: Сообщение, на которое ответили.
+
+    Returns:
+        Короткое слово или пустая строка.
+    """
+    if (
+        getattr(message, "voice", None)
+        or getattr(message, "video_note", None)
+        or getattr(message, "audio", None)
+    ):
+        return "голосовое"
+    if getattr(message, "photo", None):
+        return "фото"
+    if getattr(message, "video", None) or getattr(message, "animation", None):
+        return "видео"
+    sticker = getattr(message, "sticker", None)
+    if sticker is not None:
+        return getattr(sticker, "emoji", None) or "стикер"
+    document = getattr(message, "document", None)
+    if document is not None:
+        return getattr(document, "file_name", None) or "файл"
+    if getattr(message, "contact", None):
+        return "контакт"
+    return ""
 
 
 def _telegram_text(message: TelegramMessage) -> str | None:

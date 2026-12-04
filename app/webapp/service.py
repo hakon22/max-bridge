@@ -18,9 +18,10 @@ from app.constants import (
     MEDIA_SIZE_LIMIT_BYTES,
     PROFILE_REFRESH_INTERVAL_SECONDS,
 )
-from app.delivery.bridge import DialogFailure, _find_chat, _own_id, _person_name
+from app.delivery.bridge import DialogFailure, _find_chat, _own_id, _person_name, _reply_snippet
 from app.logging import log
 from app.max_chats import load_account_chats
+from app.max_runtime.reply_wire import fallback_quote, send_message_keeping_text
 from app.media_cache import MediaCache, read_prefix
 from app.phone import normalize_phone
 from app.voice import looks_like_ogg
@@ -242,11 +243,17 @@ class MiniAppService:
         try:
             attachments = await self._attachments(files, voice, voice_duration, paths)
             async with run.lock:
-                sent = await run.client.send_message(
-                    chat_id,
+                sent = await send_message_keeping_text(
+                    run.client,
+                    chat_id=chat_id,
                     text=cleaned or None,
                     reply_to=reply_to,
                     attachments=attachments or None,
+                    quote_for=(
+                        None
+                        if reply_to is None
+                        else lambda: self._fallback_quote(run.client, chat_id, reply_to)
+                    ),
                 )
                 if getattr(sent, "chat_id", None) is None:
                     try:
@@ -546,6 +553,47 @@ class MiniAppService:
             log.error(self._tag, "история не прочиталась", f"chat={chat_id}", error)
             raise WebAppError(502, "max_unavailable") from error
         return list(page or [])
+
+    async def _fallback_quote(self, client: object, chat_id: int, message_id: int) -> str:
+        """Цитата исходного сообщения, если связь ответа MAX не принял.
+
+        Args:
+            client: Клиент.
+            chat_id: Чат.
+            message_id: На что отвечали.
+
+        Returns:
+            Строка «↩ автор: фрагмент».
+        """
+        message = await self._one_message(client, chat_id, message_id)
+        if message is None:
+            return fallback_quote(None, None)
+        return fallback_quote(self._author(message, client), _reply_snippet(message))
+
+    def _author(self, message: object, client: object) -> str:
+        """Имя автора сообщения. Своё подписывается «Вы».
+
+        Args:
+            message: Сообщение MAX.
+            client: Клиент с контактами.
+
+        Returns:
+            Имя или пустая строка.
+        """
+        raw = getattr(message, "sender", None)
+        try:
+            sender = int(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            sender = None
+        me = _own_id(client)
+        if me is not None and sender == me:
+            return "Вы"
+        for user in getattr(client, "contacts", None) or []:
+            if user is not None and getattr(user, "id", None) == sender:
+                name = _person_name(user)
+                if name:
+                    return name
+        return ""
 
     async def _one_message(self, client: object, chat_id: int, message_id: int):
         """Одно сообщение для прокси файла.

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from aiogram.exceptions import TelegramBadRequest
 from pymax.api.messages.payloads import ReplyLink
+from pymax.exceptions import ApiError
 
 import app.delivery.bridge as bridge_module
 from app.delivery.bridge import Bridge
@@ -346,6 +347,33 @@ async def test_telegram_reply_is_sent_to_max_as_reply_to() -> None:
     assert links.pairs[-1][3] == MessageDirection.OUTGOING
 
 
+async def test_telegram_reply_rejection_is_resent_with_a_quote() -> None:
+    bridge, links, _bot = _bridge()
+    links.pairs.append((40, -100, 810, MessageDirection.INCOMING))
+    calls: list[tuple[str | None, int | None]] = []
+
+    class Client:
+        is_connected = True
+
+        async def send_message(self, chat_id, text=None, reply_to=None, attachments=None):
+            del chat_id, attachments
+            calls.append((text, reply_to))
+            if reply_to is not None:
+                raise ApiError(
+                    opcode=64,
+                    error="proto.payload",
+                    message="Expected number at 96",
+                )
+            return SimpleNamespace(id=41)
+
+    message = _telegram(900, "отвечаю", 810)
+    message.reply_to_message.text = "было"
+    message.reply_to_message.from_user = SimpleNamespace(full_name="Аня", first_name="Аня")
+    await bridge.forward_telegram_message(Client(), 1, 100, message)
+    assert calls == [("отвечаю", 40), ("↩ Аня: было\nотвечаю", None)]
+    assert links.pairs[-1][0] == 41
+
+
 async def test_reply_to_my_own_telegram_message_uses_its_max_id() -> None:
     bridge, links, _bot = _bridge()
     links.pairs.append((42, -100, 820, MessageDirection.OUTGOING))
@@ -435,3 +463,45 @@ async def test_mini_app_send_passes_reply_to_pymax(tmp_path) -> None:
     }
     assert body["id"] == 50
     assert body["text"] == "ответ"
+
+
+async def test_mini_app_reply_rejection_keeps_the_text(tmp_path) -> None:
+    calls: list[tuple[str | None, int | None]] = []
+
+    class Client:
+        is_connected = True
+        me = SimpleNamespace(contact=SimpleNamespace(id=7))
+        contacts = [
+            SimpleNamespace(
+                id=8,
+                names=[SimpleNamespace(name="Аня", first_name=None, last_name=None)],
+                options=[],
+            )
+        ]
+        chats: list = []
+
+        async def get_message(self, chat_id, message_id):
+            del chat_id
+            return _message(message_id, "было", sender=8)
+
+        async def send_message(self, chat_id, text=None, reply_to=None, attachments=None):
+            del chat_id, attachments
+            calls.append((text, reply_to))
+            if reply_to is not None:
+                raise ApiError(opcode=64, error="proto.payload", message="Expected number at 96")
+            return _message(51, text or "", sender=7)
+
+    class Run:
+        def __init__(self) -> None:
+            self.lock = asyncio.Lock()
+            self.client = Client()
+
+    class Manager:
+        def ready_run(self, telegram_id):
+            del telegram_id
+            return Run()
+
+    service = MiniAppService(None, Manager(), None, None, MediaCache(str(tmp_path)))
+    body = await service.send(5, 100, "ответ", 4, [], None, None)
+    assert calls == [("ответ", 4), ("↩ Аня: было\nответ", None)]
+    assert body["text"].startswith("↩ Аня: было")
