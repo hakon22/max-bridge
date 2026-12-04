@@ -1,6 +1,6 @@
 """Как принимать апдейты Telegram и через какой прокси ходить в Bot API.
 
-Режим как в am-projects: development — long polling, production — webhook.
+В development процесс забирает апдейты long polling, в production — webhook.
 Прокси включается только когда заданы PROXY_USER, PROXY_PASS и PROXY_HOST сразу.
 """
 
@@ -84,8 +84,7 @@ def production_webhook(url: str, secret: str) -> tuple[str, str]:
 def proxy_url(user: str, password: str, host: str) -> str | None:
     """Собирает HTTPS-прокси, если заполнены все три части.
 
-    Одна или две части из трёх прокси не включают: так же делает
-    telegram-proxy.service в am-projects.
+    Одна или две части из трёх прокси не включают.
 
     Args:
         user: PROXY_USER.
@@ -108,8 +107,7 @@ def proxy_url(user: str, password: str, host: str) -> str | None:
 def http_bind_host(settings: Settings) -> str:
     """Адрес, на котором слушает локальный uvicorn.
 
-    В production всегда все интерфейсы. В development берётся DEV_BIND_HOST,
-    как DEV_BIND_HOST у am-projects.
+    В production всегда все интерфейсы. В development берётся DEV_BIND_HOST.
 
     Args:
         settings: Окружение.

@@ -397,7 +397,23 @@ def _present_attach(message: object, attach: object, index: int, kind: str) -> d
         "durationMs": duration,
         "lottie": lottie and kind == "sticker",
         "poster": poster,
+        "wave": _wave(attach),
     }
+
+
+def _wave(attach: object) -> str | None:
+    """Амплитуды голосового, если MAX их прислал.
+
+    Args:
+        attach: Вложение.
+
+    Returns:
+        Строка wave или None.
+    """
+    raw = getattr(attach, "wave", None)
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
 
 
 def _reply(message: object) -> dict | None:

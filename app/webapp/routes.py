@@ -182,10 +182,12 @@ async def avatar(kind: str, entity_id: int, request: Request) -> FileResponse:
         raise _http(error) from error
     if path is None:
         raise HTTPException(status_code=404, detail="no_avatar")
+    versioned = bool(request.query_params.get("v"))
+    cache = "private, max-age=31536000, immutable" if versioned else "private, max-age=300"
     return FileResponse(
         path,
         media_type=media_type_of(path),
-        headers={"Cache-Control": "private, max-age=300"},
+        headers={"Cache-Control": cache},
     )
 
 
@@ -218,10 +220,17 @@ async def media(
         raise _http(error) from error
     if path is None:
         raise HTTPException(status_code=404, detail="no_media")
+    media_type = media_type_of(path)
+    headers = {
+        "Cache-Control": "private, max-age=3600",
+        "Accept-Ranges": "bytes",
+    }
+    if media_type.startswith("video/") or media_type.startswith("audio/"):
+        headers["Content-Disposition"] = "inline"
     return FileResponse(
         path,
-        media_type=media_type_of(path),
-        headers={"Cache-Control": "private, max-age=3600"},
+        media_type=media_type,
+        headers=headers,
     )
 
 

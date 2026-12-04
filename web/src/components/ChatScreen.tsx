@@ -1,10 +1,16 @@
-import type {Attachment, ChatMessage, ChatSummary, Thread} from "../types";
-import {Avatar} from "./Avatar";
-import {Composer} from "./Composer";
-import {MessageList} from "./MessageList";
+import { Avatar } from '@/components/Avatar';
+import { Composer } from '@/components/Composer';
+import { MessageList } from '@/components/MessageList';
+
+import type {
+  AttachmentInterface,
+  ChatMessageInterface,
+  ChatSummaryInterface,
+  ThreadInterface,
+} from '@/types';
 
 /** Экран одного чата: шапка, лента и поле ввода. */
-export function ChatScreen({
+export const ChatScreen = ({
   chat,
   thread,
   reply,
@@ -16,17 +22,21 @@ export function ChatScreen({
   onOpenMedia,
   onSend,
 }: {
-  chat: ChatSummary;
-  thread: Thread | undefined;
-  reply: ChatMessage | null;
+  chat: ChatSummaryInterface;
+  thread: ThreadInterface | undefined;
+  reply: ChatMessageInterface | null;
   busy: boolean;
   onBack: () => void;
   onLoadOlder: () => void;
-  onReply: (message: ChatMessage) => void;
+  onReply: (message: ChatMessageInterface) => void;
   onCancelReply: () => void;
-  onOpenMedia: (attachment: Attachment) => void;
-  onSend: (text: string, files: File[], voice: {blob: Blob; durationMs: number} | null) => void;
-}) {
+  onOpenMedia: (attachment: AttachmentInterface) => void;
+  onSend: (
+    text: string,
+    files: File[],
+    voice: { blob: Blob; durationMs: number; } | null,
+  ) => void;
+}) => {
   const items = thread?.items ?? [];
   return (
     <section className="screen chat-screen">
@@ -43,20 +53,29 @@ export function ChatScreen({
         />
         <h1>{chat.title}</h1>
       </header>
-      {!thread || (thread.loading && items.length === 0) ? <p className="empty">загрузка</p> : null}
-      {thread && !thread.loading && items.length === 0 ? <p className="empty">Пока пусто</p> : null}
+      {!thread || (thread.loading && items.length === 0) ? (
+        <p className="empty">загрузка</p>
+      ) : null}
+      {thread && !thread.loading && items.length === 0 ? (
+        <p className="empty">Пока пусто</p>
+      ) : null}
       {thread && items.length > 0 ? (
         <MessageList
           items={items}
           hasMore={thread.hasMore}
           loading={thread.loading}
-          group={chat.type !== "DIALOG"}
+          group={chat.type !== 'DIALOG'}
           onLoadOlder={onLoadOlder}
           onReply={onReply}
           onOpenMedia={(_message, attachment) => onOpenMedia(attachment)}
         />
       ) : null}
-      <Composer reply={reply} busy={busy} onCancelReply={onCancelReply} onSend={onSend} />
+      <Composer
+        reply={reply}
+        busy={busy}
+        onCancelReply={onCancelReply}
+        onSend={onSend}
+      />
     </section>
   );
-}
+};

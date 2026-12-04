@@ -1,9 +1,7 @@
 """Проверка Telegram WebApp initData.
 
-Тот же алгоритм, что в am-projects
-(server/integrations/telegram/services/telegram-miniapp-init-data.service.ts):
 HMAC-SHA256 с ключом WebAppData, сверка auth_date и разбор user.
-На этом этапе метод нужен HTTP-заготовке Mini App и тестам.
+Метод нужен HTTP Mini App и тестам.
 """
 
 import hashlib

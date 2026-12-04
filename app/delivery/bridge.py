@@ -122,6 +122,7 @@ class Bridge:
         self._tag = "Bridge"
         self._last_target = "-"
         self._topic_names: dict[tuple[int, int], str] = {}
+        self._echo_ids: set[tuple[int, int]] = set()
 
     async def catch_up(
         self,
@@ -755,11 +756,11 @@ class Bridge:
             if await self._repository.has_message_link(row.id, message.id):
                 await self._note_seen(row.id, message.id, advance_cursor)
                 return True
-            if own:
+            if own and self._is_echo(message):
                 await self._note_seen(row.id, message.id, advance_cursor)
                 return True
 
-        body = _compose_body(message, client, chat_type, as_own=history_import and own)
+        body = _compose_body(message, client, chat_type, as_own=own)
         if not body and not _file_attaches(message):
             await self._note_seen(row.id, message.id, advance_cursor)
             self._last_target = "skip:empty"
@@ -873,6 +874,35 @@ class Bridge:
                 except TelegramBadRequest:
                     continue
 
+    def remember_outgoing(self, chat_id: int, message_id: int) -> None:
+        """Помечает сообщение, которое мы сами только что отправили в MAX.
+
+        Эхо этого id не копируется в тему ещё раз: оно уже лежит в Telegram
+        или придёт оттуда.
+
+        Args:
+            chat_id: Чат MAX.
+            message_id: id, который вернул send_message.
+        """
+        self._echo_ids.add((int(chat_id), int(message_id)))
+
+    def _is_echo(self, message: MaxMessage) -> bool:
+        """Это ответ MAX на отправку из темы, а не новое своё сообщение.
+
+        Args:
+            message: Входящее событие.
+
+        Returns:
+            True, если id уже в списке только что отправленных.
+        """
+        if message.chat_id is None:
+            return False
+        key = (int(message.chat_id), int(message.id))
+        if key not in self._echo_ids:
+            return False
+        self._echo_ids.discard(key)
+        return True
+
     async def forward_telegram_message(
         self,
         client: Client,
@@ -906,6 +936,7 @@ class Bridge:
                 reply_to=reply_to,
                 attachments=[attachment] if attachment is not None else None,
             )
+            self.remember_outgoing(max_chat_id, int(sent.id))
         except Exception as error:
             log.error(self._tag, "не ушло в MAX", f"telegram_message={message.message_id}", error)
             await message.answer("Не получилось отправить в MAX. Попробуйте ещё раз.")

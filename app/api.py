@@ -1,6 +1,8 @@
 """HTTP. Сейчас это здоровье, webhook бота и заготовка Mini App."""
 
+import asyncio
 import hmac
+import json
 
 from aiogram.types import Update
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -114,15 +116,18 @@ async def webapp_session(body: InitDataBody, request: Request) -> JSONResponse:
 
 
 async def webapp_socket(websocket: WebSocket) -> None:
-    """Канал Mini App: проверка initData и события своего аккаунта MAX.
+    """Канал Mini App. Подпись приходит cookie или первым кадром, не адресом.
 
     Args:
-        websocket: Соединение. initData — query initData, заголовок или cookie.
+        websocket: Соединение без initData в query.
     """
     from app.webapp.auth import read_init_data
 
+    await websocket.accept()
     settings = websocket.app.state.settings
     init_data = read_init_data(websocket)
+    if not init_data:
+        init_data = await _first_init_data(websocket)
     try:
         user = validate_init_data(
             init_data,
@@ -130,18 +135,15 @@ async def webapp_socket(websocket: WebSocket) -> None:
             settings.init_data_max_age_seconds,
         )
     except InitDataError:
-        await websocket.accept()
         await websocket.close(code=4401)
         return
 
     repository = websocket.app.state.repository
     if repository is None:
-        await websocket.accept()
         await websocket.close(code=1013)
         return
     member = await repository.is_active_member(user.id)
     decision = decide_access(user.id, settings.telegram_admin_id, member)
-    await websocket.accept()
     if decision == AccessDecision.IGNORED:
         await websocket.close(code=4403)
         return
@@ -157,3 +159,24 @@ async def webapp_socket(websocket: WebSocket) -> None:
     finally:
         if hub is not None:
             await hub.discard(user.id, websocket)
+
+
+async def _first_init_data(websocket: WebSocket) -> str:
+    """Читает подпись из первого текстового кадра.
+
+    Args:
+        websocket: Уже принятое соединение.
+
+    Returns:
+        Строка initData или пустая, если кадр не пришёл.
+    """
+    try:
+        raw = await asyncio.wait_for(websocket.receive_text(), timeout=10)
+    except (TimeoutError, WebSocketDisconnect):
+        return ""
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return ""
+    value = payload.get("initData") if isinstance(payload, dict) else None
+    return value.strip() if isinstance(value, str) else ""

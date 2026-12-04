@@ -93,7 +93,8 @@ def test_socket_closes_on_bad_init_data() -> None:
     app = create_app(_settings(), start_runtime=False)
     with TestClient(app) as client:
         with pytest.raises(WebSocketDisconnect) as caught:
-            with client.websocket_connect("/api/ws?initData=bad") as socket:
+            with client.websocket_connect("/api/ws") as socket:
+                socket.send_json({"initData": "bad"})
                 socket.receive_text()
     assert caught.value.code == 4401
 

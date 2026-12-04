@@ -37,10 +37,10 @@ class Viewer:
 
 
 def read_init_data(request: Request | WebSocket) -> str:
-    """Достаёт initData из заголовка, cookie или query.
+    """Достаёт initData из заголовка или cookie.
 
     Картинки и звук запрашиваются обычным fetch с заголовком.
-    Сокет и старые клиенты могут передать initData в query.
+    В адресе сокета подписи нет: она уходит первым кадром, чтобы не попасть в access-лог.
 
     Args:
         request: HTTP-запрос или websocket.
@@ -57,7 +57,7 @@ def read_init_data(request: Request | WebSocket) -> str:
     cookie = request.cookies.get("mb_init", "").strip()
     if cookie:
         return cookie
-    return request.query_params.get("initData", "").strip()
+    return ""
 
 
 async def viewer_from_init_data(

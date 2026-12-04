@@ -204,6 +204,10 @@ button {
   color: var(--hint);
 }
 
+.notice.inset {
+  padding: 0 12px;
+}
+
 .chat-preview {
   flex: 1;
   font-size: 14px;
@@ -338,6 +342,78 @@ button {
 
 .voice audio {
   display: none;
+}
+
+.voice-play {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  font-size: 22px;
+  display: grid;
+  place-items: center;
+}
+
+.voice-wave,
+.rec-wave {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  min-width: 0;
+  flex: 1;
+}
+
+.voice-wave i,
+.rec-wave i {
+  width: 3px;
+  border-radius: 2px;
+  background: var(--hint);
+  display: block;
+}
+
+.voice-wave i.on {
+  background: var(--button);
+}
+
+.voice-speed,
+.voice-time {
+  font-size: 12px;
+  color: var(--hint);
+  background: transparent;
+  padding: 0;
+}
+
+.rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e53935;
+  flex: none;
+  align-self: center;
+}
+
+.emoji-panel {
+  height: 42vh;
+  min-height: 240px;
+}
+
+.emoji-panel .epr-emoji-category-label {
+  position: static;
+}
+
+.phone-row .PhoneInput {
+  flex: 1;
+  min-width: 0;
+}
+
+.phone-row .PhoneInputInput {
+  border: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  width: 100%;
+  padding: 8px;
+  border-radius: 12px;
 }
 
 .voice-play,
@@ -478,8 +554,15 @@ button {
 .composer-row,
 .recording {
   display: flex;
-  align-items: flex-end;
   gap: 6px;
+}
+
+.composer-row {
+  align-items: flex-end;
+}
+
+.recording {
+  align-items: center;
 }
 
 .chat-screen > .empty {

@@ -1,54 +1,37 @@
-import {Button, Input} from "antd";
-import {useEffect, useState} from "react";
+import { Button } from 'antd';
+import { useState } from 'react';
+import PhoneInput from 'react-phone-number-input';
+import ru from 'react-phone-number-input/locale/ru.json';
+import 'react-phone-number-input/style.css';
 
-import {ApiError, api} from "../api";
-import type {Contact} from "../types";
-import {Avatar} from "./Avatar";
+import { ApiError } from '@/api';
 
-/** Новый диалог: контакт из MAX или номер, как у команды /new. */
-export function NewChat({
+/** Новый диалог по номеру. Адресную книгу Telegram отдать не может. */
+export const NewChat = ({
   preview,
   onBack,
   onStart,
 }: {
   preview: boolean;
   onBack: () => void;
-  onStart: (body: {phone?: string; userId?: number}, title: string) => Promise<void>;
-}) {
-  const [query, setQuery] = useState("");
-  const [phone, setPhone] = useState("");
-  const [contacts, setContacts] = useState<Contact[]>([]);
-  const [error, setError] = useState("");
+  onStart: (
+    body: { phone?: string; userId?: number; },
+    title: string,
+  ) => Promise<void>;
+}) => {
+  const [phone, setPhone] = useState<string | undefined>();
+  const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    let cancel = false;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        if (import.meta.env.DEV && preview) {
-          const mod = await import("../preview");
-          if (!cancel) setContacts(mod.previewContacts(query));
-          return;
-        }
-        try {
-          const page = await api<{contacts: Contact[]}>(`/api/contacts?q=${encodeURIComponent(query)}`);
-          if (!cancel) setContacts(page.contacts);
-        } catch {
-          if (!cancel) setContacts([]);
-        }
-      })();
-    }, 250);
-    return () => {
-      cancel = true;
-      window.clearTimeout(timer);
-    };
-  }, [preview, query]);
-
-  async function start(body: {phone?: string; userId?: number}, title: string): Promise<void> {
+  async function start(): Promise<void> {
+    const value = phone?.trim() ?? '';
+    if (!value) {
+      return;
+    }
     setBusy(true);
-    setError("");
+    setError('');
     try {
-      await onStart(body, title);
+      await onStart({ phone: value }, value);
     } catch (reason) {
       setError(openError(reason));
     } finally {
@@ -64,57 +47,47 @@ export function NewChat({
         </button>
         <h1>Новый чат</h1>
       </header>
-      <label className="search">
-        <input value={query} placeholder="Поиск контакта" onChange={(event) => setQuery(event.target.value)} />
-      </label>
       <div className="phone-row">
-        <Input
+        <PhoneInput
+          international
+          addInternationalOption={false}
+          defaultCountry="RU"
+          labels={ru}
           value={phone}
-          inputMode="tel"
           placeholder="Номер телефона"
-          onChange={(event) => setPhone(event.target.value)}
+          onChange={setPhone}
         />
-        <Button type="primary" disabled={busy || !phone.trim()} onClick={() => void start({phone}, phone.trim())}>
+        <Button
+          type="primary"
+          disabled={busy || !phone}
+          onClick={() => start()}
+        >
           Написать
         </Button>
       </div>
-      {error ? <p className="notice">{error}</p> : null}
-      <div className="list">
-        {contacts.length === 0 ? (
-          <p className="empty">{query ? "Никого не нашлось" : "Нет контактов"}</p>
-        ) : (
-          contacts.map((contact) => (
-            <button
-              key={contact.id}
-              type="button"
-              className="chat-row"
-              onClick={() => void start({userId: contact.id}, contact.name)}
-            >
-              <Avatar
-                title={contact.name}
-                chatId={contact.id}
-                hasAvatar={contact.hasAvatar}
-                version={contact.avatarVersion}
-                size={44}
-              />
-              <span className="chat-main">
-                <span className="chat-title">{contact.name}</span>
-                <span className="chat-preview">{contact.phone}</span>
-              </span>
-            </button>
-          ))
-        )}
-      </div>
+      {preview ? (
+        <p className="notice inset">Предпросмотр: номер никуда не уйдёт.</p>
+      ) : null}
+      {error ? <p className="toast">{error}</p> : null}
     </section>
   );
-}
+};
 
-/** Русская причина, почему диалог не открылся. */
+/** Текст, если MAX не открыл диалог. */
 function openError(reason: unknown): string {
   if (reason instanceof ApiError) {
-    if (reason.detail === "not_in_max") return "Этого номера нет в MAX.";
-    if (reason.detail === "phone") return "Номер не похож на телефон.";
-    if (reason.status === 409) return "Привяжите MAX командой /link в боте.";
+    if (reason.detail === 'phone') {
+      return 'Нужен номер в международном виде.';
+    }
+    if (reason.detail === 'not_found') {
+      return 'Такого пользователя в MAX нет.';
+    }
+    if (reason.detail === 'privacy') {
+      return 'Пользователь запретил писать ему первым.';
+    }
+    if (reason.detail === 'max_offline') {
+      return 'Аккаунт MAX сейчас не на связи.';
+    }
   }
-  return "Не удалось открыть чат.";
+  return 'Не получилось открыть чат.';
 }

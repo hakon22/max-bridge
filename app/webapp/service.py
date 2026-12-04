@@ -726,15 +726,15 @@ def media_type_of(path: Path) -> str:
 
 
 async def _folders(client: object) -> list[dict]:
-    """Папки MAX плюс вкладка «Все».
+    """Папки MAX. Общий список и так показывает все чаты, отдельная вкладка не нужна.
 
     Args:
         client: Клиент с get_folders.
 
     Returns:
-        Список вкладок. Без метода остаётся одна «Все».
+        Вкладки с непустым составом. Без метода список пустой.
     """
-    tabs = [{"id": "all", "title": "Все", "chatIds": None}]
+    tabs: list[dict] = []
     getter = getattr(client, "get_folders", None)
     if getter is None:
         return tabs

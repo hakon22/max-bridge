@@ -187,7 +187,7 @@ python -m app.migrate
 
 ## Деплой на max.am-projects.ru
 
-Схема как у telegram-chat: GitHub Actions собирает образ, пушит в Docker Hub и по SSH поднимает `docker-compose.prod.yml`. Каталог на сервере — `/var/www/max.am-projects.ru/`. Ветка деплоя — `production`.
+GitHub Actions собирает образ, пушит в Docker Hub и по SSH поднимает `docker-compose.prod.yml`. Каталог на сервере — `/var/www/max.am-projects.ru/`. Ветка деплоя — `production`.
 
 API слушает сеть хоста, чтобы `DATABASE_URL` с `localhost` видел Postgres на этой же машине. Статику Mini App собирает `Dockerfile.web` (как у telegram-chat) и кладёт в образ `max-bridge-web`. Деплой копирует её в каталог, который отдаёт nginx сервера. Тот же образ поднимается контейнером на порту 3021.
 
@@ -230,7 +230,7 @@ server {
 | `SERVER_USER` | Пользователь SSH |
 | `MAX_BRIDGE_SSH_PRIVATE_KEY` | Ключ деплоя |
 
-На сервере в `.env`: `ENVIRONMENT=production`, `TELEGRAM_ADMIN_ID`, `TELEGRAM_WEBHOOK_URL=https://max.am-projects.ru/api/telegram/webhook`, `TELEGRAM_WEBHOOK_SECRET` (без него процесс не стартует), `DATABASE_URL` на местный Postgres, токен бота и ключ сессий. Если до `api.telegram.org` нужен прокси, те же `PROXY_USER`, `PROXY_PASS`, `PROXY_HOST`, что у am-projects: пустые — бот ходит напрямую, заполнены все три — и методы, и скачивание файлов идут через HTTPS-прокси.
+На сервере в `.env`: `ENVIRONMENT=production`, `TELEGRAM_ADMIN_ID`, `TELEGRAM_WEBHOOK_URL=https://max.am-projects.ru/api/telegram/webhook`, `TELEGRAM_WEBHOOK_SECRET` (без него процесс не стартует), `DATABASE_URL` на местный Postgres, токен бота и ключ сессий. Если до `api.telegram.org` нужен прокси, задайте `PROXY_USER`, `PROXY_PASS` и `PROXY_HOST`. Пустые — бот ходит напрямую, заполнены все три — и методы, и скачивание файлов идут через HTTPS-прокси.
 
 Пуш в `production` (или ручной запуск workflow) собирает `<DOCKER_USERNAME>/max-bridge:latest` и `<DOCKER_USERNAME>/max-bridge-web:latest`, делает `docker compose up -d` и копирует статику из web-образа в `/var/www/max.am-projects.ru/web`.
 

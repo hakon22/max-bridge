@@ -9,6 +9,7 @@ dependencies = [
     "aiohttp>=3.11",
     "alembic>=1.14",
     "asyncpg>=0.30",
+    "certifi>=2024.8",
     "cryptography>=44",
     "fastapi>=0.115",
     "maxapi-python==2.5.0",

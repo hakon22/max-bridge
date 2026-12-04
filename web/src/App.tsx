@@ -1,34 +1,58 @@
-import {ConfigProvider, theme} from "antd";
-import ruRU from "antd/locale/ru_RU";
-import {useCallback, useEffect, useRef, useState} from "react";
+import { ConfigProvider, theme } from 'antd';
+import ruRU from 'antd/locale/ru_RU';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import {api, gateText, setInitData} from "./api";
-import {ChatList} from "./components/ChatList";
-import {ChatScreen} from "./components/ChatScreen";
-import {MediaViewer} from "./components/MediaViewer";
-import {NewChat} from "./components/NewChat";
-import {useSocket} from "./hooks/useSocket";
-import {applyLiveEvent, mergePage, type LiveState} from "./live";
-import {bindBack, bootTelegram, haptic, readTheme, type TelegramColors} from "./telegram";
-import type {Attachment, ChatBundle, ChatMessage, ChatSummary, HistoryPage, LiveEvent, Thread} from "./types";
+import { api, gateText, setInitData } from '@/api';
+import { ChatList } from '@/components/ChatList';
+import { ChatScreen } from '@/components/ChatScreen';
+import { MediaViewer } from '@/components/MediaViewer';
+import { NewChat } from '@/components/NewChat';
+import { useSocket } from '@/hooks/useSocket';
+import { applyLiveEvent, mergePage, type LiveStateInterface } from '@/live';
+import {
+  bindBack,
+  bootTelegram,
+  haptic,
+  readTheme,
+  type TelegramColorsInterface,
+} from '@/telegram';
 
-const emptyThread: Thread = {items: [], hasMore: true, loading: false};
+import type {
+  AttachmentInterface,
+  ChatBundleInterface,
+  ChatMessageInterface,
+  ChatSummaryInterface,
+  HistoryPageInterface,
+  LiveEvent,
+  ThreadInterface,
+} from '@/types';
+
+const emptyThread: ThreadInterface = {
+  items: [],
+  hasMore: true,
+  loading: false,
+};
 
 /** Mini App: список чатов и переписка своего MAX. */
-export function App() {
-  const [phase, setPhase] = useState<"boot" | "gate" | "ready">("boot");
-  const [gate, setGate] = useState("");
-  const [bundle, setBundle] = useState<ChatBundle | null>(null);
-  const [desk, setDesk] = useState<LiveState>({chats: [], threads: {}});
+export const App = () => {
+  const [phase, setPhase] = useState<'boot' | 'gate' | 'ready'>('boot');
+  const [gate, setGate] = useState('');
+  const [bundle, setBundle] = useState<ChatBundleInterface | null>(null);
+  const [desk, setDesk] = useState<LiveStateInterface>({
+    chats: [],
+    threads: {},
+  });
   const [openId, setOpenId] = useState<number | null>(null);
-  const [query, setQuery] = useState("");
-  const [folder, setFolder] = useState("all");
-  const [reply, setReply] = useState<ChatMessage | null>(null);
-  const [viewer, setViewer] = useState<Attachment | null>(null);
+  const [query, setQuery] = useState('');
+  const [folder, setFolder] = useState('all');
+  const [reply, setReply] = useState<ChatMessageInterface | null>(null);
+  const [viewer, setViewer] = useState<AttachmentInterface | null>(null);
   const [drafting, setDrafting] = useState(false);
-  const [colors, setColors] = useState<TelegramColors>(() => readTheme());
+  const [colors, setColors] = useState<TelegramColorsInterface>(() =>
+    readTheme(),
+  );
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState('');
   const [preview, setPreview] = useState(false);
   const openRef = useRef<number | null>(null);
   const previewRef = useRef(false);
@@ -36,48 +60,57 @@ export function App() {
   previewRef.current = preview;
 
   useEffect(() => {
-      const initData = bootTelegram();
-      setColors(readTheme());
+    const initData = bootTelegram();
+    setColors(readTheme());
     let cancel = false;
-    void (async () => {
+    (async () => {
       if (import.meta.env.DEV) {
         const params = new URLSearchParams(location.search);
-        if (params.has("preview")) {
-          const mod = await import("./preview");
-          if (cancel) return;
+        if (params.has('preview')) {
+          const mod = await import('@/preview');
+          if (cancel) {
+            return;
+          }
           const demo = mod.previewBundle();
           setPreview(true);
           setBundle(demo);
-          setDesk({chats: demo.chats, threads: {}});
-          setPhase("ready");
+          setDesk({ chats: demo.chats, threads: {} });
+          setPhase('ready');
           return;
         }
       }
       if (!initData) {
-        setGate("Откройте чаты из Telegram.");
-        setPhase("gate");
+        setGate('Откройте чаты из Telegram.');
+        setPhase('gate');
         return;
       }
       setInitData(initData);
       try {
-        const session = await api<{linked: boolean}>("/api/telegram/webapp/session", {
-          method: "POST",
-          body: JSON.stringify({init_data: initData}),
-        });
+        const session = await api<{ linked: boolean; }>(
+          '/api/telegram/webapp/session',
+          {
+            method: 'POST',
+            body: JSON.stringify({ init_data: initData }),
+          },
+        );
         if (!session.linked) {
-          setGate("Привяжите MAX командой /link в боте.");
-          setPhase("gate");
+          setGate('Привяжите MAX командой /link в боте.');
+          setPhase('gate');
           return;
         }
-        const list = await api<ChatBundle>("/api/chats");
-        if (cancel) return;
+        const list = await api<ChatBundleInterface>('/api/chats');
+        if (cancel) {
+          return;
+        }
         setBundle(list);
-        setDesk({chats: list.chats, threads: {}});
-        setPhase("ready");
+        setDesk({ chats: list.chats, threads: {} });
+        setPhase('ready');
       } catch (reason) {
-        if (cancel) return;
+        if (cancel) {
+          return;
+        }
         setGate(gateText(reason));
-        setPhase("gate");
+        setPhase('gate');
       }
     })();
     return () => {
@@ -88,34 +121,49 @@ export function App() {
   useEffect(() => {
     const fit = () => {
       const next = window.visualViewport?.height ?? window.innerHeight;
-      document.documentElement.style.setProperty("--app-height", `${next}px`);
+      document.documentElement.style.setProperty('--app-height', `${next}px`);
     };
     fit();
-    window.visualViewport?.addEventListener("resize", fit);
-    window.visualViewport?.addEventListener("scroll", fit);
+    window.visualViewport?.addEventListener('resize', fit);
+    window.visualViewport?.addEventListener('scroll', fit);
     return () => {
-      window.visualViewport?.removeEventListener("resize", fit);
-      window.visualViewport?.removeEventListener("scroll", fit);
+      window.visualViewport?.removeEventListener('resize', fit);
+      window.visualViewport?.removeEventListener('scroll', fit);
     };
   }, []);
 
   const refreshList = useCallback(async (force: boolean) => {
-    if (previewRef.current) return;
-    const list = await api<ChatBundle>(force ? "/api/chats?fresh=1" : "/api/chats");
+    if (previewRef.current) {
+      return;
+    }
+    const list = await api<ChatBundleInterface>(
+      force ? '/api/chats?fresh=1' : '/api/chats',
+    );
     setBundle(list);
-    setDesk((current) => ({...current, chats: list.chats}));
+    setDesk(current => ({ ...current, chats: list.chats }));
   }, []);
 
   const onEvent = useCallback(
     (event: LiveEvent) => {
-      if (event.type === "ready") return;
-      if (event.type === "message" && event.message.chatId === openRef.current) {
-        void markRead(event.message.chatId, event.message.id);
+      if (event.type === 'ready') {
+        return;
       }
-      setDesk((current) => {
-        const chatId = event.type === "message" ? event.message.chatId : null;
-        if (chatId != null && !current.chats.some((chat) => chat.id === chatId)) {
-          queueMicrotask(() => void refreshList(false));
+      if (
+        event.type === 'message' &&
+        event.message.chatId === openRef.current
+      ) {
+        markRead(event.message.chatId, event.message.id).catch(() => undefined);
+      }
+      setDesk(current => {
+        const chatId = event.type === 'message' ? event.message.chatId : null;
+        if (
+          chatId !== null &&
+          chatId !== undefined &&
+          !current.chats.some(chat => chat.id === chatId)
+        ) {
+          queueMicrotask(() => {
+            refreshList(false).catch(() => undefined);
+          });
         }
         return applyLiveEvent(current, event, openRef.current);
       });
@@ -123,10 +171,12 @@ export function App() {
     [refreshList],
   );
 
-  useSocket(phase === "ready" && !preview, onEvent);
+  useSocket(phase === 'ready' && !preview, onEvent);
 
   useEffect(() => {
-    if (openId == null && !viewer && !drafting) return;
+    if ((openId === null || openId === undefined) && !viewer && !drafting) {
+      return;
+    }
     return bindBack(() => {
       if (viewer) {
         setViewer(null);
@@ -143,52 +193,67 @@ export function App() {
 
   /** Открывает чат и подгружает последнюю страницу, если её ещё нет. */
   async function openChat(id: number): Promise<void> {
-    haptic("light");
+    haptic('light');
     setOpenId(id);
     setReply(null);
-    setError("");
-    setDesk((current) => ({
+    setError('');
+    setDesk(current => ({
       ...current,
-      chats: current.chats.map((chat) => (chat.id === id ? {...chat, unread: 0} : chat)),
+      chats: current.chats.map(chat =>
+        chat.id === id ? { ...chat, unread: 0 } : chat,
+      ),
     }));
-    if (!desk.threads[id]) await loadOlder(id, null);
+    if (!desk.threads[id]) {
+      await loadOlder(id, null);
+    }
   }
 
   /** Просит предыдущую страницу. before=null — самая свежая. */
   async function loadOlder(id: number, before: number | null): Promise<void> {
     if (import.meta.env.DEV && previewRef.current) {
-      const mod = await import("./preview");
-      setDesk((current) => ({
+      const mod = await import('@/preview');
+      setDesk(current => ({
         ...current,
         threads: {
           ...current.threads,
-          [id]: mergePage(current.threads[id], {messages: mod.previewMessages(id), hasMore: false}),
+          [id]: mergePage(current.threads[id], {
+            messages: mod.previewMessages(id),
+            hasMore: false,
+          }),
         },
       }));
       return;
     }
-    setDesk((current) => ({
+    setDesk(current => ({
       ...current,
       threads: {
         ...current.threads,
-        [id]: {...(current.threads[id] ?? emptyThread), loading: true},
+        [id]: { ...(current.threads[id] ?? emptyThread), loading: true },
       },
     }));
     try {
-      const query = before == null ? "" : `?before=${before}`;
-      const page = await api<HistoryPage>(`/api/chats/${id}/messages${query}`);
-      setDesk((current) => ({
-        ...current,
-        threads: {...current.threads, [id]: mergePage(current.threads[id], page)},
-      }));
-      const last = [...page.messages].sort((a, b) => a.time - b.time).at(-1);
-      if (before == null && last) await markRead(id, last.id);
-    } catch (reason) {
-      setDesk((current) => ({
+      const query =
+        before === null || before === undefined ? '' : `?before=${before}`;
+      const page = await api<HistoryPageInterface>(
+        `/api/chats/${id}/messages${query}`,
+      );
+      setDesk(current => ({
         ...current,
         threads: {
           ...current.threads,
-          [id]: {...(current.threads[id] ?? emptyThread), loading: false},
+          [id]: mergePage(current.threads[id], page),
+        },
+      }));
+      const last = [...page.messages].sort((a, b) => a.time - b.time).at(-1);
+      if ((before === null || before === undefined) && last) {
+        await markRead(id, last.id);
+      }
+    } catch (reason) {
+      setDesk(current => ({
+        ...current,
+        threads: {
+          ...current.threads,
+          [id]: { ...(current.threads[id] ?? emptyThread), loading: false },
         },
       }));
       setError(gateText(reason));
@@ -199,22 +264,34 @@ export function App() {
   async function send(
     text: string,
     files: File[],
-    voice: {blob: Blob; durationMs: number} | null,
+    voice: { blob: Blob; durationMs: number; } | null,
   ): Promise<void> {
-    if (openId == null) return;
+    if (openId === null || openId === undefined) {
+      return;
+    }
     if (import.meta.env.DEV && previewRef.current) {
       const local = localMessage(openId, text, reply);
-      setDesk((current) => applyLiveEvent(current, {type: "message", message: local}, openId));
+      setDesk(current =>
+        applyLiveEvent(current, { type: 'message', message: local }, openId),
+      );
       setReply(null);
       return;
     }
     setBusy(true);
-    setError("");
+    setError('');
     try {
-      const message = await postMessage(openId, text, reply?.id ?? null, files, voice);
-      setDesk((current) => applyLiveEvent(current, {type: "message", message}, openId));
+      const message = await postMessage(
+        openId,
+        text,
+        reply?.id ?? null,
+        files,
+        voice,
+      );
+      setDesk(current =>
+        applyLiveEvent(current, { type: 'message', message }, openId),
+      );
       setReply(null);
-      haptic("success");
+      haptic('success');
     } catch (reason) {
       setError(gateText(reason));
     } finally {
@@ -223,86 +300,118 @@ export function App() {
   }
 
   /** Открывает диалог по номеру или контакту и сразу показывает его. */
-  async function beginChat(body: {phone?: string; userId?: number}, title: string): Promise<void> {
+  async function beginChat(
+    body: { phone?: string; userId?: number; },
+    title: string,
+  ): Promise<void> {
     if (import.meta.env.DEV && previewRef.current) {
       const chat = previewChat(title);
-      setDesk((current) => ({...current, chats: [chat, ...current.chats]}));
+      setDesk(current => ({ ...current, chats: [chat, ...current.chats] }));
       setDrafting(false);
       await openChat(chat.id);
       return;
     }
-    const opened = await api<{chat: ChatSummary}>("/api/chats/open", {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
-    setDesk((current) => ({
+    const opened = await api<{ chat: ChatSummaryInterface; }>(
+      '/api/chats/open',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+    setDesk(current => ({
       ...current,
-      chats: [opened.chat, ...current.chats.filter((chat) => chat.id !== opened.chat.id)],
+      chats: [
+        opened.chat,
+        ...current.chats.filter(chat => chat.id !== opened.chat.id),
+      ],
     }));
     setDrafting(false);
     await openChat(opened.chat.id);
   }
 
-  const openChatRow = desk.chats.find((chat) => chat.id === openId) ?? null;
+  const openChatRow = desk.chats.find(chat => chat.id === openId) ?? null;
 
-  if (phase === "boot") return <p className="gate">Открываю чаты…</p>;
-  if (phase === "gate" || !bundle) return <p className="gate">{gate}</p>;
+  if (phase === 'boot') {
+    return <p className="gate">Открываю чаты…</p>;
+  }
+  if (phase === 'gate' || !bundle) {
+    return <p className="gate">{gate}</p>;
+  }
 
   return (
     <ConfigProvider locale={ruRU} theme={antdTheme(colors)}>
-    <main className="app">
-      {openChatRow ? (
-        <ChatScreen
-          chat={openChatRow}
-          thread={desk.threads[openChatRow.id]}
-          reply={reply}
-          busy={busy}
-          onBack={() => {
-            setOpenId(null);
-            setReply(null);
-          }}
-          onLoadOlder={() => {
-            const thread = desk.threads[openChatRow.id];
-            const oldest = thread?.items[0];
-            if (!oldest?.time) return;
-            void loadOlder(openChatRow.id, oldest.time);
-          }}
-          onReply={(message) => {
-            haptic("selection");
-            setReply(message);
-          }}
-          onCancelReply={() => setReply(null)}
-          onOpenMedia={(attachment) => {
-            if (attachment.kind === "photo" || attachment.kind === "video") setViewer(attachment);
-          }}
-          onSend={(text, files, voice) => void send(text, files, voice)}
-        />
-      ) : drafting ? (
-        <NewChat preview={preview} onBack={() => setDrafting(false)} onStart={beginChat} />
-      ) : (
-        <ChatList
-          folders={bundle.folders}
-          folderId={folder}
-          chats={desk.chats}
-          query={query}
-          onQuery={setQuery}
-          onFolder={setFolder}
-          onOpen={(id) => void openChat(id)}
-          onRefresh={() => void refreshList(true).catch((reason) => setError(gateText(reason)))}
-          onNew={() => setDrafting(true)}
-        />
-      )}
-      {viewer ? <MediaViewer attachment={viewer} onClose={() => setViewer(null)} /> : null}
-      {error ? <p className="toast">{error}</p> : null}
-    </main>
+      <main className="app">
+        <div hidden={Boolean(openChatRow) || drafting}>
+          <ChatList
+            folders={bundle.folders}
+            folderId={folder}
+            chats={desk.chats}
+            query={query}
+            onQuery={setQuery}
+            onFolder={setFolder}
+            onOpen={id => {
+              openChat(id).catch(() => undefined);
+            }}
+            onRefresh={() => {
+              refreshList(true).catch(reason => setError(gateText(reason)));
+            }}
+            onNew={() => setDrafting(true)}
+          />
+        </div>
+        {openChatRow ? (
+          <ChatScreen
+            chat={openChatRow}
+            thread={desk.threads[openChatRow.id]}
+            reply={reply}
+            busy={busy}
+            onBack={() => {
+              setOpenId(null);
+              setReply(null);
+            }}
+            onLoadOlder={() => {
+              const thread = desk.threads[openChatRow.id];
+              const oldest = thread?.items[0];
+              if (!oldest?.time) {
+                return;
+              }
+              loadOlder(openChatRow.id, oldest.time).catch(() => undefined);
+            }}
+            onReply={message => {
+              haptic('selection');
+              setReply(message);
+            }}
+            onCancelReply={() => setReply(null)}
+            onOpenMedia={attachment => {
+              if (attachment.kind === 'photo' || attachment.kind === 'video') {
+                setViewer(attachment);
+              }
+            }}
+            onSend={(text, files, voice) => {
+              send(text, files, voice).catch(() => undefined);
+            }}
+          />
+        ) : null}
+        {drafting && !openChatRow ? (
+          <NewChat
+            preview={preview}
+            onBack={() => setDrafting(false)}
+            onStart={beginChat}
+          />
+        ) : null}
+        {viewer ? (
+          <MediaViewer attachment={viewer} onClose={() => setViewer(null)} />
+        ) : null}
+        {error ? <p className="toast">{error}</p> : null}
+      </main>
     </ConfigProvider>
   );
-}
+};
 
 /** Токены Ant Design из цветов Telegram. */
-function antdTheme(colors: TelegramColors) {
+function antdTheme(colors: TelegramColorsInterface) {
   return {
-    algorithm: colors.scheme === "light" ? theme.defaultAlgorithm : theme.darkAlgorithm,
+    algorithm:
+      colors.scheme === 'light' ? theme.defaultAlgorithm : theme.darkAlgorithm,
     token: {
       colorPrimary: colors.button,
       colorBgBase: colors.bg,
@@ -317,27 +426,32 @@ function antdTheme(colors: TelegramColors) {
 }
 
 /** Строка чата, которого ещё нет на сервере: только предпросмотр. */
-function previewChat(title: string): ChatSummary {
+function previewChat(title: string): ChatSummaryInterface {
   return {
     id: Date.now(),
     title,
-    type: "DIALOG",
-    preview: "",
+    type: 'DIALOG',
+    preview: '',
     time: Date.now(),
     unread: 0,
     muted: false,
     hasAvatar: false,
-    avatarVersion: "",
+    avatarVersion: '',
   };
 }
 
 /** Ставит отметку прочтения. Ошибка не мешает читать чат. */
-async function markRead(chatId: number | null, messageId: number): Promise<void> {
-  if (chatId == null) return;
+async function markRead(
+  chatId: number | null,
+  messageId: number,
+): Promise<void> {
+  if (chatId === null || chatId === undefined) {
+    return;
+  }
   try {
     await api(`/api/chats/${chatId}/read`, {
-      method: "POST",
-      body: JSON.stringify({messageId}),
+      method: 'POST',
+      body: JSON.stringify({ messageId }),
     });
   } catch {
     return;
@@ -350,40 +464,57 @@ async function postMessage(
   text: string,
   replyTo: number | null,
   files: File[],
-  voice: {blob: Blob; durationMs: number} | null,
-): Promise<ChatMessage> {
+  voice: { blob: Blob; durationMs: number; } | null,
+): Promise<ChatMessageInterface> {
   if (files.length === 0 && !voice) {
-    return api<ChatMessage>(`/api/chats/${chatId}/messages`, {
-      method: "POST",
-      body: JSON.stringify({text, replyTo}),
+    return api<ChatMessageInterface>(`/api/chats/${chatId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ text, replyTo }),
     });
   }
   const form = new FormData();
-  form.set("text", text);
-  if (replyTo != null) form.set("replyTo", String(replyTo));
-  for (const file of files) form.append("files", file);
-  if (voice) {
-    const named = new File([voice.blob], "voice.webm", {type: voice.blob.type || "audio/webm"});
-    form.set("voice", named);
-    form.set("voiceDuration", String(voice.durationMs));
+  form.set('text', text);
+  if (replyTo !== null && replyTo !== undefined) {
+    form.set('replyTo', String(replyTo));
   }
-  return api<ChatMessage>(`/api/chats/${chatId}/messages`, {method: "POST", body: form});
+  for (const file of files) {
+    form.append('files', file);
+  }
+  if (voice) {
+    const named = new File([voice.blob], 'voice.webm', {
+      type: voice.blob.type || 'audio/webm',
+    });
+    form.set('voice', named);
+    form.set('voiceDuration', String(voice.durationMs));
+  }
+  return api<ChatMessageInterface>(`/api/chats/${chatId}/messages`, {
+    method: 'POST',
+    body: form,
+  });
 }
 
 /** Пузырь для режима предпросмотра, когда сервера нет. */
-function localMessage(chatId: number, text: string, reply: ChatMessage | null): ChatMessage {
+function localMessage(
+  chatId: number,
+  text: string,
+  reply: ChatMessageInterface | null,
+): ChatMessageInterface {
   return {
     id: Date.now(),
     chatId,
     senderId: 1,
-    senderName: "Я",
+    senderName: 'Я',
     text,
     time: Date.now(),
     own: true,
     read: false,
     edited: false,
     reply: reply
-      ? {messageId: reply.id, text: reply.text || "вложение", senderName: reply.senderName}
+      ? {
+          messageId: reply.id,
+          text: reply.text || 'вложение',
+          senderName: reply.senderName,
+        }
       : null,
     attachments: [],
   };

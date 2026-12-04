@@ -28,8 +28,11 @@ from app.telegram_setup import (
     http_bind_host,
     prepare_telegram_startup,
 )
+from app.tls import install_public_ca
 from app.webapp.hub import Hub
 from app.webapp.service import MiniAppService
+
+install_public_ca()
 
 
 def create_app(settings: Settings, *, start_runtime: bool = True) -> FastAPI:

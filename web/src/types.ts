@@ -1,12 +1,12 @@
-/** Папка MAX. «Все» не ограничивает список. */
-export interface Folder {
+/** Папка MAX. Пустой chatIds не ограничивает список. */
+export interface FolderInterface {
   id: string;
   title: string;
   chatIds: number[] | null;
 }
 
 /** Строка списка чатов. */
-export interface ChatSummary {
+export interface ChatSummaryInterface {
   id: number;
   title: string;
   type: string;
@@ -19,20 +19,20 @@ export interface ChatSummary {
 }
 
 /** Свой профиль MAX, чтобы отличать исходящие. */
-export interface Me {
+export interface MeInterface {
   id: number;
   name: string;
 }
 
 /** Ответ списка чатов. */
-export interface ChatBundle {
-  me: Me;
-  folders: Folder[];
-  chats: ChatSummary[];
+export interface ChatBundleInterface {
+  me: MeInterface;
+  folders: FolderInterface[];
+  chats: ChatSummaryInterface[];
 }
 
 /** Вложение. Файл лежит по path и забирается с заголовком initData. */
-export interface Attachment {
+export interface AttachmentInterface {
   kind: string;
   path: string | null;
   name: string | null;
@@ -42,23 +42,25 @@ export interface Attachment {
   lottie: boolean;
   /** У видео есть отдельный кадр, его можно показать до воспроизведения. */
   poster?: boolean;
+  /** Амплитуды голосового, если MAX их прислал. */
+  wave?: string | null;
 }
 
 /** Кнопка под сообщением. Ссылка открывается, остальные только подпись. */
-export interface KeyButton {
+export interface KeyButtonInterface {
   text: string;
   url: string | null;
 }
 
 /** Цитата ответа. */
-export interface ReplyQuote {
+export interface ReplyQuoteInterface {
   messageId: number | null;
   text: string;
   senderName: string | null;
 }
 
 /** Сообщение в ленте. */
-export interface ChatMessage {
+export interface ChatMessageInterface {
   id: number;
   chatId: number | null;
   senderId: number | null;
@@ -68,13 +70,13 @@ export interface ChatMessage {
   own: boolean;
   read: boolean | null;
   edited: boolean;
-  reply: ReplyQuote | null;
-  attachments: Attachment[];
-  keyboard?: KeyButton[][];
+  reply: ReplyQuoteInterface | null;
+  attachments: AttachmentInterface[];
+  keyboard?: KeyButtonInterface[][];
 }
 
 /** Контакт MAX для нового чата. */
-export interface Contact {
+export interface ContactInterface {
   id: number;
   name: string;
   phone: string;
@@ -83,20 +85,20 @@ export interface Contact {
 }
 
 /** Страница истории. */
-export interface HistoryPage {
-  messages: ChatMessage[];
+export interface HistoryPageInterface {
+  messages: ChatMessageInterface[];
   hasMore: boolean;
 }
 
 /** Что уже загружено по одному чату. */
-export interface Thread {
-  items: ChatMessage[];
+export interface ThreadInterface {
+  items: ChatMessageInterface[];
   hasMore: boolean;
   loading: boolean;
 }
 
 /** Сессия Mini App. */
-export interface Session {
+export interface SessionInterface {
   telegramUserId: number;
   role: string;
   linked: boolean;
@@ -104,9 +106,21 @@ export interface Session {
 
 /** Событие сокета. */
 export type LiveEvent =
-  | {type: "ready"; telegramUserId: number}
-  | {type: "message"; message: ChatMessage}
-  | {type: "edit"; message: ChatMessage}
-  | {type: "delete"; chatId: number | null; messageIds: number[]}
-  | {type: "read"; chatId: number | null; userId: number | null; mark: number | null; unread: boolean}
-  | {type: "profile"; chatId: number; title: string; hasAvatar: boolean; avatarVersion: string};
+  | { type: 'ready'; telegramUserId: number; }
+  | { type: 'message'; message: ChatMessageInterface; }
+  | { type: 'edit'; message: ChatMessageInterface; }
+  | { type: 'delete'; chatId: number | null; messageIds: number[]; }
+  | {
+      type: 'read';
+      chatId: number | null;
+      userId: number | null;
+      mark: number | null;
+      unread: boolean;
+    }
+  | {
+      type: 'profile';
+      chatId: number;
+      title: string;
+      hasAvatar: boolean;
+      avatarVersion: string;
+    };

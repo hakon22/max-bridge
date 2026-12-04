@@ -41,7 +41,7 @@ jobs:
 
       - name: Build Mini App
         working-directory: web
-        run: npm ci && npm run build
+        run: npm ci && npm run lint && npm run build
 
   build:
     needs: [check, web]

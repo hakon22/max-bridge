@@ -1,16 +1,17 @@
-import {ArrowDownOutlined} from "@ant-design/icons";
-import {Bubble} from "@ant-design/x";
-import {Badge} from "antd";
-import {Fragment, useEffect, useRef, useState} from "react";
+import { ArrowDownOutlined } from '@ant-design/icons';
+import { Bubble } from '@ant-design/x';
+import { Badge } from 'antd';
+import { Fragment, useEffect, useRef, useState } from 'react';
 
-import {fetchAuthedBlob} from "../api";
-import {clockTime, dayLabel} from "../format";
-import {useThreadScroll} from "../hooks/useThreadScroll";
-import type {Attachment, ChatMessage} from "../types";
-import {AuthedMedia} from "./AuthedMedia";
+import { fetchAuthedBlob } from '@/api';
+import { AuthedMedia } from '@/components/AuthedMedia';
+import { clockTime, dayLabel } from '@/format';
+import { useThreadScroll } from '@/hooks/useThreadScroll';
+
+import type { AttachmentInterface, ChatMessageInterface } from '@/types';
 
 /** Лента: дни, пузыри Ant Design X, ответ по долгому нажатию, история вверх. */
-export function MessageList({
+export const MessageList = ({
   items,
   hasMore,
   loading,
@@ -19,22 +20,31 @@ export function MessageList({
   onReply,
   onOpenMedia,
 }: {
-  items: ChatMessage[];
+  items: ChatMessageInterface[];
   hasMore: boolean;
   loading: boolean;
   group: boolean;
   onLoadOlder: () => void;
-  onReply: (message: ChatMessage) => void;
-  onOpenMedia: (message: ChatMessage, attachment: Attachment) => void;
-}) {
+  onReply: (message: ChatMessageInterface) => void;
+  onOpenMedia: (
+    message: ChatMessageInterface,
+    attachment: AttachmentInterface,
+  ) => void;
+}) => {
   const [away, setAway] = useState(false);
   const [below, setBelow] = useState(0);
   const seen = useRef(items.length);
-  const {box, stick, onScroll, jumpDown} = useThreadScroll(items.length, loading, () => {
-    if (!hasMore || loading) return false;
-    onLoadOlder();
-    return true;
-  });
+  const { box, body, stick, onScroll, jumpDown } = useThreadScroll(
+    items.length,
+    loading,
+    () => {
+      if (!hasMore || loading) {
+        return false;
+      }
+      onLoadOlder();
+      return true;
+    },
+  );
 
   useEffect(() => {
     if (stick.current) {
@@ -42,7 +52,9 @@ export function MessageList({
       setBelow(0);
       return;
     }
-    if (items.length > seen.current) setBelow(items.length - seen.current);
+    if (items.length > seen.current) {
+      setBelow(items.length - seen.current);
+    }
   }, [items.length, stick]);
 
   return (
@@ -59,10 +71,12 @@ export function MessageList({
         }
       }}
     >
+      <div className="thread-body" ref={body}>
       {loading ? <p className="older">загрузка</p> : null}
       {items.map((message, index) => {
         const previous = items[index - 1];
-        const showDay = !previous || dayLabel(previous.time) !== dayLabel(message.time);
+        const showDay =
+          !previous || dayLabel(previous.time) !== dayLabel(message.time);
         return (
           <Fragment key={message.id}>
             {showDay ? <p className="day">{dayLabel(message.time)}</p> : null}
@@ -75,29 +89,43 @@ export function MessageList({
           </Fragment>
         );
       })}
+      </div>
       {away ? (
-        <Badge count={below} size="small" offset={[-4, 4]} className="jump-wrap">
-          <button type="button" className="jump" aria-label="вниз" onClick={jumpDown}>
+        <Badge
+          count={below}
+          size="small"
+          offset={[-4, 4]}
+          className="jump-wrap"
+        >
+          <button
+            type="button"
+            className="jump"
+            aria-label="вниз"
+            onClick={jumpDown}
+          >
             <ArrowDownOutlined />
           </button>
         </Badge>
       ) : null}
     </div>
   );
-}
+};
 
 /** Один пузырь. Долгое нажатие готовит ответ. */
-function MessageBubble({
+const MessageBubble = ({
   message,
   group,
   onReply,
   onOpenMedia,
 }: {
-  message: ChatMessage;
+  message: ChatMessageInterface;
   group: boolean;
-  onReply: (message: ChatMessage) => void;
-  onOpenMedia: (message: ChatMessage, attachment: Attachment) => void;
-}) {
+  onReply: (message: ChatMessageInterface) => void;
+  onOpenMedia: (
+    message: ChatMessageInterface,
+    attachment: AttachmentInterface,
+  ) => void;
+}) => {
   const timer = useRef(0);
 
   function press(): void {
@@ -111,10 +139,10 @@ function MessageBubble({
 
   return (
     <Bubble
-      placement={message.own ? "end" : "start"}
+      placement={message.own ? 'end' : 'start'}
       shape="default"
       variant="filled"
-      rootClassName={message.own ? "tg-own" : "tg-in"}
+      rootClassName={message.own ? 'tg-own' : 'tg-in'}
       content={
         <span className="bubble-body">
           {group && !message.own && message.senderName ? (
@@ -122,7 +150,7 @@ function MessageBubble({
           ) : null}
           {message.reply ? (
             <span className="quote">
-              <span>{message.reply.senderName || "сообщение"}</span>
+              <span>{message.reply.senderName || 'сообщение'}</span>
               {message.reply.text}
             </span>
           ) : null}
@@ -136,9 +164,14 @@ function MessageBubble({
           {message.text ? <span className="text">{message.text}</span> : null}
           {message.keyboard?.map((row, rowIndex) => (
             <span className="keys" key={rowIndex}>
-              {row.map((button) =>
+              {row.map(button =>
                 button.url ? (
-                  <a key={button.text} href={button.url} target="_blank" rel="noreferrer">
+                  <a
+                    key={button.text}
+                    href={button.url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
                     {button.text}
                   </a>
                 ) : (
@@ -148,35 +181,51 @@ function MessageBubble({
             </span>
           ))}
           <span className="meta">
-            {message.edited ? "изменено · " : ""}
+            {message.edited ? 'изменено · ' : ''}
             {clockTime(message.time)}
-            {message.own ? <span className="checks">{message.read ? "✓✓" : "✓"}</span> : null}
+            {message.own ? (
+              <span className="checks">{message.read ? '✓✓' : '✓'}</span>
+            ) : null}
           </span>
         </span>
       }
       styles={{
         content: {
-          background: message.own ? "var(--outgoing)" : "var(--incoming)",
-          color: "var(--text)",
-          borderRadius: message.own ? "16px 16px 6px 16px" : "16px 16px 16px 6px",
-          padding: "6px 8px 4px",
+          background: message.own ? 'var(--outgoing)' : 'var(--incoming)',
+          color: 'var(--text)',
+          borderRadius: message.own
+            ? '16px 16px 6px 16px'
+            : '16px 16px 16px 6px',
+          padding: '6px 8px 4px',
         },
       }}
       onPointerDown={press}
       onPointerUp={release}
       onPointerLeave={release}
-      onContextMenu={(event) => event.preventDefault()}
+      onContextMenu={event => event.preventDefault()}
     />
   );
-}
+};
 
 /** Вложение внутри пузыря. Файл скачивается, картинка открывается. */
-function AttachmentView({attachment, onOpen}: {attachment: Attachment; onOpen: () => void}) {
-  if (!attachment.path) return null;
-  if (attachment.kind === "file") {
+const AttachmentView = ({
+  attachment,
+  onOpen,
+}: {
+  attachment: AttachmentInterface;
+  onOpen: () => void;
+}) => {
+  if (!attachment.path) {
+    return null;
+  }
+  if (attachment.kind === 'file') {
     return (
-      <button type="button" className="file" onClick={() => download(attachment.path!, attachment.name)}>
-        {attachment.name || "Файл"}
+      <button
+        type="button"
+        className="file"
+        onClick={() => download(attachment.path!, attachment.name)}
+      >
+        {attachment.name || 'Файл'}
       </button>
     );
   }
@@ -187,17 +236,20 @@ function AttachmentView({attachment, onOpen}: {attachment: Attachment; onOpen: (
       durationMs={attachment.durationMs}
       lottie={attachment.lottie}
       poster={attachment.poster === true}
+      wave={attachment.wave}
       onOpen={onOpen}
     />
   );
-}
+};
 
 /** Скачивает файл с подписью. Картинкам это не нужно: они открываются тут же. */
 async function download(path: string, name: string | null): Promise<void> {
   const url = await fetchAuthedBlob(path);
-  const link = document.createElement("a");
+  const link = document.createElement('a');
   link.href = url;
-  link.download = name || "file";
+  link.download = name || 'file';
   link.click();
-  if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+  if (url.startsWith('blob:')) {
+    URL.revokeObjectURL(url);
+  }
 }

@@ -1,8 +1,8 @@
-import {useAuthedBlob} from "../hooks/useAuthedBlob";
-import {avatarColor, initials} from "../format";
+import { avatarColor, initials } from '@/format';
+import { useAuthedBlob } from '@/hooks/useAuthedBlob';
 
 /** Кружок чата: фото через прокси или буквы на цветном фоне. */
-export function Avatar({
+export const Avatar = ({
   title,
   chatId,
   hasAvatar,
@@ -14,14 +14,18 @@ export function Avatar({
   hasAvatar: boolean;
   version: string;
   size?: number;
-}) {
-  const path = hasAvatar ? `/api/avatars/chat/${chatId}?v=${encodeURIComponent(version)}` : null;
+}) => {
+  const path = hasAvatar
+    ? `/api/avatars/chat/${chatId}?v=${encodeURIComponent(version)}`
+    : null;
   const src = useAuthedBlob(path);
-  const style = {width: size, height: size, background: avatarColor(title)};
-  if (src) return <img className="avatar" src={src} alt="" style={style} />;
+  const style = { width: size, height: size, background: avatarColor(title) };
+  if (src) {
+    return <img className="avatar" src={src} alt="" style={style} />;
+  }
   return (
     <span className="avatar avatar-fallback" style={style}>
       {initials(title)}
     </span>
   );
-}
+};

@@ -1,0 +1,174 @@
+import { PauseCircleFilled, PlayCircleFilled } from '@ant-design/icons';
+import { useEffect, useRef, useState } from 'react';
+
+import { durationLabel } from '@/format';
+import { useAuthedBlob } from '@/hooks/useAuthedBlob';
+
+const SPEEDS = [1, 1.5, 2];
+
+/** Голосовое: кнопка, волна, прогресс и скорость. */
+export const VoiceNote = ({
+  path,
+  durationMs,
+  wave,
+}: {
+  path: string;
+  durationMs: number | null;
+  wave?: string | null;
+}) => {
+  const src = useAuthedBlob(path);
+  const audio = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [speed, setSpeed] = useState(1);
+  const [levels, setLevels] = useState<number[]>(() => levelsFromWave(wave));
+
+  useEffect(() => {
+    if (levels.length > 0 || !src) {
+      return;
+    }
+    let cancelled = false;
+    decodeLevels(src).then(next => {
+      if (!cancelled && next.length > 0) {
+        setLevels(next);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [levels.length, src]);
+
+  function toggle(): void {
+    const node = audio.current;
+    if (!node) {
+      return;
+    }
+    if (node.paused) {
+      node.playbackRate = speed;
+      node.play().catch(() => undefined);
+    } else {
+      node.pause();
+    }
+  }
+
+  function cycleSpeed(): void {
+    const next = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length] ?? 1;
+    setSpeed(next);
+    if (audio.current) {
+      audio.current.playbackRate = next;
+    }
+  }
+
+  const shown =
+    levels.length > 0 ? levels : Array.from({ length: 28 }, () => 0.25);
+  const played = Math.round(progress * shown.length);
+
+  return (
+    <span className="voice">
+      <button
+        type="button"
+        className="voice-play"
+        aria-label={playing ? 'пауза' : 'слушать'}
+        onClick={toggle}
+      >
+        {playing ? <PauseCircleFilled /> : <PlayCircleFilled />}
+      </button>
+      <span className="voice-wave" aria-hidden="true">
+        {shown.map((level, index) => (
+          <i
+            key={index}
+            className={index < played ? 'on' : ''}
+            style={{ height: `${8 + level * 18}px` }}
+          />
+        ))}
+      </span>
+      <button type="button" className="voice-speed" onClick={cycleSpeed}>
+        {speed}×
+      </button>
+      <span className="voice-time">{durationLabel(durationMs)}</span>
+      {src ? (
+        <audio
+          ref={audio}
+          src={src}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={() => {
+            setPlaying(false);
+            setProgress(0);
+          }}
+          onTimeUpdate={event => {
+            const node = event.currentTarget;
+            if (node.duration) {
+              setProgress(node.currentTime / node.duration);
+            }
+          }}
+        />
+      ) : null}
+    </span>
+  );
+};
+
+/** Делит строку wave на столбики от 0 до 1. */
+function levelsFromWave(wave: string | null | undefined): number[] {
+  if (!wave) {
+    return [];
+  }
+  if (wave.includes(',')) {
+    const numbers = wave
+      .split(',')
+      .map(part => Number(part))
+      .filter(value => Number.isFinite(value));
+    return resample(numbers, 28);
+  }
+  try {
+    const binary = atob(wave);
+    const bytes = Array.from(binary, char => char.charCodeAt(0));
+    return resample(bytes, 28);
+  } catch {
+    return [];
+  }
+}
+
+/** Считает амплитуду по файлу, если MAX волну не прислал. */
+async function decodeLevels(src: string): Promise<number[]> {
+  try {
+    const response = await fetch(src);
+    const bytes = await response.arrayBuffer();
+    const context = new AudioContext();
+    const buffer = await context.decodeAudioData(bytes.slice(0));
+    await context.close();
+    const channel = buffer.getChannelData(0);
+    const step = Math.max(1, Math.floor(channel.length / 28));
+    const peaks: number[] = [];
+    for (let index = 0; index < 28; index += 1) {
+      let peak = 0;
+      const start = index * step;
+      for (
+        let offset = 0;
+        offset < step && start + offset < channel.length;
+        offset += 1
+      ) {
+        peak = Math.max(peak, Math.abs(channel[start + offset] ?? 0));
+      }
+      peaks.push(peak);
+    }
+    const top = Math.max(...peaks, 0.01);
+    return peaks.map(value => value / top);
+  } catch {
+    return [];
+  }
+}
+
+/** Сжимает ряд чисел до нужного числа столбиков. */
+function resample(values: number[], count: number): number[] {
+  if (values.length === 0) {
+    return [];
+  }
+  const top = Math.max(...values.map(value => Math.abs(value)), 1);
+  const result: number[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const at = Math.floor((index / count) * values.length);
+    result.push(Math.min(1, Math.abs(values[at] ?? 0) / top));
+  }
+  return result;
+}
