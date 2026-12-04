@@ -347,6 +347,23 @@ async def test_telegram_reply_is_sent_to_max_as_reply_to() -> None:
     assert links.pairs[-1][3] == MessageDirection.OUTGOING
 
 
+async def test_telegram_reply_keeps_a_snowflake_id() -> None:
+    snow = 117729962288508103
+    bridge, links, _bot = _bridge()
+    links.pairs.append((snow, -100, 810, MessageDirection.INCOMING))
+    sent: dict = {}
+
+    class Client:
+        async def send_message(self, chat_id, text=None, reply_to=None, attachments=None):
+            del chat_id, text, attachments
+            sent["reply_to"] = reply_to
+            return SimpleNamespace(id=41)
+
+    await bridge.forward_telegram_message(Client(), 1, 100, _telegram(900, "отвечаю", 810))
+    assert sent["reply_to"] == snow
+    assert type(sent["reply_to"]) is int
+
+
 async def test_telegram_reply_rejection_is_resent_with_a_quote() -> None:
     bridge, links, _bot = _bridge()
     links.pairs.append((40, -100, 810, MessageDirection.INCOMING))
@@ -421,7 +438,7 @@ def test_mini_app_quote_names_me_and_a_contact() -> None:
         chat=None,
     )
     assert own["reply"]["senderName"] == "Вы"
-    assert own["reply"]["messageId"] == 4
+    assert own["reply"]["messageId"] == "4"
     assert other["reply"]["senderName"] == "Аня"
     assert other["reply"]["text"] == "было"
 
@@ -461,7 +478,7 @@ async def test_mini_app_send_passes_reply_to_pymax(tmp_path) -> None:
         "chat_id": 100,
         "attachments": None,
     }
-    assert body["id"] == 50
+    assert body["id"] == "50"
     assert body["text"] == "ответ"
 
 

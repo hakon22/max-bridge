@@ -267,7 +267,7 @@ def present_chat(client: object, chat: object, *, muted: bool = False) -> dict:
     except (TypeError, ValueError):
         unread = 0
     return {
-        "id": int(chat.id),
+        "id": json_id(chat.id) or "0",
         "title": _chat_title(client, chat),
         "type": _chat_type(chat) or "CHAT",
         "preview": message_preview(last, own=own),
@@ -321,9 +321,9 @@ def present_message(message: object, client: object, chat: object | None) -> dic
     status = getattr(message, "status", None)
     status_text = str(getattr(status, "value", status) or "").upper()
     return {
-        "id": int(message.id),
-        "chatId": _int_or_none(getattr(message, "chat_id", None)),
-        "senderId": sender_id,
+        "id": json_id(message.id) or "0",
+        "chatId": json_id(getattr(message, "chat_id", None)),
+        "senderId": json_id(sender_id),
         "senderName": None if own else _sender_name(client, sender_id),
         "text": text,
         "time": _message_time(message) or 0,
@@ -502,7 +502,7 @@ def _reply(message: object, client: object) -> dict | None:
     else:
         sender = _nested_author(nested, client)
     return {
-        "messageId": _int_or_none(getattr(nested, "id", None)),
+        "messageId": json_id(getattr(nested, "id", None)),
         "text": text[:200],
         "senderName": sender,
     }
@@ -599,6 +599,23 @@ def _duration_ms(raw: object) -> int | None:
     if value < 1000:
         return value * 1000
     return value
+
+
+def json_id(raw: object) -> str | None:
+    """Десятичная строка id MAX.
+
+    Число в JSON Mini App округляется после 2^53. Строка сохраняет id целиком.
+
+    Args:
+        raw: id сообщения, чата, пользователя или файла.
+
+    Returns:
+        Строка цифр или None.
+    """
+    number = _int_or_none(raw)
+    if number is None:
+        return None
+    return str(number)
 
 
 def _int_or_none(raw: object) -> int | None:

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { hideAfterHeartbeat } from '../src/pageLife.ts';
+import { chatIdFromStartParam } from '../src/startChat.ts';
 import {
   fillReply,
   isDoubleTap,
@@ -45,10 +46,10 @@ test('левый край оставлен системному жесту', () 
 });
 
 test('двойное касание только того же пузыря и только сразу', () => {
-  assert.equal(isDoubleTap(null, 0, 4, 100), false);
-  assert.equal(isDoubleTap(4, 100, 5, 200), false);
-  assert.equal(isDoubleTap(4, 100, 4, 300), true);
-  assert.equal(isDoubleTap(4, 100, 4, 500), false);
+  assert.equal(isDoubleTap(null, 0, '4', 100), false);
+  assert.equal(isDoubleTap('4', 100, '5', 200), false);
+  assert.equal(isDoubleTap('4', 100, '4', 300), true);
+  assert.equal(isDoubleTap('4', 100, '4', 500), false);
 });
 
 test('цитата берёт текст, а без текста — вид вложения', () => {
@@ -58,18 +59,26 @@ test('цитата берёт текст, а без текста — вид вл
   assert.equal(snippetOf('я'.repeat(90), null).length, 81);
   assert.equal(replyAuthor(true, 'Анна'), 'Вы');
   assert.equal(replyAuthor(false, 'Анна'), 'Анна');
-  assert.deepEqual(quoteFrom(4, '', false, null, 'photo'), {
-    messageId: 4,
+  assert.deepEqual(quoteFrom('4', '', false, null, 'photo'), {
+    messageId: '4',
     text: 'Фото',
     senderName: 'Сообщение',
   });
 });
 
+test('startapp открывает чат по строковому id', () => {
+  const snow = '117729962288508103';
+  assert.equal(chatIdFromStartParam(`chat_${snow}`), snow);
+  assert.equal(chatIdFromStartParam('chats'), null);
+  assert.equal(chatIdFromStartParam('chat_'), null);
+  assert.equal(chatIdFromStartParam(''), null);
+});
+
 test('повтор сокета дописывает цитату и не затирает уже показанную', () => {
-  const bare = { id: 2, reply: null };
+  const bare = { id: '2', reply: null };
   const quoted = {
-    id: 2,
-    reply: { messageId: 1, text: 'было', senderName: 'Анна' },
+    id: '2',
+    reply: { messageId: '1', text: 'было', senderName: 'Анна' },
   };
   assert.equal(fillReply(bare, quoted).reply?.text, 'было');
   assert.equal(fillReply(quoted, bare), quoted);

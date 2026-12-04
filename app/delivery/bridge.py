@@ -9,7 +9,12 @@ from typing import Protocol
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import FSInputFile, ReplyParameters
+from aiogram.types import (
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    ReplyParameters,
+)
 from aiogram.types import Message as TelegramMessage
 from pymax import Client
 from pymax import Message as MaxMessage
@@ -28,6 +33,7 @@ from pymax.types.domain import (
 )
 from pymax.types.domain.enums import LinkType
 
+from app.bot.links import chat_app_link
 from app.catch_up import (
     SyncItem,
     advanced_cursor,
@@ -127,6 +133,8 @@ class Bridge:
         self._echo_ids: set[tuple[int, int]] = set()
         self._pending_refill: set[int] = set()
         self._importing = 0
+        self._cached_username: str | None = None
+        self._bot_username_loaded = False
 
     async def catch_up(
         self,
@@ -331,6 +339,9 @@ class Bridge:
         loaded = 0
         delivered = 0
         target = "-"
+        if forum_id is None:
+            await self._sync_without_forum(account_id, client, chat, row, me, cursor)
+            return
         try:
             if cursor is None:
                 decision = "import"
@@ -413,10 +424,10 @@ class Bridge:
         Returns:
             True, если будет импорт последних сообщений, а не только догон.
         """
-        if getattr(row, "last_sync_message_id", None) is None:
-            return True
         if forum_id is None:
             return False
+        if getattr(row, "last_sync_message_id", None) is None:
+            return True
         floor = await self._backfill_floor(
             chat,
             row,
@@ -819,6 +830,17 @@ class Bridge:
         if reply_to is None and quote:
             body = _prepend_quote(body, quote)
             quote = None
+        if user.forum_chat_id is None:
+            return await self._notify_incoming(
+                client,
+                message,
+                row,
+                user,
+                chat,
+                own,
+                advance_cursor,
+                history_import=history_import,
+            )
         if not body and not _file_attaches(message):
             await self._note_seen(row.id, message.id, advance_cursor)
             self._last_target = "skip:empty"
@@ -879,6 +901,9 @@ class Bridge:
         """
         if message.chat_id is None or not message.text:
             return
+        user = await self._owner(account_id)
+        if user is None or user.forum_chat_id is None:
+            return
         row = await self._repository.get_or_create_chat(
             account_id,
             message.chat_id,
@@ -923,6 +948,9 @@ class Bridge:
             chat_id: Чат MAX.
             message_ids: Какие сообщения удалили.
         """
+        user = await self._owner(account_id)
+        if user is None or user.forum_chat_id is None:
+            return
         row = await self._repository.get_or_create_chat(account_id, chat_id, None, None)
         for message_id in message_ids:
             links = await self._repository.list_links_for_max_message(row.id, message_id)
@@ -1056,6 +1084,137 @@ class Bridge:
             return False
         await self._repository.set_muted(row.id, muted)
         return True
+
+    async def _sync_without_forum(
+        self,
+        account_id: int,
+        client: Client,
+        chat: object,
+        row: object,
+        me: int | None,
+        cursor: int | None,
+    ) -> None:
+        """Без группы историю не копирует. Курсор прыгает в хвост, дырку догоняет коротко.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент MAX.
+            chat: Чат.
+            row: Строка max_chat.
+            me: Свой id.
+            cursor: Уже закрытый id или None.
+        """
+        last_id = _last_message_id(chat)
+        if cursor is None:
+            if last_id is not None:
+                await self._repository.mark_seen(row.id, last_id)
+            _log_import(chat, "skip", "notify_only", 0, 0, target="dm")
+            return
+        if last_id is not None and last_id > cursor:
+            await self._catch_up_chat(account_id, client, chat, row.id, cursor, me)
+        _log_import(chat, "skip", "notify_only", 0, 0, target="-")
+
+    async def _notify_incoming(
+        self,
+        client: Client,
+        message: MaxMessage,
+        row: MaxChat,
+        user: TelegramUser,
+        chat: object | None,
+        own: bool,
+        advance_cursor: bool,
+        *,
+        history_import: bool,
+    ) -> bool:
+        """Одно короткое уведомление в личку. Файлы не скачивает.
+
+        Свои сообщения, уже прочитанные на другом устройстве и хвост истории
+        молчат. Звук темы, если он выключен, остаётся выключенным.
+
+        Args:
+            client: Клиент MAX.
+            message: Входящее сообщение.
+            row: Строка чата.
+            user: Владелец.
+            chat: Чат или None.
+            own: Сообщение наше.
+            advance_cursor: Двигать курсор.
+            history_import: Это перенос хвоста, его в личку не шлём.
+
+        Returns:
+            True, если событие закрыто.
+        """
+        if own or history_import or _read_by_owner(chat, message, _own_id(client)):
+            await self._note_seen(row.id, message.id, advance_cursor)
+            self._last_target = "skip:notify"
+            return True
+        text = _notification_text(message, client, chat)
+        if not text:
+            await self._note_seen(row.id, message.id, advance_cursor)
+            self._last_target = "skip:empty"
+            return True
+        markup = await self._open_chat_markup(message.chat_id)
+        silent = bool(getattr(row, "notifications_muted", False))
+        try:
+            sent = await self._call(
+                lambda: self._bot.send_message(
+                    chat_id=user.telegram_id,
+                    text=text,
+                    disable_notification=silent,
+                    reply_markup=markup,
+                )
+            )
+        except Exception as error:
+            log.error(self._tag, "уведомление не ушло", f"max_message={message.id}", error)
+            return False
+        self._last_target = f"dm:{user.telegram_id}"
+        await self._repository.add_message_links(
+            row.id,
+            message.id,
+            user.telegram_id,
+            [sent.message_id],
+            MessageDirection.INCOMING,
+        )
+        await self._note_seen(row.id, message.id, advance_cursor)
+        return True
+
+    async def _open_chat_markup(self, chat_id: int | None) -> InlineKeyboardMarkup | None:
+        """Кнопка «Открыть» на этот чат в Mini App.
+
+        Args:
+            chat_id: Чат MAX.
+
+        Returns:
+            Клавиатура или None, если имени бота нет.
+        """
+        if chat_id is None:
+            return None
+        link = chat_app_link(await self._bot_username(), chat_id)
+        if link is None:
+            return None
+        button = InlineKeyboardButton(text="Открыть", url=link)
+        return InlineKeyboardMarkup(inline_keyboard=[[button]])
+
+    async def _bot_username(self) -> str | None:
+        """username бота без собаки. Спрашивает Telegram один раз.
+
+        Returns:
+            Имя или None.
+        """
+        if self._bot_username_loaded:
+            return self._cached_username
+        self._bot_username_loaded = True
+        getter = getattr(self._bot, "get_me", None)
+        if getter is None:
+            return None
+        try:
+            me = await getter()
+        except Exception as error:
+            log.warning(self._tag, "имя бота не прочиталось", type(error).__name__)
+            return None
+        name = getattr(me, "username", None)
+        self._cached_username = str(name).lstrip("@") if name else None
+        return self._cached_username
 
     async def _deliver(
         self,
@@ -2436,6 +2595,135 @@ def _reply_rejected(error: TelegramBadRequest) -> bool:
             "message_id_invalid",
         )
     )
+
+
+def _read_by_owner(chat: object | None, message: object, me: int | None) -> bool:
+    """Сообщение уже прочитано нашим аккаунтом на другом устройстве.
+
+    Args:
+        chat: Чат с отметками участников.
+        message: Сообщение.
+        me: Наш id.
+
+    Returns:
+        True, если наша отметка не старше сообщения.
+    """
+    if chat is None or me is None:
+        return False
+    raw = getattr(chat, "participants", None)
+    if not isinstance(raw, dict):
+        return False
+    mark = raw.get(me)
+    if mark is None:
+        mark = raw.get(str(me))
+    try:
+        value = int(mark)
+    except (TypeError, ValueError):
+        return False
+    if value > 10_000_000_000:
+        try:
+            moment = int(getattr(message, "time", 0) or 0)
+        except (TypeError, ValueError):
+            return False
+        return value >= moment
+    try:
+        return value >= int(getattr(message, "id", 0))
+    except (TypeError, ValueError):
+        return False
+
+
+def _notification_text(message: object, client: object, chat: object | None) -> str:
+    """Короткая строка уведомления. Текст обрезается, файл не описывается целиком.
+
+    Args:
+        message: Сообщение MAX.
+        client: Клиент, чтобы найти имя.
+        chat: Чат. В группе в строку входит его название.
+
+    Returns:
+        Строка или пусто, если писать нечего.
+    """
+    preview = _notify_preview(message)
+    if not preview:
+        return ""
+    author = _notify_author(message, client)
+    chat_type = _chat_type(chat)
+    if chat_type in {"CHAT", "CHANNEL"}:
+        title = _chat_title(client, chat) if chat is not None else "Чат"
+        return f"{title} · {author}: {preview}"
+    return f"{author}: {preview}"
+
+
+def _notify_preview(message: object) -> str:
+    """Текст до 100 символов или метка вложения.
+
+    Args:
+        message: Сообщение.
+
+    Returns:
+        Фрагмент или пустая строка.
+    """
+    text = " ".join(str(getattr(message, "text", "") or "").split())
+    if text:
+        if len(text) > 100:
+            return f"{text[:99]}…"
+        return text
+    for attach in getattr(message, "attaches", None) or []:
+        label = _notify_media_label(attach)
+        if label:
+            return label
+    return ""
+
+
+def _notify_media_label(attach: object) -> str | None:
+    """Метка вложения для уведомления.
+
+    Args:
+        attach: Вложение PyMax.
+
+    Returns:
+        Скобка или None.
+    """
+    if isinstance(attach, PhotoAttachment):
+        return "[Фото]"
+    if isinstance(attach, VideoAttachment):
+        return "[Видео]"
+    if isinstance(attach, StickerAttachment):
+        return "[Стикер]"
+    if isinstance(attach, AudioAttachment):
+        return "[Голосовое]"
+    if isinstance(attach, FileAttachment):
+        return "[Файл]"
+    if isinstance(attach, ContactAttachment):
+        return "[Контакт]"
+    if isinstance(attach, ShareAttachment):
+        return "[Ссылка]"
+    if isinstance(attach, PollAttachment):
+        return "[Опрос]"
+    if isinstance(attach, CallAttachment):
+        return "[Звонок]"
+    return None
+
+
+def _notify_author(message: object, client: object) -> str:
+    """Имя отправителя для уведомления.
+
+    Args:
+        message: Сообщение.
+        client: Клиент с контактами.
+
+    Returns:
+        Имя или id.
+    """
+    sender = getattr(message, "sender", None)
+    if sender is None:
+        return "Сообщение"
+    for user in getattr(client, "contacts", None) or []:
+        if user is not None and getattr(user, "id", None) == sender:
+            name = _person_name(user)
+            if name:
+                return name
+    return f"id {sender}"
 
 
 def _compose_body(

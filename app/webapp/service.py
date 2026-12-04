@@ -27,7 +27,7 @@ from app.phone import normalize_phone
 from app.voice import looks_like_ogg
 from app.webapp.cache import cached_download, sniff_media_type
 from app.webapp.media import attachment_source, avatar_source
-from app.webapp.present import _version, present_chat, present_message, user_avatar_url
+from app.webapp.present import _version, json_id, present_chat, present_message, user_avatar_url
 from app.webapp.profiles import ProfileRefresher, replace_chat
 
 
@@ -166,11 +166,11 @@ class MiniAppService:
                 raise WebAppError(404, "not_in_max")
             raise WebAppError(502, "max_unavailable")
         for chat in payload["chats"]:
-            if chat["id"] == chat_id:
+            if str(chat["id"]) == str(chat_id):
                 return {"chat": chat}
         return {
             "chat": {
-                "id": chat_id,
+                "id": json_id(chat_id) or "0",
                 "title": opened.title or "Диалог",
                 "type": "DIALOG",
                 "preview": "",
@@ -206,7 +206,7 @@ class MiniAppService:
                     except Exception:
                         pass
                 items.append(present_message(message, run.client, chat))
-        items.sort(key=lambda item: (item["time"], item["id"]))
+        items.sort(key=lambda item: (item["time"], int(item["id"])))
         return {"messages": items, "hasMore": len(items) >= HISTORY_UI_PAGE_SIZE}
 
     async def send(
@@ -378,15 +378,14 @@ class MiniAppService:
         """
         ids = []
         for item in getattr(event, "message_ids", None) or []:
-            try:
-                ids.append(int(item))
-            except (TypeError, ValueError):
-                continue
+            text = json_id(item)
+            if text is not None:
+                ids.append(text)
         await self._hub.publish(
             run.telegram_id,
             {
                 "type": "delete",
-                "chatId": _safe_int(getattr(event, "chat_id", None)),
+                "chatId": json_id(getattr(event, "chat_id", None)),
                 "messageIds": ids,
             },
         )
@@ -402,8 +401,8 @@ class MiniAppService:
             run.telegram_id,
             {
                 "type": "read",
-                "chatId": _safe_int(getattr(event, "chat_id", None)),
-                "userId": _safe_int(getattr(event, "user_id", None)),
+                "chatId": json_id(getattr(event, "chat_id", None)),
+                "userId": json_id(getattr(event, "user_id", None)),
                 "mark": _safe_int(getattr(event, "mark", None)),
                 "unread": bool(getattr(event, "set_as_unread", False)),
             },
@@ -490,7 +489,10 @@ class MiniAppService:
         from app.delivery.bridge import _person_name
 
         return {
-            "me": {"id": me or 0, "name": _person_name(contact) if contact is not None else ""},
+            "me": {
+                "id": json_id(me) or "0",
+                "name": _person_name(contact) if contact is not None else "",
+            },
             "folders": await _folders(run.client),
             "chats": chats,
         }
@@ -704,7 +706,7 @@ def _contact_row(user: object) -> dict | None:
     phone = str(getattr(user, "phone", None) or "")
     avatar = user_avatar_url(user)
     return {
-        "id": numeric,
+        "id": json_id(numeric) or "0",
         "name": name,
         "phone": phone,
         "hasAvatar": avatar is not None,
@@ -790,12 +792,11 @@ async def _folders(client: object) -> list[dict]:
         log.warning("MiniApp", "папки не прочитались", error)
         return tabs
     for folder in getattr(listing, "folders", None) or []:
-        include: list[int] = []
+        include: list[str] = []
         for raw in getattr(folder, "include", None) or []:
-            try:
-                include.append(int(raw))
-            except (TypeError, ValueError):
-                continue
+            text = json_id(raw)
+            if text is not None:
+                include.append(text)
         title = getattr(folder, "title", None) or getattr(folder, "name", None)
         if not title or not include:
             continue

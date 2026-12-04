@@ -10,7 +10,7 @@ import type {
 /** Лента и список, которые двигает сокет. */
 export interface LiveStateInterface {
   chats: ChatSummaryInterface[];
-  threads: Record<number, ThreadInterface>;
+  threads: Record<string, ThreadInterface>;
 }
 
 /**
@@ -20,7 +20,7 @@ export interface LiveStateInterface {
 export function applyLiveEvent(
   state: LiveStateInterface,
   event: LiveEvent,
-  openId: number | null,
+  openId: string | null,
 ): LiveStateInterface {
   if (event.type === 'message') {
     return insertMessage(state, event.message, openId);
@@ -49,7 +49,7 @@ export function applyLiveEvent(
 function insertMessage(
   state: LiveStateInterface,
   message: ChatMessageInterface,
-  openId: number | null,
+  openId: string | null,
 ): LiveStateInterface {
   const chatId = message.chatId;
   if (chatId === null || chatId === undefined) {
@@ -131,8 +131,8 @@ function replaceMessage(
 
 function dropMessages(
   state: LiveStateInterface,
-  chatId: number | null,
-  ids: number[],
+  chatId: string | null,
+  ids: string[],
 ): LiveStateInterface {
   if (chatId === null || chatId === undefined) {
     return state;
@@ -151,8 +151,8 @@ function dropMessages(
 
 function markRead(
   state: LiveStateInterface,
-  chatId: number | null,
-  userId: number | null,
+  chatId: string | null,
+  userId: string | null,
   mark: number | null,
 ): LiveStateInterface {
   if (
@@ -171,9 +171,7 @@ function markRead(
     if (!item.own || item.senderId === userId) {
       return item;
     }
-    const stamp = item.time > 10_000_000_000 ? item.time : item.id;
-    const comparable = mark > 10_000_000_000 ? item.time : stamp;
-    return comparable <= mark ? { ...item, read: true } : item;
+    return readCovers(item, mark) ? { ...item, read: true } : item;
   });
   return {
     ...state,
@@ -183,7 +181,7 @@ function markRead(
 
 function renameChat(
   state: LiveStateInterface,
-  chatId: number,
+  chatId: string,
   title: string,
   hasAvatar: boolean,
   avatarVersion: string,
@@ -198,7 +196,31 @@ function byTime(
   left: ChatMessageInterface,
   right: ChatMessageInterface,
 ): number {
-  return left.time - right.time || left.id - right.id;
+  return left.time - right.time || compareId(left.id, right.id);
+}
+
+/** Сравнение десятичных id без Number: длинная строка больше короткой. */
+function compareId(left: string, right: string): number {
+  const a = left.replace(/^0+/, '') || '0';
+  const b = right.replace(/^0+/, '') || '0';
+  if (a.length !== b.length) {
+    return a.length - b.length;
+  }
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
+}
+
+/** Отметка прочтения — время в миллисекундах или короткий id. */
+function readCovers(item: ChatMessageInterface, mark: number): boolean {
+  if (mark > 10_000_000_000) {
+    return item.time <= mark;
+  }
+  return compareId(item.id, String(mark)) <= 0;
 }
 
 /** Склеивает страницу истории с тем, что уже на экране. */
@@ -206,7 +228,7 @@ export function mergePage(
   current: ThreadInterface | undefined,
   page: { messages: ChatMessageInterface[]; hasMore: boolean; },
 ): ThreadInterface {
-  const map = new Map<number, ChatMessageInterface>();
+  const map = new Map<string, ChatMessageInterface>();
   for (const item of current?.items ?? []) {
     map.set(item.id, item);
   }

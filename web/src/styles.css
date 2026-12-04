@@ -872,6 +872,18 @@ button {
   min-width: 0;
 }
 
+.chat-conversations .ant-conversations-creation {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+
+.chat-conversations .ant-conversations-creation .anticon {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+
 .clip-empty {
   display: none;
 }

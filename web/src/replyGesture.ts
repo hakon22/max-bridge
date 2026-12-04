@@ -15,7 +15,7 @@ export const DOUBLE_TAP_MS = 280;
 
 /** Цитата, которую Mini App показывает над полем и в пузыре. */
 export interface QuoteInterface {
-  messageId: number | null;
+  messageId: string | null;
   text: string;
   senderName: string | null;
 }
@@ -91,9 +91,9 @@ export const swipeBlockedByEdge = (x: number): boolean => x < SWIPE_EDGE_PX;
  * @returns true, если это двойное касание.
  */
 export const isDoubleTap = (
-  previousId: number | null,
+  previousId: string | null,
   previousAt: number,
-  id: number,
+  id: string,
   now: number,
 ): boolean => {
   if (previousId === null || previousId !== id) {
@@ -155,7 +155,7 @@ export const replyAuthor = (
  * @returns Цитата ленты.
  */
 export const quoteFrom = (
-  id: number,
+  id: string,
   text: string,
   own: boolean,
   senderName: string | null,

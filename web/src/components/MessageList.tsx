@@ -28,7 +28,7 @@ interface GestureBagInterface {
   items: () => ChatMessageInterface[];
   onReply: (message: ChatMessageInterface) => void;
   drag: { current: DragInterface | null; };
-  lastTap: { current: { id: number; at: number; } | null; };
+  lastTap: { current: { id: string; at: number; } | null; };
 }
 
 /**
@@ -42,8 +42,7 @@ function replyFromRow(row: HTMLElement, bag: GestureBagInterface): void {
   if (!raw) {
     return;
   }
-  const id = Number(raw);
-  const message = bag.items().find(item => item.id === id);
+  const message = bag.items().find(item => item.id === raw);
   if (!message) {
     return;
   }
@@ -237,7 +236,7 @@ function attachReplyGesture(
       return;
     }
     const raw = current.row.dataset.messageId;
-    const id = raw ? Number(raw) : 0;
+    const id = raw ?? '';
     const now = Date.now();
     const previous = bag.lastTap.current;
     if (previous && isDoubleTap(previous.id, previous.at, id, now)) {
@@ -308,8 +307,8 @@ export const MessageList = ({
   const seen = useRef(items.length);
   const itemsRef = useRef(items);
   const drag = useRef<DragInterface | null>(null);
-  const lastTap = useRef<{ id: number; at: number; } | null>(null);
-  const jumpId = useRef<number | null>(null);
+  const lastTap = useRef<{ id: string; at: number; } | null>(null);
+  const jumpId = useRef<string | null>(null);
   const jumpGuard = useRef(0);
   const onReplyRef = useRef(onReply);
   const loadOlderRef = useRef(onLoadOlder);
@@ -399,7 +398,7 @@ export const MessageList = ({
    *
    * @param id - id исходного сообщения или null.
    */
-  function jumpTo(id: number | null): void {
+  function jumpTo(id: string | null): void {
     if (id === null || id === undefined) {
       return;
     }
@@ -488,7 +487,7 @@ const MessageBubble = ({
   group: boolean;
   follows: boolean;
   kind: string;
-  onJump: (id: number | null) => void;
+  onJump: (id: string | null) => void;
   onOpenMedia: (
     message: ChatMessageInterface,
     attachment: AttachmentInterface,
@@ -617,7 +616,7 @@ const QuoteBlock = ({
   onJump,
 }: {
   reply: NonNullable<ChatMessageInterface['reply']>;
-  onJump: (id: number | null) => void;
+  onJump: (id: string | null) => void;
 }) => {
   const author = reply.senderName || 'Сообщение';
   const body = (
