@@ -40,13 +40,13 @@ async def load_account_chats(client: object) -> list:
         for chat in await _page_chats(client):
             _put(by_id, chat)
     except Exception as error:
-        log.warning(_TAG, "список чатов не долистался", str(error))
+        log.error(_TAG, "список чатов не долистался", error)
 
     try:
         for chat in await _chats_from_folders(client, set(by_id)):
             _put(by_id, chat)
     except Exception as error:
-        log.warning(_TAG, "чаты из папок не добрались", str(error))
+        log.error(_TAG, "чаты из папок не добрались", error)
 
     _remember(client, list(by_id.values()))
     return list(by_id.values())
@@ -101,7 +101,7 @@ async def _page_chats(client: object) -> list:
     try:
         return await _page_via_invoke(invoke)
     except Exception as error:
-        log.warning(_TAG, "CHATS_LIST не принял count, листаю fetch_chats", str(error))
+        log.error(_TAG, "CHATS_LIST не принял count, листаю fetch_chats", error)
         return await _page_via_fetch(client)
 
 
@@ -238,9 +238,59 @@ def _as_chat(item: object) -> Chat | None:
         return None
     try:
         return Chat.model_validate(item)
-    except Exception as error:
-        log.warning(_TAG, "чат из списка не разобрался", str(error))
+    except Exception as first_error:
+        repaired = _repair_list_payload(item)
+        if repaired is None:
+            log.error(_TAG, "чат из списка не разобрался", _chat_hint(item), first_error)
+            return None
+        try:
+            chat = Chat.model_validate(repaired)
+        except Exception as error:
+            log.error(_TAG, "чат из списка не разобрался", _chat_hint(item), error)
+            return None
+        log.info(_TAG, "у чата из списка короткое lastMessage", f"chat={chat.id}")
+        return chat
+
+
+def _repair_list_payload(item: dict) -> dict | None:
+    """Убирает укороченное lastMessage, из-за которого PyMax отклоняет весь чат.
+
+    В CHATS_LIST у последнего сообщения часто нет id и type. Модель Message
+    без них не собирается, и чат пропадал из импорта целиком.
+
+    Args:
+        item: Сырой объект чата.
+
+    Returns:
+        Копия без битого сообщения и с messagesCount, либо None если чинить нечего.
+    """
+    data = dict(item)
+    dropped = False
+    for key in ("lastMessage", "last_message", "pinnedMessage", "pinned_message"):
+        value = data.get(key)
+        if isinstance(value, dict) and ("id" not in value or "type" not in value):
+            data.pop(key)
+            dropped = True
+    if not dropped:
         return None
+    new_messages = _as_int(data.get("newMessages", data.get("new_messages"))) or 0
+    count = _as_int(data.get("messagesCount", data.get("messages_count"))) or 0
+    if count < 1:
+        data["messagesCount"] = max(new_messages, 1)
+    return data
+
+
+def _chat_hint(item: dict) -> str:
+    """Короткий id для лога, без текста сообщения.
+
+    Args:
+        item: Сырой чат.
+
+    Returns:
+        chat=<id> или chat=?.
+    """
+    chat_id = item.get("id")
+    return f"chat={chat_id}" if chat_id is not None else "chat=?"
 
 
 def _next_marker(raw: object, page: list, current: int) -> int | None:

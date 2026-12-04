@@ -58,10 +58,12 @@ def test_chat_without_messages_is_not_a_topic() -> None:
     silent = type("Chat", (), {"last_message": None, "messages_count": None})()
     with_last = type("Chat", (), {"last_message": object(), "messages_count": 0})()
     counted = type("Chat", (), {"last_message": None, "messages_count": 3})()
+    unread = type("Chat", (), {"last_message": None, "messages_count": 0, "new_messages": 1})()
     assert chat_has_messages(empty) is False
     assert chat_has_messages(silent) is False
     assert chat_has_messages(with_last) is True
     assert chat_has_messages(counted) is True
+    assert chat_has_messages(unread) is True
 
 
 def test_cursor_does_not_jump_over_a_message_that_is_not_delivered_yet() -> None:

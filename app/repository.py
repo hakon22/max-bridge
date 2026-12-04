@@ -391,6 +391,26 @@ class Repository:
             account.updated = datetime.now(UTC)
             await session.commit()
 
+    async def list_account_chats(self, account_id: int) -> list[MaxChat]:
+        """Чаты аккаунта, пока строки ещё не стёрты каскадом.
+
+        Args:
+            account_id: max_account.id.
+
+        Returns:
+            Строки max_chat, в том числе с id тем форума.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(MaxChat).where(MaxChat.max_account_id == account_id)
+            )
+            chats: list[MaxChat] = []
+            for chat in result.scalars():
+                detached = _detach(session, chat)
+                if detached is not None:
+                    chats.append(detached)
+            return chats
+
     async def delete_max_account(self, account_id: int) -> None:
         """Удаляет аккаунт вместе с чатами и соответствием id.
 

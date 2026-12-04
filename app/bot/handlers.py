@@ -13,9 +13,25 @@ from app.bot.states import LinkingStates, WhitelistStates
 from app.constants import GENERAL_TOPIC_ID
 from app.context import AppContext
 from app.delivery.bridge import DialogFailure
+from app.logging import log
 from app.max_runtime.manager import LinkFailure
 from app.models import MaxAccountStatus, UserRole
 from app.phone import is_sms_code, mask_phone, normalize_phone
+
+
+async def forget_secret_message(message: Message) -> None:
+    """Стирает код или пароль из личного чата сразу после прочтения.
+
+    Номер телефона не трогает. Текст сообщения в лог не попадает.
+
+    Args:
+        message: Сообщение человека с кодом или паролем.
+    """
+    try:
+        await message.delete()
+    except Exception as error:
+        log.warning("Bot", "секретное сообщение не стёрлось", type(error).__name__)
+
 
 _PRIVATE_COMMANDS = (
     "start",
@@ -285,6 +301,7 @@ class PrivateHandlers:
         if not is_sms_code(text):
             await message.answer("Жду код из 4–8 цифр.")
             return
+        await forget_secret_message(message)
         manager = self._context.max_manager
         accepted = (
             manager is not None
@@ -308,6 +325,7 @@ class PrivateHandlers:
         if not password:
             await message.answer("Пришлите пароль текстом.")
             return
+        await forget_secret_message(message)
         manager = self._context.max_manager
         if (
             manager is None

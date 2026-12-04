@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from pymax.protocol import Opcode
 
 import app.delivery.bridge as bridge_module
+from app.catch_up import chat_has_messages
 from app.constants import CHAT_LIST_PAGE_SIZE
 from app.delivery.bridge import Bridge
 from app.max_chats import chat_for_incoming, load_account_chats
@@ -225,3 +226,79 @@ async def test_catch_up_imports_a_dialog_that_login_omitted(monkeypatch) -> None
     assert 500 in repo.created
     assert 777 in repo.created
     assert 500 in forwarded
+
+
+def _short_list_chat() -> dict:
+    return {
+        "id": 619000111,
+        "type": "DIALOG",
+        "status": "ACTIVE",
+        "owner": 618997018,
+        "participants": {"618997018": 1, "999": 1},
+        "lastEventTime": 1_734_567_890_123,
+        "newMessages": 1,
+        "title": "AG",
+        "lastMessage": {
+            "text": "Заставили?😂",
+            "time": 1_734_567_890_123,
+            "sender": 999,
+        },
+    }
+
+
+async def test_short_chats_list_last_message_is_kept_and_imported(monkeypatch) -> None:
+    monkeypatch.setattr(bridge_module, "HISTORY_IMPORT_SEND_DELAY_SECONDS", 0)
+
+    class Client:
+        def __init__(self) -> None:
+            self.chats: list = []
+            self.me = SimpleNamespace(contact=SimpleNamespace(id=618997018, names=[]))
+            self.contacts: list = []
+
+        async def invoke(self, opcode: int, payload: dict):
+            del payload
+            assert opcode == Opcode.CHATS_LIST
+            return SimpleNamespace(payload={"chats": [_short_list_chat()], "marker": 1})
+
+        async def fetch_history(self, chat_id, backward, from_time=None):
+            del backward, from_time
+            return [
+                SimpleNamespace(
+                    id=22,
+                    time=22,
+                    sender=999,
+                    text="Заставили?😂",
+                    attaches=[],
+                    chat_id=chat_id,
+                    link=None,
+                )
+            ]
+
+    client = Client()
+    chats = await load_account_chats(client)
+    assert [chat.id for chat in chats] == [619000111]
+    assert chat_has_messages(chats[0]) is True
+
+    row = _Row()
+    repo = _Repo(row)
+    bridge = Bridge(repo, None, None, None)
+    forwarded: list[int] = []
+
+    async def forward(
+        account_id,
+        client,
+        message,
+        *,
+        advance_cursor=True,
+        history_import=False,
+        force_silent=False,
+    ):
+        del account_id, client, advance_cursor, history_import, force_silent
+        forwarded.append(message.id)
+        row.telegram_topic_id = 42
+        return True
+
+    bridge.forward_max_message = forward
+    await bridge.catch_up(1, client, None)
+    assert forwarded == [22]
+    assert 619000111 in repo.created

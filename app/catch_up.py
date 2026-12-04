@@ -80,6 +80,8 @@ def chat_has_messages(chat: object) -> bool:
     """
     if getattr(chat, "last_message", None) is not None:
         return True
+    if getattr(chat, "new_messages", 0):
+        return True
     return bool(getattr(chat, "messages_count", 0))
 
 

@@ -5,6 +5,8 @@ from app.constants import TOPIC_TITLE_LIMIT
 # Служебный чат MAX так и подписан в клиенте. Не путать с «Чат <id>» для неизвестных.
 MAX_SERVICE_TITLE = "MAX"
 _SERVICE_MARKERS = frozenset({"OFFICIAL", "SERVICE"})
+# Официальный собеседник служебного диалога. В списке чатов у него часто нет флагов.
+_SERVICE_NAMES = frozenset({"безопасность"})
 
 
 def topic_title(raw_title: str) -> str:
@@ -40,12 +42,12 @@ def resolve_chat_title(
     Returns:
         Готовое имя темы.
     """
-    if title and title.strip():
+    if title and title.strip() and not is_service_label(title):
         return topic_title(title)
+    if service or is_service_label(title) or is_service_label(fallback_name):
+        return topic_title(MAX_SERVICE_TITLE)
     if fallback_name and fallback_name.strip():
         return topic_title(fallback_name)
-    if service:
-        return topic_title(MAX_SERVICE_TITLE)
     return topic_title(f"Чат {chat_id}")
 
 
@@ -56,6 +58,7 @@ def is_max_service_chat(
     peer_options: object = None,
     *,
     other_participants: int | None = None,
+    peer_name: str | None = None,
 ) -> bool:
     """Отличает служебный чат MAX от просто безымянного.
 
@@ -70,10 +73,13 @@ def is_max_service_chat(
         peer_options: User.options второго участника диалога.
         other_participants: Сколько участников кроме текущего аккаунта.
             0 — диалог с самим собой. None — не смотреть на это.
+        peer_name: Имя второго участника. «Безопасность» — служебный аккаунт MAX.
 
     Returns:
         True, если тему без имени надо назвать MAX.
     """
+    if is_service_label(peer_name):
+        return True
     if chat_id == 0:
         return True
     if _marked_service(options):
@@ -83,6 +89,20 @@ def is_max_service_chat(
     if chat_type == "DIALOG" and other_participants == 0:
         return True
     return False
+
+
+def is_service_label(name: str | None) -> bool:
+    """Совпадает ли подпись с официальным аккаунтом «Безопасность».
+
+    Args:
+        name: Имя чата или собеседника.
+
+    Returns:
+        True для этого служебного имени.
+    """
+    if not name:
+        return False
+    return " ".join(name.split()).casefold() in _SERVICE_NAMES
 
 
 def _marked_service(options: object) -> bool:

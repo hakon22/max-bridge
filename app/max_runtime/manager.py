@@ -254,7 +254,10 @@ class MaxManager:
         await self._stop(run, delete_account=True)
 
     async def unlink(self, user_id: int) -> bool:
-        """Останавливает клиент и удаляет аккаунт MAX.
+        """Останавливает клиент, удаляет темы форума и стирает аккаунт MAX.
+
+        Темы удаляются до каскада в базе: после него id тем уже негде взять.
+        Курсоры и строки чатов уходят вместе с аккаунтом.
 
         Args:
             user_id: telegram_user.id.
@@ -265,6 +268,7 @@ class MaxManager:
         account = await self._repository.get_max_account_by_user_id(user_id)
         if account is None:
             return False
+        await self._drop_account_topics(user_id, account.id)
         run = self._runs.get(account.id)
         if run is not None:
             await self._stop(run, delete_account=True)
@@ -272,6 +276,21 @@ class MaxManager:
             await self._repository.delete_max_account(account.id)
         log.info(self._tag, "аккаунт MAX отвязан", f"user={user_id}")
         return True
+
+    async def _drop_account_topics(self, user_id: int, account_id: int) -> None:
+        """Удаляет темы этого аккаунта в его форум-группе.
+
+        Args:
+            user_id: telegram_user.id.
+            account_id: max_account.id.
+        """
+        if self._bridge is None:
+            return
+        user = await self._repository.get_user_by_id(user_id)
+        if user is None or user.forum_chat_id is None:
+            return
+        chats = await self._repository.list_account_chats(account_id)
+        await self._bridge.remove_forum_topics(user.forum_chat_id, chats)
 
     async def sync_account(self, account_id: int) -> None:
         """Ещё раз синхронизирует уже вошедший аккаунт.
