@@ -15,7 +15,7 @@ from aiogram.types import (
 
 from app.access import AccessDecision
 from app.bot.keyboards import unlink_keyboard, whitelist_keyboard
-from app.bot.links import forum_topic_link, private_command_reply
+from app.bot.links import forum_topic_link, fullscreen_launch_url, private_command_reply
 from app.bot.states import LinkingStates, WhitelistStates
 from app.constants import GENERAL_TOPIC_ID
 from app.context import AppContext
@@ -150,9 +150,18 @@ class PrivateHandlers:
         if not url:
             await message.answer("Mini App ещё не включён.")
             return
+        username = None
+        if message.bot is not None:
+            me = await message.bot.get_me()
+            username = me.username
         keyboard = InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="Открыть чаты", web_app=WebAppInfo(url=url))]
+                [
+                    InlineKeyboardButton(
+                        text="Открыть чаты",
+                        web_app=WebAppInfo(url=fullscreen_launch_url(url, username)),
+                    )
+                ]
             ]
         )
         await message.answer("Чаты MAX.", reply_markup=keyboard)

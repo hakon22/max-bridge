@@ -214,18 +214,76 @@ try {
   await page.getByText('Удерживайте, чтобы записать').waitFor();
   await page.screenshot({ path: `${outDir}/r10-mic-hint.png` });
 
+  const chrome = await page.evaluate(() => {
+    const button = document.querySelector('button.mic');
+    const body = getComputedStyle(document.body);
+    const thread = document.querySelector('.thread');
+    return {
+      touch: button ? getComputedStyle(button).touchAction : '',
+      overscroll: body.overscrollBehavior,
+      threadOverscroll: thread ? getComputedStyle(thread).overscrollBehavior : '',
+    };
+  });
+  if (chrome.touch !== 'none') {
+    failures.push(`у микрофона touch-action ${chrome.touch}`);
+  }
+  if (chrome.overscroll !== 'none' || chrome.threadOverscroll !== 'none') {
+    failures.push('жест может всплыть в WebView');
+  }
+  const safePad = await page.evaluate(() => {
+    const bar = document.querySelector('.topbar');
+    const root = document.documentElement;
+    root.style.setProperty('--tg-safe-area-inset-top', '10px');
+    root.style.setProperty('--tg-content-safe-area-inset-top', '20px');
+    const value = bar ? getComputedStyle(bar).paddingTop : '';
+    root.style.removeProperty('--tg-safe-area-inset-top');
+    root.style.removeProperty('--tg-content-safe-area-inset-top');
+    return value;
+  });
+  if (safePad !== '38px') {
+    failures.push(`шапка не учитывает безопасную зону: ${safePad}`);
+  }
+
   const box = await mic.boundingBox();
   if (box) {
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
+    const address = page.url();
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.waitForTimeout(700);
+    const holding = await page.evaluate(
+      () => document.body.classList.contains('voice-hold') && Boolean(document.querySelector('.rec-bar')),
+    );
+    if (!holding) {
+      failures.push('удержание не начало запись');
+    }
     await page.screenshot({ path: `${outDir}/r10-mic-hold.png` });
     await page.mouse.move(x, y - 120);
     await page.waitForTimeout(200);
     await page.mouse.up();
+    await page.getByRole('button', { name: 'отправить' }).waitFor();
     await page.screenshot({ path: `${outDir}/r10-mic-lock.png` });
+    if (page.url() !== address) {
+      failures.push('сдвиг вверх закрыл страницу');
+    }
+    await page.getByRole('button', { name: 'отмена' }).click();
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    await page.mouse.move(x - 160, y);
+    await page.waitForTimeout(200);
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const cancelled = await page.evaluate(() => !document.querySelector('.rec-bar'));
+    if (!cancelled) {
+      failures.push('сдвиг влево не отменил запись');
+    }
+    if (page.url() !== address) {
+      failures.push('сдвиг влево закрыл страницу');
+    }
+    await page.getByRole('heading', { name: 'Анна' }).waitFor();
+    await page.screenshot({ path: `${outDir}/r11-mic-cancel.png` });
   }
 
   await page.goto(`${base}&loading=1`, { waitUntil: 'networkidle' });

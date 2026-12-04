@@ -21,8 +21,11 @@ export function useVoiceRecorder() {
   const meter = useRef(0);
   const audioContext = useRef<AudioContext | null>(null);
 
-  /** Просит микрофон и начинает запись. */
+  /** Просит микрофон и начинает запись. Повторный вызов не создаёт второй рекордер. */
   async function start(): Promise<boolean> {
+    if (recorder.current) {
+      return true;
+    }
     if (
       !navigator.mediaDevices?.getUserMedia ||
       typeof MediaRecorder === 'undefined'

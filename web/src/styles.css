@@ -10,6 +10,30 @@
   --outgoing: #2b5278;
   --line: rgba(255, 255, 255, 0.08);
   --app-height: 100dvh;
+  --tg-safe-area-inset-top: 0px;
+  --tg-safe-area-inset-bottom: 0px;
+  --tg-safe-area-inset-left: 0px;
+  --tg-safe-area-inset-right: 0px;
+  --tg-content-safe-area-inset-top: 0px;
+  --tg-content-safe-area-inset-bottom: 0px;
+  --tg-content-safe-area-inset-left: 0px;
+  --tg-content-safe-area-inset-right: 0px;
+  --safe-top: calc(
+    max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top)) +
+      var(--tg-content-safe-area-inset-top)
+  );
+  --safe-bottom: calc(
+    max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom)) +
+      var(--tg-content-safe-area-inset-bottom)
+  );
+  --safe-left: calc(
+    max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left)) +
+      var(--tg-content-safe-area-inset-left)
+  );
+  --safe-right: calc(
+    max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right)) +
+      var(--tg-content-safe-area-inset-right)
+  );
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -36,6 +60,7 @@ body,
   height: var(--app-height);
   background: #070b10;
   color: var(--text);
+  overscroll-behavior: none;
 }
 
 .app {
@@ -70,7 +95,8 @@ button {
   align-items: center;
   gap: 10px;
   min-height: 52px;
-  padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+  padding: calc(8px + var(--safe-top)) calc(12px + var(--safe-right)) 8px
+    calc(12px + var(--safe-left));
   background: var(--secondary);
 }
 
@@ -130,6 +156,12 @@ button {
 .folder.active {
   background: var(--button);
   color: var(--button-text);
+}
+
+.list,
+.thread,
+.thread-body {
+  overscroll-behavior: none;
 }
 
 .list,
@@ -321,7 +353,8 @@ button {
 }
 
 .gate {
-  padding: calc(24px + env(safe-area-inset-top)) 20px;
+  padding: calc(24px + var(--safe-top)) calc(20px + var(--safe-right)) 20px
+    calc(20px + var(--safe-left));
 }
 
 .bubble {
@@ -731,8 +764,21 @@ button {
 }
 
 .composer {
-  padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
+  padding: 8px calc(8px + var(--safe-right)) calc(8px + var(--safe-bottom))
+    calc(8px + var(--safe-left));
   background: var(--secondary);
+}
+
+.mic {
+  touch-action: none;
+}
+
+body.voice-hold,
+body.voice-hold .list,
+body.voice-hold .thread,
+body.voice-hold .thread-body {
+  touch-action: none;
+  overscroll-behavior: none;
 }
 
 .composer-row,
@@ -802,7 +848,7 @@ button {
 
 .viewer-close {
   position: absolute;
-  top: calc(12px + env(safe-area-inset-top));
+  top: calc(12px + var(--safe-top));
   right: 12px;
   color: white;
   background: rgba(255, 255, 255, 0.16);
@@ -814,7 +860,7 @@ button {
   position: fixed;
   left: 12px;
   right: 12px;
-  bottom: calc(16px + env(safe-area-inset-bottom));
+  bottom: calc(16px + var(--safe-bottom));
   margin: 0;
   padding: 10px 12px;
   border-radius: 12px;

@@ -1,3 +1,11 @@
+/** Отступы безопасной зоны в пикселях. */
+interface InsetsInterface {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
 /** Кусок Telegram WebApp, который нам нужен. Остальное не трогаем. */
 interface TelegramWebAppInterface {
   initData: string;
@@ -6,6 +14,15 @@ interface TelegramWebAppInterface {
   ready: () => void;
   expand: () => void;
   disableVerticalSwipes?: () => void;
+  isVersionAtLeast?: (version: string) => boolean;
+  requestFullscreen?: () => void;
+  enableClosingConfirmation?: () => void;
+  disableClosingConfirmation?: () => void;
+  setHeaderColor?: (color: string) => void;
+  onEvent?: (name: string, handler: () => void) => void;
+  offEvent?: (name: string, handler: () => void) => void;
+  safeAreaInset?: InsetsInterface;
+  contentSafeAreaInset?: InsetsInterface;
   HapticFeedback?: {
     impactOccurred: (style: 'light' | 'medium' | 'heavy') => void;
     notificationOccurred: (type: 'success' | 'warning' | 'error') => void;
@@ -30,8 +47,10 @@ export function telegramApp(): TelegramWebAppInterface | null {
   return window.Telegram?.WebApp ?? null;
 }
 
+let chromeBound = false;
+
 /**
- * Разворачивает Mini App и красит страницу в тему Telegram.
+ * Разворачивает Mini App на весь экран и красит страницу в тему.
  * Возвращает initData, если он есть.
  */
 export function bootTelegram(): string {
@@ -39,11 +58,114 @@ export function bootTelegram(): string {
   if (!app) {
     return '';
   }
-  app.ready();
-  app.expand();
-  app.disableVerticalSwipes?.();
+  if (!chromeBound) {
+    chromeBound = true;
+    app.ready();
+    app.disableVerticalSwipes?.();
+    watchChrome(app);
+    openFullscreen(app);
+  }
   applyTheme(app.colorScheme, app.themeParams);
+  paintHeader(app);
+  applySafeAreas(app);
   return app.initData || '';
+}
+
+/**
+ * Просит подтверждение, пока идёт запись, чтобы жест не закрыл страницу.
+ *
+ * @param enabled - true на время записи.
+ */
+export function setClosingConfirmation(enabled: boolean): void {
+  const app = telegramApp();
+  if (!app) {
+    return;
+  }
+  if (enabled) {
+    app.enableClosingConfirmation?.();
+    app.disableVerticalSwipes?.();
+    return;
+  }
+  app.disableClosingConfirmation?.();
+}
+
+/**
+ * Полный экран с Bot API 8.0. На старом клиенте страница просто раскрывается.
+ *
+ * @param app - Объект WebApp.
+ */
+function openFullscreen(app: TelegramWebAppInterface): void {
+  const modern = app.isVersionAtLeast?.('8.0') === true;
+  if (modern && app.requestFullscreen) {
+    try {
+      app.requestFullscreen();
+      return;
+    } catch {
+      app.expand();
+      return;
+    }
+  }
+  app.expand();
+}
+
+/**
+ * Следит за полным экраном и отступами. Подписка одна на процесс.
+ *
+ * @param app - Объект WebApp.
+ */
+function watchChrome(app: TelegramWebAppInterface): void {
+  const refresh = () => {
+    applySafeAreas(app);
+    paintHeader(app);
+  };
+  app.onEvent?.('fullscreenChanged', refresh);
+  app.onEvent?.('fullscreenFailed', refresh);
+  app.onEvent?.('safeAreaChanged', refresh);
+  app.onEvent?.('contentSafeAreaChanged', refresh);
+}
+
+/**
+ * Красит шапку, чтобы кнопки поверх полного экрана остались контрастными.
+ *
+ * @param app - Объект WebApp.
+ */
+function paintHeader(app: TelegramWebAppInterface): void {
+  const color = app.themeParams.bg_color;
+  if (!color || !app.setHeaderColor) {
+    return;
+  }
+  try {
+    app.setHeaderColor(color);
+  } catch {
+    return;
+  }
+}
+
+const insetSides = ['top', 'bottom', 'left', 'right'] as const;
+
+/**
+ * Пишет отступы в --tg-safe-area-inset-* и --tg-content-safe-area-inset-*.
+ *
+ * @param app - Объект WebApp.
+ */
+function applySafeAreas(app: TelegramWebAppInterface): void {
+  writeInsets('safe-area-inset', app.safeAreaInset);
+  writeInsets('content-safe-area-inset', app.contentSafeAreaInset);
+}
+
+/**
+ * Кладёт четыре стороны в CSS-переменные.
+ *
+ * @param name - Середина имени переменной.
+ * @param inset - Значения из WebApp или пусто.
+ */
+function writeInsets(name: string, inset: InsetsInterface | undefined): void {
+  const root = document.documentElement;
+  for (const side of insetSides) {
+    const value = inset?.[side];
+    const pixels = typeof value === 'number' ? value : 0;
+    root.style.setProperty(`--tg-${name}-${side}`, `${pixels}px`);
+  }
 }
 
 /** Короткий тактильный отклик. Вне Telegram ничего не делает. */

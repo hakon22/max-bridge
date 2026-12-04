@@ -253,6 +253,18 @@ async def test_menu_button_opens_the_mini_app_for_every_chat() -> None:
     await setup_bot_commands(bot, _settings(telegram_web_app_url=" https://max.am-projects.ru "))
     assert bot.menu == (None, "Чаты", "https://max.am-projects.ru")
 
+    named = Bot()
+    await setup_bot_commands(
+        named,
+        _settings(telegram_web_app_url="https://max.am-projects.ru"),
+        "bridge_bot",
+    )
+    assert named.menu == (
+        None,
+        "Чаты",
+        "https://t.me/bridge_bot?startapp=chats&mode=fullscreen",
+    )
+
     quiet = Bot()
     await setup_bot_commands(quiet, _settings())
     assert quiet.menu is None
