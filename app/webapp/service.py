@@ -12,6 +12,7 @@ from pymax.files import File, Photo, Video, Voice
 
 import app.webapp.pymax_compat  # noqa: F401
 from app.catch_up import next_history_from_time
+from app.config import configured_ffmpeg_binary
 from app.constants import (
     HISTORY_UI_PAGE_SIZE,
     MEDIA_SIZE_LIMIT_BYTES,
@@ -812,7 +813,7 @@ def _prepare_voice(source: Path, cache: MediaCache, paths: list[Path]) -> Path:
     try:
         subprocess.run(
             [
-                "ffmpeg",
+                configured_ffmpeg_binary(),
                 "-y",
                 "-i",
                 str(source),

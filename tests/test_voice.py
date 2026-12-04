@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from app.config import Settings
 from app.voice import VoiceReceivePlan, looks_like_ogg, plan_voice_receive, telegram_voice_is_ogg
 from app.webapp.cache import browser_audio
 from app.webapp.service import WebAppError, _prepare_voice
@@ -61,6 +62,35 @@ def test_missing_ffmpeg_does_not_send_a_file(monkeypatch, tmp_path: Path) -> Non
         assert error.detail == "voice_convert"
     else:
         raise AssertionError("ожидался отказ")
+
+
+async def test_converters_call_ffmpeg_at_the_configured_path(monkeypatch, tmp_path: Path) -> None:
+    binary = tmp_path / "Program Files" / "ffmpeg.exe"
+    binary.parent.mkdir()
+    binary.write_bytes(b"")
+    settings = Settings(
+        database_url="postgresql://localhost/max_bridge",
+        telegram_admin_id=1,
+        ffmpeg_path=str(binary),
+        _env_file=None,
+    )
+    monkeypatch.setattr("app.config.get_settings", lambda: settings)
+    seen: list[str] = []
+
+    def fake_run(command, **kwargs):
+        del kwargs
+        seen.append(command[0])
+        Path(command[-1]).write_bytes(b"OggSxxxx" if command[-1].endswith(".ogg") else b"ftyp")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    source = tmp_path / "in.m4a"
+    source.write_bytes(b"not-ogg")
+    _prepare_voice(source, _Cache(tmp_path), [])
+    phone = tmp_path / "voice"
+    phone.write_bytes(b"OggSbody")
+    await browser_audio(phone)
+    assert seen == [str(binary), str(binary)]
+    assert " " in seen[0]
 
 
 async def test_ogg_for_the_phone_becomes_m4a(monkeypatch, tmp_path: Path) -> None:

@@ -5,6 +5,7 @@ import gzip
 import time
 from pathlib import Path
 
+from app.config import configured_ffmpeg_binary
 from app.constants import MEDIA_SIZE_LIMIT_BYTES, WEB_MEDIA_TTL_SECONDS
 from app.media_cache import MediaDownloadError, MediaTooLargeError, download_url
 
@@ -244,7 +245,7 @@ def _encode_aac(source: Path, target: Path) -> bool:
     try:
         subprocess.run(
             [
-                "ffmpeg",
+                configured_ffmpeg_binary(),
                 "-y",
                 "-i",
                 str(source),

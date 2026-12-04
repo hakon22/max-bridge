@@ -11,7 +11,7 @@ from fastapi import APIRouter, FastAPI
 from app.api import register_http
 from app.bot.notifier import UserNotifier
 from app.bot.setup import register_handlers, setup_bot_commands
-from app.config import Settings, get_settings
+from app.config import Settings, get_settings, warn_missing_ffmpeg
 from app.context import AppContext
 from app.crypto import SessionCipher
 from app.database import create_engine, create_session_factory
@@ -73,6 +73,7 @@ async def lifespan(app: FastAPI):
 
     settings: Settings = app.state.settings
     configure_logging(settings)
+    warn_missing_ffmpeg(settings)
     cipher = _cipher(settings)
     engine = create_engine(settings)
     await upgrade_database_async(settings)

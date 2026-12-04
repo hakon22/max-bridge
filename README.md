@@ -24,7 +24,7 @@
 - Python 3.12+
 - PostgreSQL, установленный на машине. Контейнера базы нет, адрес только в `DATABASE_URL`
 - Node.js 22 для Mini App
-- ffmpeg на машине, если голосовые из Mini App нужно перекодировать в OGG. В образе API он уже есть
+- ffmpeg на машине, если голосовые из Mini App нужно перекодировать. Путь задаётся `FFMPEG_PATH`: сам файл или каталог с ним, в том числе путь Windows с пробелами и `ffmpeg.exe`. Пусто — берётся `ffmpeg` из PATH. В образе API он уже есть
 
 ## Локальный запуск
 
@@ -84,6 +84,7 @@ make web
 | `VITE_ALLOWED_HOSTS` | Хосты dev-сервера Vite через запятую. Туннель сюда, не в репозиторий |
 | `INIT_DATA_MAX_AGE_SECONDS` | Сколько секунд жива подпись Mini App, по умолчанию 1800 |
 | `MEDIA_CACHE_DIR` | Временные файлы |
+| `FFMPEG_PATH` | Файл ffmpeg или каталог с ним. Пусто — `ffmpeg` из PATH. На Windows подходит путь с пробелами и `ffmpeg.exe` |
 | `LOG_LEVEL` | `INFO` или `DEBUG` |
 | `LOG_DIR` | Файлы логов, на сервере `/srv/logs` |
 
