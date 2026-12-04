@@ -2,11 +2,13 @@ import app.delivery.bridge as bridge_module
 from app.catch_up import (
     SyncItem,
     advanced_cursor,
+    chat_has_messages,
     next_history_from_time,
     page_reached_cursor,
     select_missed_messages,
+    select_recent_messages,
 )
-from app.constants import HISTORY_PAGE_SIZE
+from app.constants import HISTORY_IMPORT_LIMIT, HISTORY_PAGE_SIZE
 from app.delivery.bridge import Bridge
 from app.text_chunks import split_text
 
@@ -17,7 +19,7 @@ def test_split_text_respects_the_limit() -> None:
     assert split_text("abcdef", 2) == ["ab", "cd", "ef"]
 
 
-def test_first_link_cursor_means_nothing_to_forward() -> None:
+def test_cursor_at_the_tail_means_nothing_to_forward() -> None:
     chosen = select_missed_messages(
         [SyncItem(1, 10, 7), SyncItem(2, 11, 8)],
         last_sync_message_id=2,
@@ -39,6 +41,27 @@ def test_missed_messages_keep_every_foreign_one_in_time_order() -> None:
         own_sender_id=8,
     )
     assert [item.message_id for item in chosen] == [1, 2, 3]
+
+
+def test_recent_history_keeps_own_messages_and_stops_at_the_limit() -> None:
+    messages = [SyncItem(index, index, 7 if index % 2 == 0 else 8) for index in range(1, 60)]
+    chosen = select_recent_messages(messages, limit=HISTORY_IMPORT_LIMIT)
+    assert len(chosen) == HISTORY_IMPORT_LIMIT
+    assert chosen[0].message_id == 10
+    assert chosen[-1].message_id == 59
+    assert any(item.sender_id == 7 for item in chosen)
+    assert [item.message_id for item in chosen] == list(range(10, 60))
+
+
+def test_chat_without_messages_is_not_a_topic() -> None:
+    empty = type("Chat", (), {"last_message": None, "messages_count": 0})()
+    silent = type("Chat", (), {"last_message": None, "messages_count": None})()
+    with_last = type("Chat", (), {"last_message": object(), "messages_count": 0})()
+    counted = type("Chat", (), {"last_message": None, "messages_count": 3})()
+    assert chat_has_messages(empty) is False
+    assert chat_has_messages(silent) is False
+    assert chat_has_messages(with_last) is True
+    assert chat_has_messages(counted) is True
 
 
 def test_cursor_does_not_jump_over_a_message_that_is_not_delivered_yet() -> None:
@@ -109,7 +132,16 @@ async def test_catch_up_stops_on_the_message_telegram_did_not_accept(monkeypatch
     repository = _CursorRepository()
     bridge = Bridge(repository, None, None, None)
 
-    async def forward(account_id, client, message, *, advance_cursor=True):
+    async def forward(
+        account_id,
+        client,
+        message,
+        *,
+        advance_cursor=True,
+        history_import=False,
+        force_silent=False,
+    ):
+        del account_id, client, advance_cursor, history_import, force_silent
         return message.id != 2
 
     bridge.forward_max_message = forward

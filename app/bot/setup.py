@@ -46,6 +46,22 @@ def _router(chat_type: ChatType):
     return router
 
 
+def user_commands() -> list[BotCommand]:
+    """Команды, которые видны всем из белого списка.
+
+    Returns:
+        Меню личного чата.
+    """
+    return [
+        BotCommand(command="start", description="Старт"),
+        BotCommand(command="link", description="Привязать MAX"),
+        BotCommand(command="new", description="Диалог по номеру"),
+        BotCommand(command="unlink", description="Отвязать MAX"),
+        BotCommand(command="status", description="Статус"),
+        BotCommand(command="cancel", description="Отменить шаг"),
+    ]
+
+
 async def setup_bot_commands(bot: Bot, settings: Settings) -> None:
     """Ставит меню команд и, если задан URL, кнопку Mini App администратору.
 
@@ -53,13 +69,7 @@ async def setup_bot_commands(bot: Bot, settings: Settings) -> None:
         bot: Бот.
         settings: Администратор и необязательный URL Mini App.
     """
-    common = [
-        BotCommand(command="start", description="Старт"),
-        BotCommand(command="link", description="Привязать MAX"),
-        BotCommand(command="unlink", description="Отвязать MAX"),
-        BotCommand(command="status", description="Статус"),
-        BotCommand(command="cancel", description="Отменить шаг"),
-    ]
+    common = user_commands()
     await bot.set_my_commands(common)
     await bot.set_my_commands(
         [
