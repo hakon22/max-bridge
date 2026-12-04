@@ -315,11 +315,6 @@ button {
   max-width: 80%;
 }
 
-.tg-own:has(.quote),
-.tg-in:has(.quote) {
-  min-width: 180px;
-}
-
 .tg-in {
   align-self: flex-start;
   margin-left: 0;
@@ -351,6 +346,30 @@ button {
 .tg-media .bubble-media,
 .tg-media .video-card {
   width: 100%;
+}
+
+/* Фон пузыря рисует .ant-bubble-content. Минимум на корне его не расширяет. */
+.tg-quote:not(.tg-media) {
+  width: fit-content;
+  min-width: min(180px, 80%);
+  max-width: 80%;
+  box-sizing: border-box;
+}
+
+.tg-quote:not(.tg-media) .ant-bubble-body {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 100%;
+  max-width: 100%;
+}
+
+.tg-quote .ant-bubble-content,
+.tg-quote .bubble-body,
+.tg-quote .quote {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .bubble-body {
