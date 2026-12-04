@@ -12,6 +12,8 @@ dependencies = [
     "certifi>=2024.8",
     "cryptography>=44",
     "fastapi>=0.115",
+    # 1.46 принимает version у get_logger только по имени, FastAPI 0.165 передаёт его позиционно.
+    "opentelemetry-api>=1.44,<1.46",
     "maxapi-python==2.5.0",
     "pydantic-settings>=2.6",
     "python-multipart>=0.0.18",
