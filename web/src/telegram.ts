@@ -48,6 +48,7 @@ export function telegramApp(): TelegramWebAppInterface | null {
 }
 
 let chromeBound = false;
+let swipeHoldLogged = false;
 
 /**
  * Разворачивает Mini App на весь экран и красит страницу в тему.
@@ -60,15 +61,50 @@ export function bootTelegram(): string {
   }
   if (!chromeBound) {
     chromeBound = true;
+    settleHistory();
+    holdVerticalSwipes();
     app.ready();
-    app.disableVerticalSwipes?.();
     watchChrome(app);
     openFullscreen(app);
   }
+  holdVerticalSwipes();
   applyTheme(app.colorScheme, app.themeParams);
   paintHeader(app);
   applySafeAreas(app);
   return app.initData || '';
+}
+
+/**
+ * Отключает вертикальный свайп, которым окно закрывается.
+ * До Bot API 7.7 вызов ничего не делает. После полного экрана его нужно повторить:
+ * переход сбрасывает жест, и следующий свайп снова закрывает страницу.
+ */
+export function holdVerticalSwipes(): void {
+  const app = telegramApp();
+  if (!app) {
+    return;
+  }
+  if (app.isVersionAtLeast && !app.isVersionAtLeast('7.7')) {
+    if (!swipeHoldLogged) {
+      swipeHoldLogged = true;
+      console.info('[voice] вертикальный свайп нельзя отключить до 7.7');
+    }
+    return;
+  }
+  try {
+    app.disableVerticalSwipes?.();
+  } catch (error) {
+    console.info('[voice] disableVerticalSwipes', error);
+  }
+}
+
+/** Не добавляет записей истории: жест с края не должен уводить со страницы. */
+function settleHistory(): void {
+  try {
+    history.replaceState(history.state, '', location.href);
+  } catch {
+    return;
+  }
 }
 
 /**
@@ -83,7 +119,7 @@ export function setClosingConfirmation(enabled: boolean): void {
   }
   if (enabled) {
     app.enableClosingConfirmation?.();
-    app.disableVerticalSwipes?.();
+    holdVerticalSwipes();
     return;
   }
   app.disableClosingConfirmation?.();
@@ -99,13 +135,16 @@ function openFullscreen(app: TelegramWebAppInterface): void {
   if (modern && app.requestFullscreen) {
     try {
       app.requestFullscreen();
+      holdVerticalSwipes();
       return;
     } catch {
       app.expand();
+      holdVerticalSwipes();
       return;
     }
   }
   app.expand();
+  holdVerticalSwipes();
 }
 
 /**
@@ -117,6 +156,7 @@ function watchChrome(app: TelegramWebAppInterface): void {
   const refresh = () => {
     applySafeAreas(app);
     paintHeader(app);
+    holdVerticalSwipes();
   };
   app.onEvent?.('fullscreenChanged', refresh);
   app.onEvent?.('fullscreenFailed', refresh);

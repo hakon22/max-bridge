@@ -149,10 +149,10 @@ class PrivateHandlers:
             await message.answer("Mini App ещё не включён.")
             return
         username = None
-        if self._context.settings.telegram_main_mini_app and message.bot is not None:
+        if message.bot is not None:
             me = await message.bot.get_me()
             username = me.username
-        keyboard = app_open_keyboard(url, username, self._context.settings.telegram_main_mini_app)
+        keyboard = app_open_keyboard(url, username)
         try:
             await message.answer("Чаты MAX.", reply_markup=keyboard)
         except TelegramBadRequest as error:

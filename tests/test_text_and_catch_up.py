@@ -47,10 +47,10 @@ def test_recent_history_keeps_own_messages_and_stops_at_the_limit() -> None:
     messages = [SyncItem(index, index, 7 if index % 2 == 0 else 8) for index in range(1, 60)]
     chosen = select_recent_messages(messages, limit=HISTORY_IMPORT_LIMIT)
     assert len(chosen) == HISTORY_IMPORT_LIMIT
-    assert chosen[0].message_id == 10
+    assert chosen[0].message_id == 40
     assert chosen[-1].message_id == 59
     assert any(item.sender_id == 7 for item in chosen)
-    assert [item.message_id for item in chosen] == list(range(10, 60))
+    assert [item.message_id for item in chosen] == list(range(40, 60))
 
 
 def test_chat_without_messages_is_not_a_topic() -> None:

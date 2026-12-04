@@ -18,7 +18,8 @@ import {
 
 import { durationLabel } from '@/format';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
-import { haptic, setClosingConfirmation } from '@/telegram';
+import { haptic, holdVerticalSwipes, setClosingConfirmation } from '@/telegram';
+import { interruptedGesture, logGesture } from '@/voiceLog';
 
 import type { ChatMessageInterface } from '@/types';
 import type { AttachmentsProps } from '@ant-design/x';
@@ -67,11 +68,22 @@ export const Composer = ({
   const [notice, setNotice] = useState('');
   const voice = useVoiceRecorder();
   const [locked, setLocked] = useState(false);
+  const [finger, setFinger] = useState(false);
   const attach = useRef<ComponentRef<typeof Attachments>>(null);
   const noticeTimer = useRef(0);
   const gesture = useRef<GestureInterface | null>(null);
+  const micCleanup = useRef<(() => void) | null>(null);
 
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
+
+  useEffect(() => {
+    const rows = interruptedGesture();
+    if (rows.length === 0) {
+      return;
+    }
+    setNotice('Запись оборвалась: страница перезапустилась во время жеста.');
+    noticeTimer.current = window.setTimeout(() => setNotice(''), 4000);
+  }, []);
 
   useEffect(() => {
     setClosingConfirmation(voice.recording);
@@ -81,6 +93,57 @@ export const Composer = ({
       setClosingConfirmation(false);
     };
   }, [voice.recording]);
+
+  useEffect(() => {
+    if (!finger && !voice.recording) {
+      return;
+    }
+    const block = (event: TouchEvent) => {
+      if (event.type === 'touchstart') {
+        const target = event.target;
+        if (
+          target instanceof Element &&
+          target.closest('button, a, input, textarea')
+        ) {
+          return;
+        }
+      }
+      if (event.cancelable) {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener('touchstart', block, { capture: true, passive: false });
+    document.addEventListener('touchmove', block, { capture: true, passive: false });
+    return () => {
+      document.removeEventListener('touchstart', block, true);
+      document.removeEventListener('touchmove', block, true);
+    };
+  }, [finger, voice.recording]);
+
+  /**
+   * Забирает жест микрофона ещё на touchstart.
+   * Иначе клиент решает, что это прокрутка, и закрывает страницу.
+   *
+   * @param node - Кнопка микрофона или null, когда её уже нет.
+   */
+  function bindMic(node: HTMLButtonElement | null): void {
+    micCleanup.current?.();
+    micCleanup.current = null;
+    if (!node) {
+      return;
+    }
+    const block = (event: TouchEvent) => {
+      if (event.cancelable) {
+        event.preventDefault();
+      }
+    };
+    node.addEventListener('touchstart', block, { passive: false });
+    node.addEventListener('touchmove', block, { passive: false });
+    micCleanup.current = () => {
+      node.removeEventListener('touchstart', block);
+      node.removeEventListener('touchmove', block);
+    };
+  }
 
   function flash(message: string, holdMs = 2500): void {
     setNotice(message);
@@ -123,6 +186,10 @@ export const Composer = ({
       return;
     }
     event.preventDefault();
+    logGesture('down');
+    setFinger(true);
+    holdVerticalSwipes();
+    setClosingConfirmation(true);
     const pointerId = event.pointerId;
     const startX = event.clientX;
     const startY = event.clientY;
@@ -144,27 +211,37 @@ export const Composer = ({
         return;
       }
       current.phase = 'arming';
-      record().then(ok => {
-        if (!ok || current.phase === 'dead') {
+      record()
+        .then(ok => {
+          if (!ok || current.phase === 'dead') {
+            voice.cancel();
+            setLocked(false);
+            if (gesture.current === current) {
+              gesture.current = null;
+            }
+            return;
+          }
+          if (current.released && current.phase !== 'locked') {
+            voice.cancel();
+            setLocked(false);
+            if (gesture.current === current) {
+              gesture.current = null;
+            }
+            return;
+          }
+          if (current.phase === 'arming') {
+            current.phase = 'recording';
+          }
+        })
+        .catch(error => {
+          console.info('[voice] запись не началась', error);
+          logGesture('error');
           voice.cancel();
           setLocked(false);
           if (gesture.current === current) {
             gesture.current = null;
           }
-          return;
-        }
-        if (current.released && current.phase !== 'locked') {
-          voice.cancel();
-          setLocked(false);
-          if (gesture.current === current) {
-            gesture.current = null;
-          }
-          return;
-        }
-        if (current.phase === 'arming') {
-          current.phase = 'recording';
-        }
-      });
+        });
     }, 280);
 
     const stopListening = (): void => {
@@ -174,6 +251,7 @@ export const Composer = ({
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onCancel, true);
       window.removeEventListener('touchmove', blockTouch, true);
+      setFinger(false);
       if (target.hasPointerCapture(pointerId)) {
         target.releasePointerCapture(pointerId);
       }
@@ -185,6 +263,7 @@ export const Composer = ({
         gesture.current = null;
       }
       if (current.phase === 'pending') {
+        logGesture('up');
         flash('Удерживайте, чтобы записать');
         return;
       }
@@ -196,11 +275,15 @@ export const Composer = ({
         return;
       }
       if (!send) {
+        logGesture('cancel');
         voice.cancel();
         setLocked(false);
         return;
       }
-      finishVoice().catch(() => undefined);
+      logGesture('up');
+      finishVoice().catch(error => {
+        console.info('[voice] отправка записи', error);
+      });
     };
 
     const onMove = (move: globalThis.PointerEvent): void => {
@@ -212,6 +295,7 @@ export const Composer = ({
       }
       if (move.clientX - startX < -72) {
         current.phase = 'dead';
+        logGesture('cancel');
         voice.cancel();
         setLocked(false);
         stopListening();
@@ -222,6 +306,7 @@ export const Composer = ({
       }
       if (current.phase === 'recording' && move.clientY - startY < -72) {
         current.phase = 'locked';
+        logGesture('lock');
         setLocked(true);
       }
     };
@@ -239,6 +324,7 @@ export const Composer = ({
       }
       if (current.phase === 'recording' || current.phase === 'arming') {
         current.phase = 'locked';
+        logGesture('lock');
         setLocked(true);
         stopListening();
         return;
@@ -377,6 +463,7 @@ export const Composer = ({
             ? undefined
             : () => (
                 <Button
+                  ref={bindMic}
                   type="text"
                   className="mic"
                   aria-label="голосовое"

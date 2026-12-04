@@ -1,5 +1,6 @@
 """HTTP Mini App: подпись, белый список и чужие чаты не видны."""
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -16,6 +17,7 @@ from app.bot.handlers import PrivateHandlers
 from app.bot.keyboards import app_open_keyboard
 from app.bot.setup import setup_bot_commands, user_commands
 from app.config import Settings
+from app.constants import HISTORY_UI_PAGE_SIZE
 from app.init_data import validate_init_data
 from app.main import create_app
 from app.media_cache import MediaCache
@@ -237,23 +239,12 @@ def test_dev_compose_does_not_start_postgres() -> None:
     assert "make db" not in makefile
 
 
-def test_app_keyboard_keeps_the_https_address() -> None:
-    markup = app_open_keyboard(" https://max.am-projects.ru ", "bridge_bot", False)
+def test_app_keyboard_opens_fullscreen_by_a_plain_link() -> None:
+    markup = app_open_keyboard("https://max.am-projects.ru", "@bridge_bot")
     assert len(markup.inline_keyboard) == 1
     button = markup.inline_keyboard[0][0]
-    assert button.web_app is not None
-    assert button.web_app.url == "https://max.am-projects.ru"
-    assert button.url is None
-
-
-def test_app_keyboard_adds_a_plain_fullscreen_link_when_enabled() -> None:
-    markup = app_open_keyboard("https://max.am-projects.ru", "@bridge_bot", True)
-    web_app = markup.inline_keyboard[0][0]
-    link = markup.inline_keyboard[1][0]
-    assert web_app.web_app is not None
-    assert web_app.web_app.url == "https://max.am-projects.ru"
-    assert link.web_app is None
-    assert link.url == "https://t.me/bridge_bot?startapp=chats&mode=fullscreen"
+    assert button.web_app is None
+    assert button.url == "https://t.me/bridge_bot?startapp=chats&mode=fullscreen"
 
 
 async def test_open_app_sends_the_https_button_and_the_plain_link() -> None:
@@ -271,19 +262,13 @@ async def test_open_app_sends_the_https_button_and_the_plain_link() -> None:
             self.markup = reply_markup
 
     handler = PrivateHandlers(
-        SimpleNamespace(
-            settings=_settings(
-                telegram_web_app_url="https://max.am-projects.ru",
-                telegram_main_mini_app=True,
-            )
-        )
+        SimpleNamespace(settings=_settings(telegram_web_app_url="https://max.am-projects.ru"))
     )
     message = Message()
     await handler.open_app(message)
-    assert message.markup.inline_keyboard[0][0].web_app.url == "https://max.am-projects.ru"
-    assert message.markup.inline_keyboard[1][0].url == (
-        "https://t.me/bridge_bot?startapp=chats&mode=fullscreen"
-    )
+    button = message.markup.inline_keyboard[0][0]
+    assert button.web_app is None
+    assert button.url == "https://t.me/bridge_bot?startapp=chats&mode=fullscreen"
 
 
 async def test_open_app_answers_with_text_when_telegram_rejects_the_button(
@@ -312,14 +297,67 @@ async def test_open_app_answers_with_text_when_telegram_rejects_the_button(
 
 
 def test_fullscreen_link_is_skipped_without_a_username() -> None:
-    markup = app_open_keyboard("https://max.am-projects.ru", None, True)
+    markup = app_open_keyboard(" https://max.am-projects.ru ", None)
     assert len(markup.inline_keyboard) == 1
-    assert markup.inline_keyboard[0][0].web_app.url == "https://max.am-projects.ru"
+    button = markup.inline_keyboard[0][0]
+    assert button.url is None
+    assert button.web_app is not None
+    assert button.web_app.url == "https://max.am-projects.ru"
 
 
 def test_app_command_is_in_the_menu() -> None:
     commands = {item.command: item.description for item in user_commands()}
     assert commands["app"] == "Открыть чаты"
+
+
+async def test_older_pages_come_from_max_and_do_not_enter_topics() -> None:
+    asked: list[tuple] = []
+
+    class Client:
+        contacts: list = []
+        chats: list = []
+        me = SimpleNamespace(contact=SimpleNamespace(id=1))
+
+        async def fetch_history(self, chat_id: int, backward: int = 40, from_time=None):
+            asked.append((chat_id, backward, from_time))
+            return [
+                SimpleNamespace(
+                    id=3,
+                    time=1_700_000_000_000,
+                    sender=2,
+                    text="старое",
+                    attaches=[],
+                    chat_id=chat_id,
+                    link=None,
+                    status=None,
+                )
+            ]
+
+    class Manager:
+        def ready_run(self, telegram_id: int):
+            del telegram_id
+            return SimpleNamespace(client=Client(), lock=asyncio.Lock())
+
+    class Bridge:
+        def __init__(self) -> None:
+            self.forwarded = 0
+
+        async def forward_max_message(self, *args, **kwargs) -> bool:
+            del args, kwargs
+            self.forwarded += 1
+            return True
+
+    bridge = Bridge()
+    service = MiniAppService(None, Manager(), bridge, None, None)
+    fresh = await service.messages(1, 9, None)
+    older = await service.messages(1, 9, 1_700_000_000_000)
+    assert asked[0] == (9, HISTORY_UI_PAGE_SIZE, None)
+    assert asked[1][0] == 9
+    assert asked[1][1] == HISTORY_UI_PAGE_SIZE
+    assert asked[1][2] is not None
+    assert fresh["messages"][0]["text"] == "старое"
+    assert older["hasMore"] is False
+    assert bridge.forwarded == 0
 
 
 async def test_menu_button_opens_the_mini_app_for_every_chat() -> None:

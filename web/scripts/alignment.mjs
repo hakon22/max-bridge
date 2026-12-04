@@ -216,19 +216,35 @@ try {
 
   const chrome = await page.evaluate(() => {
     const button = document.querySelector('button.mic');
+    const html = getComputedStyle(document.documentElement);
     const body = getComputedStyle(document.body);
+    const root = document.getElementById('root');
+    const rootStyle = root ? getComputedStyle(root) : null;
     const thread = document.querySelector('.thread');
     return {
       touch: button ? getComputedStyle(button).touchAction : '',
       overscroll: body.overscrollBehavior,
+      htmlOverscroll: html.overscrollBehavior,
+      htmlOverflow: html.overflow,
+      bodyOverflow: body.overflow,
+      rootOverflow: rootStyle ? rootStyle.overflow : '',
       threadOverscroll: thread ? getComputedStyle(thread).overscrollBehavior : '',
     };
   });
   if (chrome.touch !== 'none') {
     failures.push(`у микрофона touch-action ${chrome.touch}`);
   }
-  if (chrome.overscroll !== 'none' || chrome.threadOverscroll !== 'none') {
+  if (
+    chrome.overscroll !== 'none' ||
+    chrome.htmlOverscroll !== 'none' ||
+    chrome.threadOverscroll !== 'none'
+  ) {
     failures.push('жест может всплыть в WebView');
+  }
+  if (chrome.htmlOverflow !== 'hidden' || chrome.bodyOverflow !== 'hidden' || chrome.rootOverflow !== 'hidden') {
+    failures.push(
+      `страница прокручивается: html ${chrome.htmlOverflow}, body ${chrome.bodyOverflow}, root ${chrome.rootOverflow}`,
+    );
   }
   const safePad = await page.evaluate(() => {
     const bar = document.querySelector('.topbar');
@@ -267,6 +283,10 @@ try {
     if (page.url() !== address) {
       failures.push('сдвиг вверх закрыл страницу');
     }
+    const lockedLog = await page.evaluate(() => sessionStorage.getItem('mb-voice-gesture') || '');
+    if (!lockedLog.includes('lock')) {
+      failures.push(`сдвиг вверх не попал в журнал: ${lockedLog}`);
+    }
     await page.getByRole('button', { name: 'отмена' }).click();
     await page.mouse.move(x, y);
     await page.mouse.down();
@@ -281,6 +301,10 @@ try {
     }
     if (page.url() !== address) {
       failures.push('сдвиг влево закрыл страницу');
+    }
+    const cancelLog = await page.evaluate(() => sessionStorage.getItem('mb-voice-gesture') || '');
+    if (!cancelLog.includes('cancel')) {
+      failures.push(`сдвиг влево не попал в журнал: ${cancelLog}`);
     }
     await page.getByRole('heading', { name: 'Анна' }).waitFor();
     await page.screenshot({ path: `${outDir}/r11-mic-cancel.png` });

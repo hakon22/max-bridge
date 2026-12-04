@@ -6,37 +6,28 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from app.bot.links import fullscreen_direct_link
 
 
-def app_open_keyboard(
-    page_url: str,
-    username: str | None,
-    main_mini_app: bool,
-) -> InlineKeyboardMarkup:
-    """Кнопки команды /app.
+def app_open_keyboard(page_url: str, username: str | None) -> InlineKeyboardMarkup:
+    """Кнопка команды /app.
 
-    Первая кнопка — web_app с прямым HTTPS. Вторая, обычная ссылка t.me,
-    добавляется только когда основное Mini App уже настроено.
+    Обычная ссылка t.me открывает приложение на весь экран.
+    Прямой HTTPS остаётся, только если имени бота нет: в web_app другая ссылка не принимается.
 
     Args:
         page_url: TELEGRAM_WEB_APP_URL.
         username: username бота без собаки.
-        main_mini_app: Значение TELEGRAM_MAIN_MINI_APP.
 
     Returns:
         Клавиатура под сообщением.
     """
-    rows = [
-        [
-            InlineKeyboardButton(
-                text="Открыть чаты",
-                web_app=WebAppInfo(url=page_url.strip()),
-            )
-        ]
-    ]
-    if main_mini_app:
-        link = fullscreen_direct_link(username)
-        if link:
-            rows.append([InlineKeyboardButton(text="На весь экран", url=link)])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    link = fullscreen_direct_link(username)
+    if link:
+        button = InlineKeyboardButton(text="Открыть чаты", url=link)
+    else:
+        button = InlineKeyboardButton(
+            text="Открыть чаты",
+            web_app=WebAppInfo(url=page_url.strip()),
+        )
+    return InlineKeyboardMarkup(inline_keyboard=[[button]])
 
 
 def whitelist_keyboard() -> InlineKeyboardMarkup:

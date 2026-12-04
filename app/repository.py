@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -530,6 +530,32 @@ class Repository:
                 return
             chat.telegram_topic_id = topic_id
             chat.updated = datetime.now(UTC)
+            await session.commit()
+
+    async def clear_topic(self, chat_row_id: int) -> None:
+        """Сбрасывает тему, которой в группе уже нет.
+
+        Args:
+            chat_row_id: max_chat.id.
+        """
+        async with self._sessions() as session:
+            chat = await session.get(MaxChat, chat_row_id)
+            if chat is None:
+                return
+            chat.telegram_topic_id = None
+            chat.updated = datetime.now(UTC)
+            await session.commit()
+
+    async def clear_message_links(self, chat_row_id: int) -> None:
+        """Забывает пары id этого чата, чтобы новая тема получила сообщения снова.
+
+        Пока тема та же, пары остаются и не дают отправить то же сообщение второй раз.
+
+        Args:
+            chat_row_id: max_chat.id.
+        """
+        async with self._sessions() as session:
+            await session.execute(delete(MessageLink).where(MessageLink.max_chat_id == chat_row_id))
             await session.commit()
 
     async def set_muted(self, chat_row_id: int, muted: bool) -> None:

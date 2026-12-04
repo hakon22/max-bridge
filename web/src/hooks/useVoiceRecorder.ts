@@ -110,12 +110,17 @@ export function useVoiceRecorder() {
     window.clearInterval(timer.current);
     releaseMeter();
     setRecording(false);
-    if (!media) {
+    if (!media || media.state === 'inactive') {
+      recorder.current = null;
       return Promise.resolve(null);
     }
     return new Promise(resolve => {
       media.onstop = () => {
-        media.stream.getTracks().forEach(track => track.stop());
+        try {
+          media.stream.getTracks().forEach(track => track.stop());
+        } catch (error) {
+          console.info('[voice] дорожка не остановилась', error);
+        }
         const blob = new Blob(chunks.current, {
           type: media.mimeType || 'audio/webm',
         });
@@ -126,7 +131,13 @@ export function useVoiceRecorder() {
         }
         resolve({ blob, durationMs: Date.now() - started.current });
       };
-      media.stop();
+      try {
+        media.stop();
+      } catch (error) {
+        console.info('[voice] stop', error);
+        recorder.current = null;
+        resolve(null);
+      }
     });
   }
 
@@ -137,12 +148,22 @@ export function useVoiceRecorder() {
     releaseMeter();
     setRecording(false);
     setBars([]);
-    if (!media) {
+    if (!media || media.state === 'inactive') {
+      recorder.current = null;
       return;
     }
-    media.onstop = () =>
-      media.stream.getTracks().forEach(track => track.stop());
-    media.stop();
+    try {
+      media.onstop = () => {
+        try {
+          media.stream.getTracks().forEach(track => track.stop());
+        } catch (error) {
+          console.info('[voice] дорожка не остановилась', error);
+        }
+      };
+      media.stop();
+    } catch (error) {
+      console.info('[voice] cancel', error);
+    }
     recorder.current = null;
   }
 
