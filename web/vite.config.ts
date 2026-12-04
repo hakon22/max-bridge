@@ -130,6 +130,9 @@ export default defineConfig(({ mode }) => {
   const hosts = allowedHosts(env);
   const hmr = hmrOption(env);
   return {
+    build: {
+      chunkSizeWarningLimit: 1600,
+    },
     plugins: [react()],
     resolve: {
       alias: {
