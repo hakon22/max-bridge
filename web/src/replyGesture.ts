@@ -31,8 +31,8 @@ const mediaLabels: Record<string, string> = {
 
 /**
  * Решает, прокрутка это или ответ.
- * Вправо и сильнее вертикали — ответ, как свайп в Telegram на iPhone.
- * Влево не перехватываем: это не ответ и не должно спорить с жестом края.
+ * Влево и сильнее вертикали — ответ, как свайп в Telegram: пузырь едет влево.
+ * Вправо не перехватываем. Жест отмены голосового живёт только на микрофоне.
  *
  * @param dx - Сдвиг пальца по горизонтали.
  * @param dy - Сдвиг пальца по вертикали.
@@ -45,35 +45,33 @@ export const swipeLock = (
   if (Math.abs(dx) < SWIPE_SLOP_PX && Math.abs(dy) < SWIPE_SLOP_PX) {
     return 'wait';
   }
-  if (dx > SWIPE_SLOP_PX && Math.abs(dx) > Math.abs(dy)) {
+  if (dx < -SWIPE_SLOP_PX && Math.abs(dx) > Math.abs(dy)) {
     return 'reply';
   }
   return 'scroll';
 };
 
 /**
- * Насколько сдвинуть пузырь. Влево и за потолок не едем.
+ * Насколько сдвинуть пузырь влево. Вправо и за потолок не едем.
  *
- * @param dx - Сдвиг пальца вправо.
- * @returns Пиксели для transform.
+ * @param dx - Сдвиг пальца. Отрицательный — влево.
+ * @returns Отрицательные пиксели для transform.
  */
 export const swipeShift = (dx: number): number => {
-  if (dx <= 0) {
+  if (dx >= 0) {
     return 0;
   }
-  if (dx > SWIPE_MAX_PX) {
-    return SWIPE_MAX_PX;
-  }
-  return dx;
+  const left = Math.min(-dx, SWIPE_MAX_PX);
+  return -left;
 };
 
 /**
  * Порог ответа уже пройден, можно коротко вибрировать и по отпусканию отвечать.
  *
- * @param shift - Уже ограниченный сдвиг пузыря.
+ * @param shift - Уже ограниченный сдвиг пузыря, отрицательный влево.
  * @returns true, если палец уехал достаточно далеко.
  */
-export const swipeArmed = (shift: number): boolean => shift >= SWIPE_REPLY_PX;
+export const swipeArmed = (shift: number): boolean => -shift >= SWIPE_REPLY_PX;
 
 /**
  * Касание у левого края не начинает ответ: там системный жест.

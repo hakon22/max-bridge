@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { hideAfterHeartbeat } from '../src/pageLife.ts';
 import {
   fillReply,
   isDoubleTap,
@@ -16,19 +17,26 @@ import {
   swipeShift,
 } from '../src/replyGesture.ts';
 
-test('свайп вправо отвечает, вертикаль и влево не перехватываются', () => {
-  assert.equal(swipeLock(2, 1), 'wait');
-  assert.equal(swipeLock(40, 4), 'reply');
-  assert.equal(swipeLock(10, 30), 'scroll');
-  assert.equal(swipeLock(-40, 2), 'scroll');
+test('свайп влево отвечает, вертикаль и вправо не перехватываются', () => {
+  assert.equal(swipeLock(-2, 1), 'wait');
+  assert.equal(swipeLock(-40, 4), 'reply');
+  assert.equal(swipeLock(-10, 30), 'scroll');
+  assert.equal(swipeLock(40, 2), 'scroll');
 });
 
-test('пузырь не уезжает дальше потолка и вооружается на пороге', () => {
-  assert.equal(swipeShift(-5), 0);
-  assert.equal(swipeShift(20), 20);
-  assert.equal(swipeShift(200), SWIPE_MAX_PX);
-  assert.equal(swipeArmed(SWIPE_REPLY_PX - 1), false);
-  assert.equal(swipeArmed(SWIPE_REPLY_PX), true);
+test('пузырь уезжает влево и вооружается на пороге', () => {
+  assert.equal(swipeShift(5), 0);
+  assert.equal(swipeShift(-20), -20);
+  assert.equal(swipeShift(-200), -SWIPE_MAX_PX);
+  assert.equal(swipeArmed(-(SWIPE_REPLY_PX - 1)), false);
+  assert.equal(swipeArmed(-SWIPE_REPLY_PX), true);
+});
+
+test('закрытие после пульса не считается обрывом', () => {
+  assert.equal(hideAfterHeartbeat(1000, 'pagehide@1800'), true);
+  assert.equal(hideAfterHeartbeat(1000, 'persisted@1000'), true);
+  assert.equal(hideAfterHeartbeat(1000, 'pagehide@900'), false);
+  assert.equal(hideAfterHeartbeat(1000, ''), false);
 });
 
 test('левый край оставлен системному жесту', () => {

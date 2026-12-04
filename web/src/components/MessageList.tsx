@@ -55,7 +55,7 @@ function replyFromRow(row: HTMLElement, bag: GestureBagInterface): void {
  * Сдвигает пузырь и проявляет стрелку. Состояние React не трогает.
  *
  * @param row - Строка пузыря.
- * @param dx - Сдвиг пальца вправо.
+ * @param dx - Сдвиг пальца. Отрицательный — влево.
  * @returns Ограниченный сдвиг.
  */
 function paintRow(row: HTMLElement, dx: number): number {
@@ -67,7 +67,7 @@ function paintRow(row: HTMLElement, dx: number): number {
     bubble.style.transform = `translate3d(${shift}px,0,0)`;
   }
   if (icon instanceof HTMLElement) {
-    const progress = Math.min(shift / SWIPE_REPLY_PX, 1);
+    const progress = Math.min(Math.abs(shift) / SWIPE_REPLY_PX, 1);
     icon.style.opacity = String(progress);
     icon.style.transform = `scale(${0.72 + 0.28 * progress})`;
   }
@@ -108,7 +108,7 @@ function swallowClick(row: HTMLElement): void {
 }
 
 /**
- * Вешает один жест на ленту: свайп вправо, долгое и двойное касание.
+ * Вешает один жест на ленту: свайп влево, долгое и двойное касание.
  *
  * @param node - Прокручиваемая лента.
  * @param bag - Сообщения и колбэк ответа.
@@ -282,7 +282,7 @@ interface DragInterface {
   timer: number;
 }
 
-/** Лента: дни, пузыри, свайп вправо для ответа и история вверх. */
+/** Лента: дни, пузыри, свайп влево для ответа и история вверх. */
 export const MessageList = ({
   items,
   hasMore,
@@ -328,6 +328,8 @@ export const MessageList = ({
       return true;
     },
   );
+  const jumpDownRef = useRef(jumpDown);
+  jumpDownRef.current = jumpDown;
 
   useEffect(() => {
     if (stick.current) {
@@ -377,7 +379,12 @@ export const MessageList = ({
     }
     return attachReplyGesture(node, {
       items: () => itemsRef.current,
-      onReply: message => onReplyRef.current(message),
+      onReply: message => {
+        onReplyRef.current(message);
+        jumpDownRef.current();
+        window.requestAnimationFrame(() => jumpDownRef.current());
+        window.setTimeout(() => jumpDownRef.current(), 350);
+      },
       drag,
       lastTap,
     });
@@ -613,19 +620,19 @@ const QuoteBlock = ({
   onJump: (id: number | null) => void;
 }) => {
   const author = reply.senderName || 'Сообщение';
+  const body = (
+    <>
+      <span className="quote-author">{author}</span>
+      <span className="quote-text">{reply.text}</span>
+    </>
+  );
   if (reply.messageId === null || reply.messageId === undefined) {
-    return (
-      <span className="quote">
-        <span>{author}</span>
-        {reply.text}
-      </span>
-    );
+    return <span className="quote">{body}</span>;
   }
   const id = reply.messageId;
   return (
     <button type="button" className="quote" onClick={() => onJump(id)}>
-      <span>{author}</span>
-      {reply.text}
+      {body}
     </button>
   );
 };

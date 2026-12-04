@@ -16,6 +16,7 @@ from app.delivery import Bridge
 from app.logging import log
 from app.max_runtime.login_flow import auth_request_details, login_failure_kind
 from app.max_runtime.providers import BotPasswordProvider, BotSmsCodeProvider, RefusingCodeProvider
+from app.max_runtime.reply_wire import install_reply_wire, log_inbound_reply
 from app.max_runtime.store import DatabaseSessionStore, RepositorySessionBlob
 from app.models import MaxAccount
 from app.phone import mask_phone
@@ -157,6 +158,7 @@ class MaxManager:
         self._runs: dict[int, AccountRun] = {}
         self._webapp = None
         self._tag = "MaxManager"
+        install_reply_wire()
 
     def attach_webapp(self, webapp: object) -> None:
         """Подключает Mini App. События, которые уже слушаются, начнут туда дублироваться.
@@ -461,6 +463,7 @@ class MaxManager:
             await self._guard(run, lambda: self._tell_webapp("on_chat", run, started, chat))
 
         async def on_raw(frame, started: Client) -> None:
+            log_inbound_reply(frame)
             await self._guard(run, lambda: self._tell_webapp("on_raw", run, started, frame))
 
         client.on_start()(on_start)

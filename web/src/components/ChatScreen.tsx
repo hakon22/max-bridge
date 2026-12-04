@@ -1,4 +1,5 @@
 import { Spin } from 'antd';
+import { useCallback, useRef } from 'react';
 
 import { Avatar } from '@/components/Avatar';
 import { Composer } from '@/components/Composer';
@@ -40,6 +41,10 @@ export const ChatScreen = ({
   ) => void;
 }) => {
   const items = thread?.items ?? [];
+  const focusComposer = useRef<() => void>(() => undefined);
+  const rememberFocus = useCallback((focus: () => void) => {
+    focusComposer.current = focus;
+  }, []);
   return (
     <section className="screen chat-screen">
       <header className="topbar chat-head">
@@ -70,13 +75,17 @@ export const ChatScreen = ({
           loading={thread.loading}
           group={chat.type !== 'DIALOG'}
           onLoadOlder={onLoadOlder}
-          onReply={onReply}
+          onReply={message => {
+            onReply(message);
+            focusComposer.current();
+          }}
           onOpenMedia={(_message, attachment) => onOpenMedia(attachment)}
         />
       ) : null}
       <Composer
         reply={reply}
         busy={busy}
+        bindFocus={rememberFocus}
         onCancelReply={onCancelReply}
         onSend={onSend}
       />

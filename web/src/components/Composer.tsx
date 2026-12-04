@@ -55,10 +55,12 @@ export const Composer = ({
   busy,
   onCancelReply,
   onSend,
+  bindFocus,
 }: {
   reply: ChatMessageInterface | null;
   busy: boolean;
   onCancelReply: () => void;
+  bindFocus?: (focus: () => void) => void;
   onSend: (
     text: string,
     files: File[],
@@ -73,11 +75,21 @@ export const Composer = ({
   const [locked, setLocked] = useState(false);
   const [finger, setFinger] = useState(false);
   const attach = useRef<ComponentRef<typeof Attachments>>(null);
+  const sender = useRef<ComponentRef<typeof Sender>>(null);
   const noticeTimer = useRef(0);
   const gesture = useRef<GestureInterface | null>(null);
   const micCleanup = useRef<(() => void) | null>(null);
 
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
+
+  useEffect(() => {
+    if (!bindFocus) {
+      return;
+    }
+    bindFocus(() => {
+      sender.current?.focus();
+    });
+  }, [bindFocus]);
 
   useEffect(() => {
     const rows = interruptedGesture();
@@ -436,6 +448,7 @@ export const Composer = ({
       ) : null}
       {notice ? <p className="notice">{notice}</p> : null}
       <Sender
+        ref={sender}
         value={text}
         loading={busy}
         disabled={busy}
