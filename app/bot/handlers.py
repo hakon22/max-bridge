@@ -8,18 +8,54 @@ from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
 
 from app.access import AccessDecision
 from app.bot.keyboards import unlink_keyboard, whitelist_keyboard
+from app.bot.links import forum_topic_link, private_command_reply
 from app.bot.states import LinkingStates, WhitelistStates
 from app.constants import GENERAL_TOPIC_ID
 from app.context import AppContext
+from app.delivery.bridge import DialogFailure
+from app.logging import log
 from app.max_runtime.manager import LinkFailure
 from app.models import MaxAccountStatus, UserRole
 from app.phone import is_sms_code, mask_phone, normalize_phone
+
+
+async def forget_secret_message(message: Message) -> None:
+    """Стирает код или пароль из личного чата сразу после прочтения.
+
+    Номер телефона не трогает. Текст сообщения в лог не попадает.
+
+    Args:
+        message: Сообщение человека с кодом или паролем.
+    """
+    try:
+        await message.delete()
+    except Exception as error:
+        log.warning("Bot", "секретное сообщение не стёрлось", type(error).__name__)
+
+
+_PRIVATE_COMMANDS = (
+    "start",
+    "link",
+    "unlink",
+    "status",
+    "cancel",
+    "new",
+    "whitelist",
+    "allow",
+    "deny",
+)
 
 _LINK_FAILURE = {
     LinkFailure.ALREADY: "MAX уже подключён. Сначала /unlink, если нужен другой номер.",
     LinkFailure.PHONE_TAKEN: "Этот номер уже привязан к другому Telegram.",
     LinkFailure.AUTH_FAILED: "MAX не принял запрос SMS. Проверьте номер и напишите /link ещё раз.",
     LinkFailure.TIMEOUT: "MAX долго не запрашивает SMS. Напишите /link ещё раз.",
+}
+
+_DIALOG_FAILURE = {
+    DialogFailure.NOT_IN_MAX: "Этого номера нет в MAX.",
+    DialogFailure.NOT_READY: "Клиент MAX ещё поднимается или сессия оборвалась. /status",
+    DialogFailure.FAILED: "Не получилось открыть диалог. Попробуйте ещё раз.",
 }
 
 
@@ -44,6 +80,7 @@ class PrivateHandlers:
         router.message.register(self.cancel, Command("cancel"))
         router.message.register(self.start, CommandStart())
         router.message.register(self.link, Command("link"))
+        router.message.register(self.new_dialog, Command("new"))
         router.message.register(self.status, Command("status"))
         router.message.register(self.unlink, Command("unlink"))
         router.message.register(self.whitelist, Command("whitelist"))
@@ -107,6 +144,53 @@ class PrivateHandlers:
             return
         await state.set_state(LinkingStates.phone)
         await message.answer("Пришлите номер MAX. Пример: +79991234567. /cancel — отмена.")
+
+    async def new_dialog(self, message: Message, command: CommandObject) -> None:
+        """Открывает диалог MAX по номеру и даёт ссылку на тему.
+
+        Args:
+            message: Команда /new.
+            command: Номер после команды.
+        """
+        phone = normalize_phone(command.args or "")
+        if phone is None:
+            await message.answer("Не похоже на номер. Пример: /new +79991234567")
+            return
+        user = await self._user(message)
+        if user is None:
+            return
+        if user.forum_chat_id is None:
+            await message.answer(
+                "Сначала привяжите группу-форум. Создайте супергруппу, включите темы "
+                "и напишите там /bind."
+            )
+            return
+        account = await self._context.repository.get_max_account_by_user_id(user.id)
+        if account is None or account.status != MaxAccountStatus.ACTIVE:
+            await message.answer("Сначала привяжите MAX: /link")
+            return
+        manager = self._context.max_manager
+        bridge = self._context.bridge
+        if manager is None or bridge is None:
+            await message.answer("Сервис ещё поднимается. Напишите /new через минуту.")
+            return
+        run = manager.run_for(account.id)
+        if run is None:
+            await message.answer("Клиент MAX ещё поднимается или сессия оборвалась. /status")
+            return
+        await message.answer("Ищу этот номер в MAX…")
+        async with run.lock:
+            opened = await bridge.open_dialog(run.client, account.id, user.forum_chat_id, phone)
+        if not opened.ok:
+            failure = opened.failure or DialogFailure.FAILED
+            await message.answer(_DIALOG_FAILURE[failure])
+            return
+        link = forum_topic_link(user.forum_chat_id, opened.topic_id or 0)
+        title = opened.title or "диалог"
+        lines = [f"Диалог «{title}» открыт.", link, "Ответ в этой теме уходит этому человеку."]
+        if opened.imported:
+            lines.insert(1, "Последние сообщения уже в теме.")
+        await message.answer("\n".join(lines))
 
     async def status(self, message: Message) -> None:
         """Показывает, привязаны ли MAX и форум.
@@ -217,6 +301,7 @@ class PrivateHandlers:
         if not is_sms_code(text):
             await message.answer("Жду код из 4–8 цифр.")
             return
+        await forget_secret_message(message)
         manager = self._context.max_manager
         accepted = (
             manager is not None
@@ -240,6 +325,7 @@ class PrivateHandlers:
         if not password:
             await message.answer("Пришлите пароль текстом.")
             return
+        await forget_secret_message(message)
         manager = self._context.max_manager
         if (
             manager is None
@@ -350,7 +436,7 @@ class PrivateHandlers:
             message: Обычное сообщение в личке.
         """
         await message.answer(
-            "Команды: /link, /status, /unlink. Ответы собеседникам пишутся в темах группы."
+            "Команды: /link, /new, /status, /unlink. Ответы собеседникам пишутся в темах группы."
         )
 
     async def _account(self, message: Message):
@@ -474,6 +560,8 @@ class GroupHandlers:
         router.message.register(self.unbind_group, Command("unbind"))
         router.message.register(self.mute, Command("mute"))
         router.message.register(self.unmute, Command("unmute"))
+        for name in _PRIVATE_COMMANDS:
+            router.message.register(self.private_only, Command(name))
         router.message.register(self.relay)
         router.edited_message.register(self.relay_edit)
         router.my_chat_member.register(self.on_bot_added)
@@ -496,11 +584,13 @@ class GroupHandlers:
             return
         if result == "same":
             await message.answer("Эта группа уже привязана к вам.")
+            await self._sync_after_bind(user)
             return
         await message.answer(
             "Группа привязана. Каждый чат MAX получит свою тему. "
             "Ответ внутри темы уходит обратно в MAX."
         )
+        await self._sync_after_bind(user)
 
     async def unbind_group(self, message: Message) -> None:
         """Отвязывает группу, если она принадлежит отправителю.
@@ -601,6 +691,33 @@ class GroupHandlers:
             event.chat.id,
             "Группа привязана. Чаты MAX появятся отдельными темами.",
         )
+        await self._sync_after_bind(user)
+
+    async def private_only(self, message: Message) -> None:
+        """Команды лички, написанные в группе, не уходят в MAX.
+
+        Args:
+            message: Команда в супергруппе.
+        """
+        username = None
+        if message.bot is not None:
+            me = await message.bot.get_me()
+            username = me.username
+        await message.answer(private_command_reply(username))
+
+    async def _sync_after_bind(self, user) -> None:
+        """После привязки группы переносит историю в темы, которых ещё не было.
+
+        Args:
+            user: Владелец группы.
+        """
+        account = await self._context.repository.get_max_account_by_user_id(user.id)
+        if account is None or account.status != MaxAccountStatus.ACTIVE:
+            return
+        manager = self._context.max_manager
+        if manager is None:
+            return
+        await manager.sync_account(account.id)
 
     async def _set_mute(self, message: Message, muted: bool, confirmation: str) -> None:
         """Меняет флаг звука у темы.

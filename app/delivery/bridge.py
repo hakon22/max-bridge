@@ -1,7 +1,10 @@
 """Доставка сообщений. Текст переписки в базу не пишется, на диске файл живёт до конца отправки."""
 
 import asyncio
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
+from typing import Protocol
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
@@ -9,6 +12,7 @@ from aiogram.types import FSInputFile
 from aiogram.types import Message as TelegramMessage
 from pymax import Client
 from pymax import Message as MaxMessage
+from pymax.exceptions import ApiError, PyMaxError
 from pymax.files import File, Photo, Video, VideoNote, Voice
 from pymax.types.domain import (
     AudioAttachment,
@@ -26,19 +30,26 @@ from pymax.types.domain.enums import LinkType
 from app.catch_up import (
     SyncItem,
     advanced_cursor,
+    chat_has_messages,
     next_history_from_time,
     page_reached_cursor,
     select_missed_messages,
+    select_recent_messages,
 )
 from app.config import Settings
 from app.constants import (
     CATCH_UP_SEND_DELAY_SECONDS,
+    GENERAL_TOPIC_ID,
+    HISTORY_IMPORT_LIMIT,
+    HISTORY_IMPORT_SEND_DELAY_SECONDS,
     HISTORY_PAGE_SIZE,
     MEDIA_SIZE_LIMIT_BYTES,
+    OWN_HISTORY_PREFIX,
     TELEGRAM_CAPTION_LIMIT,
     TELEGRAM_TEXT_LIMIT,
 )
 from app.logging import log
+from app.max_chats import chat_for_incoming, load_account_chats
 from app.media_cache import (
     MediaCache,
     MediaDownloadError,
@@ -47,10 +58,42 @@ from app.media_cache import (
     read_prefix,
 )
 from app.models import MaxChat, MessageDirection, TelegramUser
+from app.phone import mask_phone
 from app.repository import Repository
 from app.text_chunks import split_text
-from app.titles import resolve_chat_title, topic_title
+from app.titles import is_max_service_chat, resolve_chat_title, topic_title
 from app.voice import VoiceReceivePlan, looks_like_ogg, plan_voice_receive, telegram_voice_is_ogg
+
+
+class HistoryImportNotice(Protocol):
+    """Сообщает человеку, что выгрузка истории началась и закончилась."""
+
+    async def started(self) -> None:
+        """Импорт последних сообщений начался."""
+        ...
+
+    async def finished(self) -> None:
+        """Импорт последних сообщений закончился."""
+        ...
+
+
+class DialogFailure(StrEnum):
+    """Почему диалог по номеру не открылся."""
+
+    NOT_IN_MAX = "NOT_IN_MAX"
+    NOT_READY = "NOT_READY"
+    FAILED = "FAILED"
+
+
+@dataclass(frozen=True)
+class DialogOpen:
+    """Тема для диалога, который открыли по номеру."""
+
+    ok: bool
+    topic_id: int | None = None
+    title: str | None = None
+    imported: bool = False
+    failure: DialogFailure | None = None
 
 
 class Bridge:
@@ -76,42 +119,422 @@ class Bridge:
         self._settings = settings
         self._cache = cache
         self._tag = "Bridge"
+        self._last_target = "-"
 
-    async def catch_up(self, account_id: int, client: Client) -> None:
-        """После входа досылает то, что пришло, пока процесс лежал.
+    async def catch_up(
+        self,
+        account_id: int,
+        client: Client,
+        notice: HistoryImportNotice | None = None,
+    ) -> None:
+        """После входа досылает пропущенное и при необходимости забирает историю.
 
-        Первая привязка только запоминает текущий хвост и ничего не шлёт.
+        Список login неполный, поэтому сначала долистывается CHATS_LIST и
+        чаты из папок. Дальше берутся только чаты, где уже есть сообщения.
+        Курсора ещё нет — последние сообщения, включая свои.
+        Курсор есть — всё, что новее, без потолка. Если группа привязана, а
+        темы ещё нет, те же последние сообщения уходят в тему.
 
         Args:
             account_id: max_account.id.
             client: Уже вошедший клиент PyMax.
+            notice: Куда сообщить о начале и конце импорта. Догон без импорта молчит.
         """
         me = _own_id(client)
-        for chat in client.chats or []:
-            title = _chat_title(client, chat)
+        user = await self._owner(account_id)
+        forum_id = user.forum_chat_id if user is not None else None
+        login_count = len(client.chats or [])
+        chats = await load_account_chats(client)
+        log.info(
+            self._tag,
+            "список чатов MAX",
+            f"login={login_count}",
+            f"full={len(chats)}",
+        )
+        jobs: list[tuple[object, object]] = []
+        for chat in chats:
+            if not chat_has_messages(chat):
+                _log_import(chat, "skip", "no_messages", 0, 0, target="-")
+                continue
+            title = await self._titled(client, chat)
             row = await self._repository.get_or_create_chat(
                 account_id,
                 chat.id,
                 title,
                 _chat_type(chat),
             )
-            last_id = chat.last_message.id if chat.last_message is not None else None
-            if await self._repository.set_last_sync_if_empty(row.id, last_id):
-                continue
-            cursor = row.last_sync_message_id or 0
-            if last_id is None or last_id <= cursor:
-                continue
-            try:
-                history = await self._load_history(client, chat.id, cursor)
-            except Exception as error:
-                log.error(self._tag, "не прочиталась история", f"chat={chat.id}", error)
-                continue
-            chosen = select_missed_messages(
-                [SyncItem(item.id, item.time, item.sender) for item in history],
-                cursor,
-                me,
+            if forum_id is not None and self._bot is not None and row.telegram_topic_id:
+                await self._reuse_topic(forum_id, row, topic_title(title))
+            jobs.append((chat, row))
+
+        will_import = False
+        for chat, row in jobs:
+            if await self._needs_history_import(chat, row, forum_id):
+                will_import = True
+                break
+        if will_import and notice is not None:
+            await self._tell_import(notice, "started")
+        try:
+            for chat, row in jobs:
+                try:
+                    await self._sync_chat(account_id, client, chat, row, me, forum_id)
+                except Exception as error:
+                    log.error(self._tag, "чат импорта сорвался", f"chat={chat.id}", error)
+        finally:
+            if will_import and notice is not None:
+                await self._tell_import(notice, "finished")
+
+    async def open_dialog(
+        self,
+        client: Client,
+        account_id: int,
+        forum_chat_id: int,
+        phone: str,
+    ) -> DialogOpen:
+        """Находит человека по номеру, открывает диалог и создаёт тему.
+
+        Регистрации нового аккаунта MAX здесь нет: номер должен уже быть в MAX.
+
+        Args:
+            client: Вошедший клиент.
+            account_id: max_account.id.
+            forum_chat_id: Супергруппа, куда вешать тему.
+            phone: Уже нормализованный номер.
+
+        Returns:
+            id темы или причина, почему диалог не открылся.
+        """
+        try:
+            contact = await client.search_by_phone(phone)
+        except (ApiError, PyMaxError) as error:
+            log.warning(
+                self._tag,
+                "номер не найден в MAX",
+                mask_phone(phone),
+                getattr(error, "error", "") or "",
             )
-            await self._deliver_missed(account_id, client, row.id, cursor, history, chosen)
+            return DialogOpen(False, failure=DialogFailure.NOT_IN_MAX)
+        except Exception as error:
+            log.error(self._tag, "поиск по номеру не удался", mask_phone(phone), error)
+            return DialogOpen(False, failure=DialogFailure.FAILED)
+
+        me = _own_id(client)
+        if me is None or contact is None or getattr(contact, "id", None) is None:
+            return DialogOpen(False, failure=DialogFailure.NOT_READY)
+        try:
+            contact = await client.add_contact(contact.id)
+        except Exception:
+            log.warning(self._tag, "контакт не добавился", mask_phone(phone))
+
+        chat_id = client.get_chat_id(me, contact.id)
+        existing = await self._lookup_dialog(client, chat_id)
+        title = (
+            await self._titled(client, existing)
+            if existing is not None
+            else resolve_chat_title(None, _person_name(contact), chat_id)
+        )
+        row = await self._repository.get_or_create_chat(
+            account_id,
+            chat_id,
+            title,
+            "DIALOG",
+        )
+        had_no_topic = row.telegram_topic_id is None
+        try:
+            topic_id = await self._ensure_topic(forum_chat_id, row, title)
+        except (TelegramBadRequest, TelegramForbiddenError) as error:
+            log.warning(self._tag, "тему диалога не создал", str(error))
+            return DialogOpen(False, failure=DialogFailure.FAILED)
+
+        imported = False
+        if existing is not None and chat_has_messages(existing):
+            await self._import_recent(
+                account_id,
+                client,
+                existing,
+                row.id,
+                me,
+                track_cursor=row.last_sync_message_id is None,
+            )
+            imported = had_no_topic
+        return DialogOpen(True, topic_id=topic_id, title=title, imported=imported)
+
+    async def _sync_chat(
+        self,
+        account_id: int,
+        client: Client,
+        chat: object,
+        row: object,
+        me: int | None,
+        forum_id: int | None,
+    ) -> None:
+        """Догоняет один чат и, если надо, переносит последние сообщения в тему.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент MAX.
+            chat: Чат из client.chats.
+            row: Строка max_chat на начало прохода.
+            me: Свой id.
+            forum_id: Супергруппа или None.
+        """
+        had_no_topic = getattr(row, "telegram_topic_id", None) is None
+        cursor = getattr(row, "last_sync_message_id", None)
+        decision = "skip"
+        reason = "cursor"
+        loaded = 0
+        delivered = 0
+        target = "-"
+        try:
+            if cursor is None:
+                decision = "import"
+                reason = "history"
+                loaded, delivered, target = await self._import_recent(
+                    account_id,
+                    client,
+                    chat,
+                    row.id,
+                    me,
+                    track_cursor=True,
+                )
+                if loaded == 0:
+                    reason = "empty_history"
+                fresh = await self._repository.get_or_create_chat(
+                    account_id,
+                    chat.id,
+                    await self._titled(client, chat),
+                    _chat_type(chat),
+                )
+                last_id = _last_message_id(chat)
+                fresh_cursor = fresh.last_sync_message_id or 0
+                if last_id is not None and last_id > fresh_cursor:
+                    await self._catch_up_chat(account_id, client, chat, fresh.id, fresh_cursor, me)
+                if forum_id is None or not had_no_topic:
+                    return
+                if fresh.telegram_topic_id is not None:
+                    return
+            else:
+                last_id = _last_message_id(chat)
+                if last_id is not None and last_id > cursor:
+                    await self._catch_up_chat(account_id, client, chat, row.id, cursor, me)
+
+            if forum_id is None:
+                reason = "no_forum"
+                return
+            fresh = await self._repository.get_or_create_chat(
+                account_id,
+                chat.id,
+                await self._titled(client, chat),
+                _chat_type(chat),
+            )
+            if not await self._needs_forum_backfill(chat, fresh, forum_id, had_no_topic):
+                reason = "topic_exists"
+                return
+            decision = "import"
+            reason = "backfill"
+            loaded, delivered, target = await self._import_recent(
+                account_id,
+                client,
+                chat,
+                fresh.id,
+                me,
+                track_cursor=False,
+            )
+            if loaded == 0:
+                reason = "empty_history"
+        finally:
+            requested = HISTORY_IMPORT_LIMIT if decision == "import" else None
+            _log_import(
+                chat,
+                decision,
+                reason,
+                loaded,
+                delivered,
+                target=target,
+                requested=requested,
+            )
+
+    async def _needs_history_import(self, chat: object, row: object, forum_id: int | None) -> bool:
+        """Надо ли заранее сказать человеку, что история сейчас поедет.
+
+        Args:
+            chat: Чат MAX.
+            row: Строка max_chat.
+            forum_id: Супергруппа или None.
+
+        Returns:
+            True, если будет импорт последних сообщений, а не только догон.
+        """
+        if getattr(row, "last_sync_message_id", None) is None:
+            return True
+        if forum_id is None:
+            return False
+        return await self._needs_forum_backfill(
+            chat,
+            row,
+            forum_id,
+            getattr(row, "telegram_topic_id", None) is None,
+        )
+
+    async def _needs_forum_backfill(
+        self,
+        chat: object,
+        row: object,
+        forum_id: int,
+        had_no_topic: bool,
+    ) -> bool:
+        """Тема ещё не получала хвост истории.
+
+        Args:
+            chat: Чат MAX.
+            row: Строка max_chat.
+            forum_id: Супергруппа.
+            had_no_topic: Темы не было на начало прохода.
+
+        Returns:
+            True, если последние сообщения надо положить в тему.
+        """
+        if had_no_topic or getattr(row, "telegram_topic_id", None) is None:
+            return True
+        last_id = _last_message_id(chat)
+        if last_id is None:
+            return False
+        linked = await self._repository.has_message_link_in_telegram(row.id, last_id, forum_id)
+        return not linked
+
+    async def _import_recent(
+        self,
+        account_id: int,
+        client: Client,
+        chat: object,
+        chat_row_id: int,
+        me: int | None,
+        *,
+        track_cursor: bool,
+    ) -> tuple[int, int, str]:
+        """Кладёт в Telegram последние сообщения одного чата.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент MAX.
+            chat: Чат со списком, откуда взять id.
+            chat_row_id: max_chat.id.
+            me: Свой id. В импорте свои сообщения не отбрасываются.
+            track_cursor: Двигать курсор. Для повторного переноса в тему — нет,
+                курсор уже стоит на хвосте и не должен перескочить дырку.
+
+        Returns:
+            Сколько сообщений прочитали, сколько легло в Telegram и куда:
+            форум с темой или личка.
+        """
+        try:
+            history = await self._load_recent(client, chat.id, HISTORY_IMPORT_LIMIT)
+        except Exception as error:
+            log.error(self._tag, "не прочиталась история", f"chat={chat.id}", error)
+            return 0, 0, "skip:history_error"
+        if not history:
+            return 0, 0, "skip:empty_history"
+        target = await self._open_import_topic(account_id, client, chat)
+        chosen = select_recent_messages(
+            [SyncItem(item.id, item.time, item.sender) for item in history],
+            HISTORY_IMPORT_LIMIT,
+        )
+        cursor = 0
+        if track_cursor:
+            fresh = await self._repository.get_or_create_chat(
+                account_id,
+                chat.id,
+                None,
+                None,
+            )
+            cursor = fresh.last_sync_message_id or 0
+        delivered, targets = await self._deliver_missed(
+            account_id,
+            client,
+            chat_row_id,
+            cursor,
+            history,
+            chosen,
+            history_import=True,
+            force_silent=True,
+            delay=HISTORY_IMPORT_SEND_DELAY_SECONDS,
+            track_cursor=track_cursor,
+        )
+        if targets:
+            target = ",".join(targets)
+        return len(chosen), delivered, target
+
+    async def _open_import_topic(self, account_id: int, client: Client, chat: object) -> str:
+        """Создаёт тему форума до отправки, если группа уже привязана.
+
+        Раньше тема появлялась только побочным эффектом отправки. Сообщение
+        истории без chat_id закрывалось как доставленное и тему не создавало.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент MAX.
+            chat: Чат, для которого читаем историю. id 0 — «Избранное».
+
+        Returns:
+            Куда рассчитываем писать: форум с темой или личка.
+        """
+        user = await self._owner(account_id)
+        if user is None:
+            return "skip:no_user"
+        if user.forum_chat_id is None or self._bot is None:
+            return f"dm:{user.telegram_id}"
+        title = await self._titled(client, chat)
+        row = await self._repository.get_or_create_chat(
+            account_id,
+            chat.id,
+            title,
+            _chat_type(chat),
+        )
+        try:
+            topic_id = await self._ensure_topic(user.forum_chat_id, row, title)
+        except Exception as error:
+            log.error(self._tag, "тему импорта не создал", f"chat={chat.id}", error)
+            return "skip:topic_error"
+        return _delivery_target(user.forum_chat_id, topic_id, forum=True)
+
+    async def _catch_up_chat(
+        self,
+        account_id: int,
+        client: Client,
+        chat: object,
+        chat_row_id: int,
+        cursor: int,
+        me: int | None,
+    ) -> None:
+        """Досылает всё, что новее курсора. Потолка по числу сообщений нет.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент MAX.
+            chat: Чат.
+            chat_row_id: max_chat.id.
+            cursor: Уже закрытый id.
+            me: Свой id. Свои сообщения в догон не входят.
+        """
+        try:
+            history = await self._load_history(client, chat.id, cursor)
+        except Exception as error:
+            log.error(self._tag, "не прочиталась история", f"chat={chat.id}", error)
+            return
+        chosen = select_missed_messages(
+            [SyncItem(item.id, item.time, item.sender) for item in history],
+            cursor,
+            me,
+        )
+        await self._deliver_missed(
+            account_id,
+            client,
+            chat_row_id,
+            cursor,
+            history,
+            chosen,
+            delay=CATCH_UP_SEND_DELAY_SECONDS,
+        )
 
     async def _deliver_missed(
         self,
@@ -121,23 +544,41 @@ class Bridge:
         cursor: int,
         history: list[MaxMessage],
         chosen: list[SyncItem],
-    ) -> None:
-        """Шлёт пропущенное по порядку и двигает курсор только по закрытой цепочке.
+        *,
+        history_import: bool = False,
+        force_silent: bool = False,
+        delay: float | None = None,
+        track_cursor: bool = True,
+    ) -> tuple[int, list[str]]:
+        """Шлёт выбранные сообщения по порядку.
+
+        Курсор двигается только по закрытой цепочке и только когда track_cursor.
+        Обрыв на середине не перескакивает недоставленное.
 
         Args:
             account_id: max_account.id.
             client: Клиент MAX.
             chat_row_id: max_chat.id.
-            cursor: Курсор на начало догонки.
+            cursor: Курсор на начало.
             history: Страницы истории, из которых взяты сообщения.
             chosen: Что слать, уже по времени.
+            history_import: Свои сообщения тоже слать и без звука.
+            force_silent: disable_notification, даже если тема со звуком.
+            delay: Пауза между сообщениями.
+            track_cursor: Записывать курсор после каждой закрытой цепочки.
+
+        Returns:
+            Сколько сообщений легло в Telegram и подписи мест (форум или личка).
         """
         by_id = {item.id: item for item in history}
         pending_ids = [item.message_id for item in chosen]
         resolved: set[int] = set()
+        sent = 0
+        targets: list[str] = []
+        pause = CATCH_UP_SEND_DELAY_SECONDS if delay is None else delay
         for index, item in enumerate(chosen):
-            if index > 0:
-                await asyncio.sleep(CATCH_UP_SEND_DELAY_SECONDS)
+            if index > 0 and pause:
+                await asyncio.sleep(pause)
             message = by_id.get(item.message_id)
             if message is None:
                 break
@@ -146,6 +587,8 @@ class Bridge:
                 client,
                 message,
                 advance_cursor=False,
+                history_import=history_import,
+                force_silent=force_silent,
             )
             if not delivered:
                 log.warning(
@@ -154,11 +597,55 @@ class Bridge:
                     f"max_message={item.message_id}",
                 )
                 break
+            placed = _placed_target(self._last_target)
+            if placed:
+                sent += 1
+                if self._last_target not in targets:
+                    targets.append(self._last_target)
+            if not track_cursor:
+                continue
             resolved.add(item.message_id)
             new_cursor = advanced_cursor(cursor, pending_ids, resolved)
             if new_cursor > cursor:
                 await self._repository.mark_seen(chat_row_id, new_cursor)
                 cursor = new_cursor
+        return sent, targets
+
+    async def _lookup_dialog(self, client: Client, chat_id: int):
+        """Ищет уже существующий диалог. Отсутствие чата — не ошибка номера.
+
+        id 0 — «Избранное» и одновременно признак «все чаты» в CHAT_INFO,
+        поэтому его не запрашивают отдельно: берётся только то, что уже в списке.
+
+        Args:
+            client: Клиент MAX.
+            chat_id: id, посчитанный по двум пользователям.
+
+        Returns:
+            Чат или None, если переписки ещё не было.
+        """
+        found = _find_chat(client, chat_id)
+        if found is not None or chat_id == 0:
+            return found
+        try:
+            return await client.get_chat(chat_id)
+        except (ApiError, PyMaxError):
+            return None
+
+    async def _tell_import(self, notice: HistoryImportNotice, phase: str) -> None:
+        """Зовёт уведомление и не даёт сбою рассылки оборвать доставку.
+
+        Args:
+            notice: Куда писать.
+            phase: started или finished.
+        """
+        try:
+            if phase == "started":
+                await notice.started()
+            else:
+                await notice.finished()
+        except Exception as error:
+            log.error(self._tag, "не сообщил об импорте истории", error)
 
     async def forward_max_message(
         self,
@@ -167,6 +654,8 @@ class Bridge:
         message: MaxMessage,
         *,
         advance_cursor: bool = True,
+        history_import: bool = False,
+        force_silent: bool = False,
     ) -> bool:
         """Кладёт входящее сообщение MAX в тему форума.
 
@@ -176,16 +665,21 @@ class Bridge:
             message: Сообщение PyMax.
             advance_cursor: False на догоне: курсор двигает вызывающий код,
                 чтобы не перескочить ещё не отправленное.
+            history_import: Это хвост истории. Свои сообщения не выбрасываются,
+                а помечаются префиксом. Повторно в тот же чат Telegram не шлётся.
+            force_silent: Без звука, даже если у темы звук включён.
 
         Returns:
             True, если сообщение закрыто: ушло в Telegram, уже было там,
             своё или пустое. False — отправка не удалась, курсор трогать нельзя.
         """
+        self._last_target = "skip:no_chat_id"
         if message.chat_id is None:
+            log.warning(self._tag, "у сообщения нет чата", f"max_message={message.id}")
             return True
-        chat = _find_chat(client, message.chat_id)
+        chat = await chat_for_incoming(client, message.chat_id)
         title = (
-            _chat_title(client, chat)
+            await self._titled(client, chat)
             if chat is not None
             else resolve_chat_title(None, None, message.chat_id)
         )
@@ -196,25 +690,42 @@ class Bridge:
             title,
             chat_type,
         )
-        if row.last_sync_message_id is not None and message.id <= row.last_sync_message_id:
-            return True
-        if await self._repository.has_message_link(row.id, message.id):
-            await self._note_seen(row.id, message.id, advance_cursor)
-            return True
-        if message.sender is not None and message.sender == _own_id(client):
-            await self._note_seen(row.id, message.id, advance_cursor)
-            return True
-
-        body = _compose_body(message, client, chat_type)
-        if not body and not _file_attaches(message):
-            await self._note_seen(row.id, message.id, advance_cursor)
-            return True
-
-        reply_to = await self._reply_target(row.id, message)
         user = await self._owner(account_id)
         if user is None:
             return False
-        silent = row.notifications_muted
+        destination = user.forum_chat_id if user.forum_chat_id is not None else user.telegram_id
+        own = message.sender is not None and message.sender == _own_id(client)
+        if history_import:
+            if await self._repository.has_message_link_in_telegram(
+                row.id,
+                message.id,
+                destination,
+            ):
+                await self._note_seen(row.id, message.id, advance_cursor)
+                self._last_target = _delivery_target(
+                    destination,
+                    row.telegram_topic_id,
+                    forum=user.forum_chat_id is not None,
+                )
+                return True
+        else:
+            if row.last_sync_message_id is not None and message.id <= row.last_sync_message_id:
+                return True
+            if await self._repository.has_message_link(row.id, message.id):
+                await self._note_seen(row.id, message.id, advance_cursor)
+                return True
+            if own:
+                await self._note_seen(row.id, message.id, advance_cursor)
+                return True
+
+        body = _compose_body(message, client, chat_type, as_own=history_import and own)
+        if not body and not _file_attaches(message):
+            await self._note_seen(row.id, message.id, advance_cursor)
+            self._last_target = "skip:empty"
+            return True
+
+        reply_to = await self._reply_target(row.id, message)
+        silent = True if force_silent else row.notifications_muted
         try:
             sent = await self._deliver(
                 user,
@@ -231,6 +742,12 @@ class Bridge:
         if not sent:
             return False
         chat_id, message_ids = sent
+        in_forum = user.forum_chat_id is not None and chat_id == user.forum_chat_id
+        self._last_target = _delivery_target(
+            chat_id,
+            row.telegram_topic_id,
+            forum=in_forum,
+        )
         await self._repository.add_message_links(
             row.id,
             message.id,
@@ -453,6 +970,9 @@ class Bridge:
     async def _ensure_topic(self, forum_chat_id: int, row: MaxChat, title: str) -> int:
         """Создаёт тему при первом сообщении чата.
 
+        Если для этого чата MAX тема уже записана и она ещё есть в группе,
+        вторая не создаётся: имя обновляется через editForumTopic.
+
         Args:
             forum_chat_id: Супергруппа.
             row: Строка чата.
@@ -462,20 +982,76 @@ class Bridge:
             message_thread_id.
         """
         name = topic_title(title)
-        if row.telegram_topic_id:
-            if row.title != title:
-                try:
-                    await self._bot.edit_forum_topic(
-                        forum_chat_id,
-                        row.telegram_topic_id,
-                        name=name,
-                    )
-                except TelegramBadRequest:
-                    pass
+        if row.telegram_topic_id and await self._reuse_topic(forum_chat_id, row, name):
             return int(row.telegram_topic_id)
         created = await self._call(lambda: self._bot.create_forum_topic(forum_chat_id, name=name))
         await self._repository.set_topic(row.id, created.message_thread_id)
+        row.telegram_topic_id = created.message_thread_id
         return created.message_thread_id
+
+    async def _reuse_topic(self, forum_chat_id: int, row: MaxChat, name: str) -> bool:
+        """Оставляет уже известную тему и подписывает её заново.
+
+        Args:
+            forum_chat_id: Супергруппа.
+            row: Строка с telegram_topic_id.
+            name: Какое имя должно быть у темы.
+
+        Returns:
+            False, если темы в группе уже нет и её надо создать заново.
+        """
+        topic_id = row.telegram_topic_id
+        if topic_id is None:
+            return False
+        try:
+            await self._bot.edit_forum_topic(forum_chat_id, topic_id, name=name)
+        except TelegramBadRequest as error:
+            if _topic_missing(error):
+                log.warning(self._tag, "тема пропала, создам заново", f"topic={topic_id}")
+                row.telegram_topic_id = None
+                return False
+            log.warning(self._tag, "имя темы не обновилось", f"topic={topic_id}", str(error))
+        except TelegramForbiddenError as error:
+            log.warning(self._tag, "нет права переименовать тему", f"topic={topic_id}", str(error))
+        return True
+
+    async def remove_forum_topics(self, forum_chat_id: int, chats: list) -> None:
+        """Удаляет темы форума, которые бот создал для чатов аккаунта.
+
+        Уже удалённая тема и отсутствие права не прерывают отвязку.
+
+        Args:
+            forum_chat_id: Супергруппа.
+            chats: Строки max_chat с telegram_topic_id.
+        """
+        for chat in chats:
+            topic_id = getattr(chat, "telegram_topic_id", None)
+            if topic_id is None or int(topic_id) == GENERAL_TOPIC_ID:
+                continue
+            try:
+                await self._bot.delete_forum_topic(forum_chat_id, int(topic_id))
+            except (TelegramBadRequest, TelegramForbiddenError) as error:
+                log.warning(
+                    self._tag,
+                    "тему не удалил",
+                    f"topic={topic_id}",
+                    str(error),
+                )
+            except Exception as error:
+                log.error(self._tag, "тему не удалил", f"topic={topic_id}", error)
+
+    async def _titled(self, client: Client, chat: object) -> str:
+        """Имя чата. Незнакомого собеседника сначала спрашивает у MAX.
+
+        Args:
+            client: Клиент с контактами.
+            chat: Чат.
+
+        Returns:
+            Подпись темы.
+        """
+        await _remember_peers(client, chat)
+        return _chat_title(client, chat)
 
     async def _send_content(
         self,
@@ -885,6 +1461,7 @@ class Bridge:
                 backward=HISTORY_PAGE_SIZE,
                 from_time=from_time,
             )
+            _bind_history_chat(batch, chat_id)
             fresh = [item for item in batch if item.id not in seen]
             if not fresh:
                 break
@@ -899,6 +1476,29 @@ class Bridge:
                 break
             from_time = next_from
         return collected
+
+    async def _load_recent(self, client: Client, chat_id: int, limit: int) -> list[MaxMessage]:
+        """Берёт одну страницу последних сообщений.
+
+        Args:
+            client: Клиент MAX.
+            chat_id: Чат.
+            limit: Сколько просить. Это потолок импорта, не догонки.
+
+        Returns:
+            Сообщения страницы, как их отдал MAX. У них проставлен chat_id
+            запроса: в ответе истории его часто нет, а 0 — это «Избранное».
+        """
+        history = list(await client.fetch_history(chat_id, backward=limit) or [])
+        _bind_history_chat(history, chat_id)
+        log.info(
+            self._tag,
+            "история",
+            f"chat={chat_id}",
+            f"requested={limit}",
+            f"returned={len(history)}",
+        )
+        return history
 
     async def _call(self, factory):
         """Повторяет вызов Telegram, пока flood limit не отпустит.
@@ -968,6 +1568,141 @@ def _own_id(client: Client) -> int | None:
     return client.me.contact.id
 
 
+def _log_import(
+    chat: object,
+    decision: str,
+    reason: str,
+    loaded: int,
+    delivered: int,
+    *,
+    target: str,
+    requested: int | None = None,
+) -> None:
+    """Пишет одну строку про решение по чату. Текст сообщений сюда не входит.
+
+    Args:
+        chat: Чат MAX.
+        decision: import или skip.
+        reason: Почему так.
+        loaded: Сколько сообщений прочитали.
+        delivered: Сколько легло в Telegram, а не просто закрылось без отправки.
+        target: forum:<id>:thread=<id> или dm:<id>.
+        requested: Сколько сообщений просили у истории. None, если не просили.
+    """
+    details = [
+        f"chat={getattr(chat, 'id', None)}",
+        f"type={_chat_type(chat) or '-'}",
+        f"has_messages={chat_has_messages(chat)}",
+        f"decision={decision}",
+        f"reason={reason}",
+        f"loaded={loaded}",
+        f"delivered={delivered}",
+        f"target={target}",
+    ]
+    if requested is not None:
+        details.append(f"requested={requested}")
+    log.info("Bridge", "чат импорта", *details)
+
+
+def _placed_target(target: str) -> bool:
+    """Сообщение реально ушло в Telegram, а не закрылось без отправки.
+
+    Args:
+        target: Подпись места или skip:причина.
+
+    Returns:
+        False для пропусков без темы и без лички.
+    """
+    return not target.startswith("skip:")
+
+
+def _delivery_target(chat_id: int, topic_id: int | None, *, forum: bool) -> str:
+    """Подпись места доставки для лога.
+
+    Args:
+        chat_id: Чат Telegram.
+        topic_id: Тема форума. None в личке.
+        forum: Это супергруппа, а не личка.
+
+    Returns:
+        forum:<id>:thread=<id> или dm:<id>.
+    """
+    if forum:
+        thread = topic_id if topic_id is not None else "-"
+        return f"forum:{chat_id}:thread={thread}"
+    return f"dm:{chat_id}"
+
+
+def _bind_history_chat(messages: list, chat_id: int) -> None:
+    """Ставит чат запроса на сообщения истории, у которых MAX его не прислал.
+
+    id 0 остаётся 0: это «Избранное», а не «чата нет».
+
+    Args:
+        messages: Страница истории.
+        chat_id: Чат, который просили.
+    """
+    for message in messages:
+        if getattr(message, "chat_id", None) is not None:
+            continue
+        try:
+            message.chat_id = chat_id
+        except Exception as error:
+            log.error("Bridge", "не проставил chat_id истории", f"chat={chat_id}", error)
+
+
+def _topic_missing(error: TelegramBadRequest) -> bool:
+    """Тема уже удалена, повторно создавать можно.
+
+    Args:
+        error: Ответ Telegram на editForumTopic.
+
+    Returns:
+        True, если такого message_thread_id в группе нет.
+    """
+    text = str(error).lower()
+    return "not found" in text or "topic_id_invalid" in text
+
+
+async def _remember_peers(client: Client, chat: object) -> None:
+    """Подгружает собеседника, которого нет в контактах login.
+
+    Служебный аккаунт «Безопасность» так и находится: в списке чатов у диалога
+    есть его id, а имени в contacts нет.
+
+    Args:
+        client: Клиент MAX.
+        chat: Чат.
+    """
+    if chat is None or _chat_type(chat) != "DIALOG":
+        return
+    getter = getattr(client, "get_users", None)
+    if getter is None:
+        return
+    me = _own_id(client)
+    known = {user.id for user in (client.contacts or []) if user is not None}
+    missing = [peer for peer in _participant_ids(chat) if peer not in known and peer != me]
+    if not missing:
+        return
+    try:
+        users = await getter(missing)
+    except Exception as error:
+        log.error("Bridge", "не прочитал собеседника", f"chat={getattr(chat, 'id', None)}", error)
+        return
+    contacts = client.contacts
+    if contacts is None:
+        return
+    for user in users or []:
+        if user is None or user.id in known:
+            continue
+        try:
+            contacts.append(user)
+        except AttributeError as error:
+            log.error("Bridge", "список контактов не дополняется", error)
+            return
+        known.add(user.id)
+
+
 def _find_chat(client: Client, chat_id: int):
     """Ищет чат в том, что MAX отдал при входе.
 
@@ -1000,7 +1735,7 @@ def _chat_type(chat) -> str | None:
 
 
 def _chat_title(client: Client, chat) -> str:
-    """Имя чата: своё название, имя собеседника или номер.
+    """Имя чата: своё название, имя собеседника, служебный MAX или номер.
 
     Args:
         client: Клиент с контактами.
@@ -1012,15 +1747,90 @@ def _chat_title(client: Client, chat) -> str:
     if chat is None:
         return "Чат"
     fallback = None
+    peer_options = None
+    chat_type = _chat_type(chat)
+    for user in _peers(client, chat):
+        if peer_options is None:
+            peer_options = getattr(user, "options", None)
+        name = _person_name(user)
+        if name and fallback is None:
+            fallback = name
     me = _own_id(client)
-    participants = set(chat.participants)
+    raw_participants = getattr(chat, "participants", None)
+    other_count = None
+    if raw_participants is not None:
+        others = _participant_ids(chat)
+        if me is not None:
+            others.discard(me)
+        other_count = len(others)
+    service = is_max_service_chat(
+        chat.id,
+        chat_type,
+        getattr(chat, "options", None),
+        peer_options,
+        other_participants=other_count,
+        peer_name=fallback,
+    )
+    return resolve_chat_title(chat.title, fallback, chat.id, service=service)
+
+
+def _peers(client: Client, chat) -> list:
+    """Участники чата, кроме самого аккаунта.
+
+    Args:
+        client: Клиент с контактами.
+        chat: Чат.
+
+    Returns:
+        Контакты, которые есть в participants.
+    """
+    me = _own_id(client)
+    participants = _participant_ids(chat)
+    found = []
     for user in client.contacts or []:
         if user is None or user.id == me or user.id not in participants:
             continue
-        fallback = _person_name(user)
-        if fallback:
-            break
-    return resolve_chat_title(chat.title, fallback, chat.id)
+        found.append(user)
+    return found
+
+
+def _participant_ids(chat) -> set[int]:
+    """id участников. У PyMax это словарь id → время прочтения.
+
+    Args:
+        chat: Чат.
+
+    Returns:
+        Множество id.
+    """
+    raw = getattr(chat, "participants", None) or {}
+    if isinstance(raw, dict):
+        values = raw.keys()
+    else:
+        values = raw
+    ids: set[int] = set()
+    for item in values:
+        try:
+            ids.add(int(item))
+        except (TypeError, ValueError):
+            continue
+    return ids
+
+
+def _last_message_id(chat: object) -> int | None:
+    """id последнего сообщения чата.
+
+    Args:
+        chat: Чат MAX.
+
+    Returns:
+        id или None, если сообщений нет.
+    """
+    last = getattr(chat, "last_message", None)
+    if last is None:
+        return None
+    message_id = getattr(last, "id", None)
+    return int(message_id) if message_id is not None else None
 
 
 def _person_name(user) -> str | None:
@@ -1041,19 +1851,28 @@ def _person_name(user) -> str | None:
     return None
 
 
-def _compose_body(message: MaxMessage, client: Client, chat_type: str | None) -> str:
+def _compose_body(
+    message: MaxMessage,
+    client: Client,
+    chat_type: str | None,
+    *,
+    as_own: bool = False,
+) -> str:
     """Текст для Telegram: префикс автора в группе и пометки о том, что не является файлом.
 
     Args:
         message: Сообщение MAX.
         client: Клиент, чтобы найти имя отправителя.
         chat_type: Тип чата.
+        as_own: Своё сообщение из истории. Префикс «Вы:», а не имя.
 
     Returns:
         Текст, возможно пустой.
     """
     lines: list[str] = []
-    if chat_type in {"CHAT", "CHANNEL"} and message.sender is not None:
+    if as_own:
+        lines.append(OWN_HISTORY_PREFIX)
+    elif chat_type in {"CHAT", "CHANNEL"} and message.sender is not None:
         name = None
         for user in client.contacts or []:
             if user is not None and user.id == message.sender:

@@ -391,6 +391,26 @@ class Repository:
             account.updated = datetime.now(UTC)
             await session.commit()
 
+    async def list_account_chats(self, account_id: int) -> list[MaxChat]:
+        """Чаты аккаунта, пока строки ещё не стёрты каскадом.
+
+        Args:
+            account_id: max_account.id.
+
+        Returns:
+            Строки max_chat, в том числе с id тем форума.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(MaxChat).where(MaxChat.max_account_id == account_id)
+            )
+            chats: list[MaxChat] = []
+            for chat in result.scalars():
+                detached = _detach(session, chat)
+                if detached is not None:
+                    chats.append(detached)
+            return chats
+
     async def delete_max_account(self, account_id: int) -> None:
         """Удаляет аккаунт вместе с чатами и соответствием id.
 
@@ -543,25 +563,6 @@ class Repository:
                 chat.updated = datetime.now(UTC)
                 await session.commit()
 
-    async def set_last_sync_if_empty(self, chat_row_id: int, message_id: int | None) -> bool:
-        """Ставит курсор только если его ещё не было. Так первая привязка не выгружает историю.
-
-        Args:
-            chat_row_id: max_chat.id.
-            message_id: Текущий последний id или None.
-
-        Returns:
-            True, если курсор записан сейчас.
-        """
-        async with self._sessions() as session:
-            chat = await session.get(MaxChat, chat_row_id)
-            if chat is None or chat.last_sync_message_id is not None:
-                return False
-            chat.last_sync_message_id = message_id if message_id is not None else 0
-            chat.updated = datetime.now(UTC)
-            await session.commit()
-            return True
-
     async def has_message_link(self, chat_row_id: int, max_message_id: int) -> bool:
         """Уже пересылали это сообщение MAX.
 
@@ -578,6 +579,37 @@ class Repository:
                 .where(
                     MessageLink.max_chat_id == chat_row_id,
                     MessageLink.max_message_id == max_message_id,
+                )
+                .limit(1)
+            )
+            return result.scalar_one_or_none() is not None
+
+    async def has_message_link_in_telegram(
+        self,
+        chat_row_id: int,
+        max_message_id: int,
+        telegram_chat_id: int,
+    ) -> bool:
+        """Уже уходило ли это сообщение MAX именно в этот чат Telegram.
+
+        Ссылка в личку не считается доставкой в форум: после /bind история
+        переносится в тему.
+
+        Args:
+            chat_row_id: max_chat.id.
+            max_message_id: id в MAX.
+            telegram_chat_id: Форум или личка.
+
+        Returns:
+            True, если пара уже есть.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(MessageLink.id)
+                .where(
+                    MessageLink.max_chat_id == chat_row_id,
+                    MessageLink.max_message_id == max_message_id,
+                    MessageLink.telegram_chat_id == telegram_chat_id,
                 )
                 .limit(1)
             )

@@ -7,12 +7,14 @@ from enum import StrEnum
 from typing import Protocol
 
 from pymax import Client, ExtraConfig
+from pymax.auth import SmsAuthFlow
 
 from app.config import Settings
 from app.constants import LOGIN_REQUEST_TIMEOUT_SECONDS
 from app.crypto import SessionCipher
 from app.delivery import Bridge
 from app.logging import log
+from app.max_runtime.login_flow import auth_request_details, login_failure_kind
 from app.max_runtime.providers import BotPasswordProvider, BotSmsCodeProvider, RefusingCodeProvider
 from app.max_runtime.store import DatabaseSessionStore, RepositorySessionBlob
 from app.models import MaxAccount
@@ -61,6 +63,38 @@ class LoginEvents(Protocol):
 
     async def link_failed(self, telegram_id: int) -> None:
         """Код или пароль не подошли, либо SMS не завершилась.
+
+        Args:
+            telegram_id: Куда писать.
+        """
+        ...
+
+    async def code_wait_expired(self, telegram_id: int) -> None:
+        """Человек не прислал код или пароль, пока MAX ждал.
+
+        Args:
+            telegram_id: Куда писать.
+        """
+        ...
+
+    async def two_factor_required(self, telegram_id: int) -> None:
+        """MAX не пускает без пароля, который включают в официальном приложении.
+
+        Args:
+            telegram_id: Куда писать.
+        """
+        ...
+
+    async def history_import_started(self, telegram_id: int) -> None:
+        """Началась выгрузка последних сообщений.
+
+        Args:
+            telegram_id: Куда писать.
+        """
+        ...
+
+    async def history_import_finished(self, telegram_id: int) -> None:
+        """Выгрузка последних сообщений закончилась.
 
         Args:
             telegram_id: Куда писать.
@@ -220,7 +254,10 @@ class MaxManager:
         await self._stop(run, delete_account=True)
 
     async def unlink(self, user_id: int) -> bool:
-        """Останавливает клиент и удаляет аккаунт MAX.
+        """Останавливает клиент, удаляет темы форума и стирает аккаунт MAX.
+
+        Темы удаляются до каскада в базе: после него id тем уже негде взять.
+        Курсоры и строки чатов уходят вместе с аккаунтом.
 
         Args:
             user_id: telegram_user.id.
@@ -231,6 +268,7 @@ class MaxManager:
         account = await self._repository.get_max_account_by_user_id(user_id)
         if account is None:
             return False
+        await self._drop_account_topics(user_id, account.id)
         run = self._runs.get(account.id)
         if run is not None:
             await self._stop(run, delete_account=True)
@@ -238,6 +276,39 @@ class MaxManager:
             await self._repository.delete_max_account(account.id)
         log.info(self._tag, "аккаунт MAX отвязан", f"user={user_id}")
         return True
+
+    async def _drop_account_topics(self, user_id: int, account_id: int) -> None:
+        """Удаляет темы этого аккаунта в его форум-группе.
+
+        Args:
+            user_id: telegram_user.id.
+            account_id: max_account.id.
+        """
+        if self._bridge is None:
+            return
+        user = await self._repository.get_user_by_id(user_id)
+        if user is None or user.forum_chat_id is None:
+            return
+        chats = await self._repository.list_account_chats(account_id)
+        await self._bridge.remove_forum_topics(user.forum_chat_id, chats)
+
+    async def sync_account(self, account_id: int) -> None:
+        """Ещё раз синхронизирует уже вошедший аккаунт.
+
+        Так после /bind чаты без темы получают последние сообщения.
+
+        Args:
+            account_id: max_account.id.
+        """
+        run = self.run_for(account_id)
+        if run is None:
+            return
+        async with run.lock:
+            await self._bridge.catch_up(
+                run.account_id,
+                run.client,
+                _HistoryNotice(self._events, run.telegram_id),
+            )
 
     def run_for(self, account_id: int) -> AccountRun | None:
         """Живой клиент аккаунта, если он уже вошёл.
@@ -285,13 +356,12 @@ class MaxManager:
                 await self._events.password_required(telegram_id, hint)
 
             password_provider = BotPasswordProvider(ask_password)
-            sms = code_provider
-            password = password_provider
+            auth_flow: SmsAuthFlow = LoggingSmsAuthFlow(code_provider, password_provider)
         else:
             code_provider = None
             password_provider = None
-            sms = RefusingCodeProvider()
-            password = RefusingCodeProvider()
+            refusing = RefusingCodeProvider()
+            auth_flow = SmsAuthFlow(refusing, refusing)
 
         store = DatabaseSessionStore(
             account.id,
@@ -309,8 +379,7 @@ class MaxManager:
                 log_level=self._settings.log_level.upper(),
                 password_max_attempts=3,
             ),
-            sms_code_provider=sms,
-            password_provider=password,
+            auth_flow=auth_flow,
         )
         run = AccountRun(
             account_id=account.id,
@@ -391,7 +460,11 @@ class MaxManager:
                     max_user_id,
                     display_name,
                 )
-                await self._bridge.catch_up(run.account_id, client)
+                await self._bridge.catch_up(
+                    run.account_id,
+                    client,
+                    _HistoryNotice(self._events, run.telegram_id),
+                )
             run.alive = True
             log.info(self._tag, "MAX подключён", f"account={run.account_id}")
             if run.announce_link:
@@ -442,29 +515,37 @@ class MaxManager:
         async def watch() -> None:
             if run.task is None:
                 return
+            kind = "other"
             try:
                 await run.task
             except asyncio.CancelledError:
                 return
             except Exception as error:
-                log.error(self._tag, "клиент MAX остановился", f"account={run.account_id}", error)
+                kind = login_failure_kind(error)
+                if kind == "timeout":
+                    log.warning(
+                        self._tag,
+                        "время ожидания кода истекло",
+                        f"account={run.account_id}",
+                    )
+                elif kind == "no2fa":
+                    log.warning(
+                        self._tag,
+                        "вход ограничен, нужна двухфакторная защита",
+                        f"account={run.account_id}",
+                    )
+                else:
+                    log.error(
+                        self._tag,
+                        "клиент MAX остановился",
+                        f"account={run.account_id}",
+                        error,
+                    )
             if run.stopping:
                 return
             self._runs.pop(run.account_id, None)
             try:
-                if run.alive:
-                    await self._repository.mark_max_account_error(
-                        run.account_id,
-                        "соединение прервано",
-                    )
-                    await self._events.session_lost(run.telegram_id)
-                    return
-                if run.announce_link:
-                    await self._repository.delete_max_account(run.account_id)
-                    await self._events.link_failed(run.telegram_id)
-                    return
-                await self._repository.mark_max_account_error(run.account_id, "не удалось войти")
-                await self._events.session_lost(run.telegram_id)
+                await self._report_stop(run, kind)
             except Exception as error:
                 log.error(self._tag, "не смог сообщить о сбое сессии", error)
 
@@ -499,3 +580,85 @@ class MaxManager:
             if run.telegram_id == telegram_id:
                 return run
         return None
+
+    async def _report_stop(self, run: AccountRun, kind: str) -> None:
+        """Пишет человеку, почему клиент остановился, и убирает незавершённый вход.
+
+        Args:
+            run: Остановившийся прогон.
+            kind: timeout, no2fa или other.
+        """
+        if run.alive:
+            if kind == "no2fa":
+                await self._repository.mark_max_account_error(
+                    run.account_id,
+                    "нужна двухфакторная защита",
+                )
+                await self._events.two_factor_required(run.telegram_id)
+                return
+            await self._repository.mark_max_account_error(run.account_id, "соединение прервано")
+            await self._events.session_lost(run.telegram_id)
+            return
+        if run.announce_link:
+            await self._repository.delete_max_account(run.account_id)
+            if kind == "timeout":
+                await self._events.code_wait_expired(run.telegram_id)
+            elif kind == "no2fa":
+                await self._events.two_factor_required(run.telegram_id)
+            else:
+                await self._events.link_failed(run.telegram_id)
+            return
+        await self._repository.mark_max_account_error(run.account_id, "не удалось войти")
+        if kind == "no2fa":
+            await self._events.two_factor_required(run.telegram_id)
+            return
+        await self._events.session_lost(run.telegram_id)
+
+
+class LoggingSmsAuthFlow(SmsAuthFlow):
+    """SMS-вход, который пишет в лог ответ на запрос кода без токена."""
+
+    async def authenticate(self, app):
+        """Запрашивает код и логирует поля ответа AUTH_REQUEST.
+
+        Args:
+            app: Внутренний runtime PyMax.
+
+        Returns:
+            Результат SmsAuthFlow.
+        """
+        auth = app.api.auth
+        original = auth.request_code
+
+        async def request_code(phone: str):
+            response = await original(phone)
+            log.info("MaxManager", "ответ MAX на запрос кода", *auth_request_details(response))
+            return response
+
+        auth.request_code = request_code
+        try:
+            return await super().authenticate(app)
+        finally:
+            auth.request_code = original
+
+
+class _HistoryNotice:
+    """Передаёт в мост, кому писать про импорт истории."""
+
+    def __init__(self, events: LoginEvents, telegram_id: int) -> None:
+        """Сохраняет события и адресата.
+
+        Args:
+            events: Уведомления человеку.
+            telegram_id: Куда писать.
+        """
+        self._events = events
+        self._telegram_id = telegram_id
+
+    async def started(self) -> None:
+        """Импорт начался."""
+        await self._events.history_import_started(self._telegram_id)
+
+    async def finished(self) -> None:
+        """Импорт закончился."""
+        await self._events.history_import_finished(self._telegram_id)

@@ -1,14 +1,15 @@
 """Какие сообщения MAX надо дослать после простоя и как листать историю.
 
-При первой привязке курсор ставится на текущий хвост, старое не шлётся.
-Дальше досылается всё, что новее курсора: потолка по числу сообщений нет.
+При первой привязке у чата ещё нет курсора: забираются последние сообщения,
+включая свои. Дальше досылается всё, что новее курсора: потолка по числу
+сообщений нет, свои в эту догонку не входят.
 Курсор двигается только по непрерывной цепочке уже закрытых id, поэтому
 обрыв на середине не перескакивает недоставленное.
 """
 
 from dataclasses import dataclass
 
-from app.constants import HISTORY_PAGE_SIZE
+from app.constants import HISTORY_IMPORT_LIMIT, HISTORY_PAGE_SIZE
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,46 @@ def select_missed_messages(
     ]
     fresh.sort(key=lambda item: (item.time, item.message_id))
     return fresh
+
+
+def select_recent_messages(
+    messages: list[SyncItem],
+    limit: int = HISTORY_IMPORT_LIMIT,
+) -> list[SyncItem]:
+    """Последние сообщения чата, включая свои, от старых к новым.
+
+    Это импорт истории, не догон. Потолок — limit. Свои сообщения остаются:
+    в истории их видно с пометкой, а не выбрасывают.
+
+    Args:
+        messages: Кусок истории, как его вернул MAX.
+        limit: Сколько последних оставить.
+
+    Returns:
+        Не больше limit сообщений, по времени, а при равном времени по id.
+    """
+    ordered = sorted(messages, key=lambda item: (item.time, item.message_id))
+    if limit <= 0:
+        return []
+    return ordered[-limit:]
+
+
+def chat_has_messages(chat: object) -> bool:
+    """Есть ли в чате хотя бы одно сообщение.
+
+    Контакт без диалога и пустой чат сюда не попадают: темы для них нет.
+
+    Args:
+        chat: Чат PyMax или объект с last_message и messages_count.
+
+    Returns:
+        True, если историю есть откуда брать.
+    """
+    if getattr(chat, "last_message", None) is not None:
+        return True
+    if getattr(chat, "new_messages", 0):
+        return True
+    return bool(getattr(chat, "messages_count", 0))
 
 
 def advanced_cursor(cursor: int, pending_ids: list[int], resolved_ids: set[int]) -> int:

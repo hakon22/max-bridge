@@ -5,6 +5,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import BaseStorage, StorageKey
 
 from app.bot.states import LinkingStates
+from app.constants import HISTORY_IMPORT_LIMIT
 from app.phone import mask_phone
 
 
@@ -55,6 +56,51 @@ class UserNotifier:
                 "добавьте бота администратором с правом управлять темами и напишите там /bind."
             )
         await self._bot.send_message(telegram_id, "\n".join(lines))
+
+    async def history_import_started(self, telegram_id: int) -> None:
+        """Говорит, что в темы пойдут последние сообщения.
+
+        Args:
+            telegram_id: Кому.
+        """
+        await self._bot.send_message(
+            telegram_id,
+            f"Загружаю последние {HISTORY_IMPORT_LIMIT} сообщений из каждого чата MAX. "
+            "На время загрузки уведомления выключены.",
+        )
+
+    async def history_import_finished(self, telegram_id: int) -> None:
+        """Говорит, что выгрузка истории закончилась.
+
+        Args:
+            telegram_id: Кому.
+        """
+        await self._bot.send_message(telegram_id, "История загружена.")
+
+    async def code_wait_expired(self, telegram_id: int) -> None:
+        """Говорит, что код или пароль не дождались.
+
+        Args:
+            telegram_id: Кому.
+        """
+        await self._set_state(telegram_id, None)
+        await self._bot.send_message(
+            telegram_id,
+            "Время ожидания кода истекло. Напишите /link, чтобы начать снова.",
+        )
+
+    async def two_factor_required(self, telegram_id: int) -> None:
+        """Говорит, что MAX не пускает, пока в официальном приложении нет пароля.
+
+        Args:
+            telegram_id: Кому.
+        """
+        await self._set_state(telegram_id, None)
+        await self._bot.send_message(
+            telegram_id,
+            "Вход в MAX ограничен. Включите двухфакторную защиту (пароль) "
+            "в официальном приложении MAX и снова напишите /link.",
+        )
 
     async def link_failed(self, telegram_id: int) -> None:
         """Говорит, что войти не удалось.
