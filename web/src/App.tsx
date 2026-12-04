@@ -1,11 +1,9 @@
 import { ConfigProvider, theme } from 'antd';
 import ruRU from 'antd/locale/ru_RU';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
 import { ApiError, api, gateText, setInitData } from '@/api';
 import { flushClientLog } from '@/clientLog';
-import { ChatList } from '@/components/ChatList';
-import { ChatScreen } from '@/components/ChatScreen';
 import { MediaViewer } from '@/components/MediaViewer';
 import { NewChat } from '@/components/NewChat';
 import { useSocket } from '@/hooks/useSocket';
@@ -27,6 +25,13 @@ import type {
   LiveEvent,
   ThreadInterface,
 } from '@/types';
+
+const ChatList = lazy(() =>
+  import('@/components/ChatList').then(module => ({ default: module.ChatList })),
+);
+const ChatScreen = lazy(() =>
+  import('@/components/ChatScreen').then(module => ({ default: module.ChatScreen })),
+);
 
 const emptyThread: ThreadInterface = {
   items: [],
@@ -421,6 +426,7 @@ export const App = () => {
     <ConfigProvider locale={ruRU} theme={antdTheme(colors)}>
       <main className="app">
         <div hidden={Boolean(openChatRow) || drafting}>
+          <Suspense fallback={<p className="older">загрузка</p>}>
           <ChatList
             folders={bundle.folders}
             folderId={folder}
@@ -436,8 +442,10 @@ export const App = () => {
             }}
             onNew={() => setDrafting(true)}
           />
+          </Suspense>
         </div>
         {openChatRow ? (
+          <Suspense fallback={<p className="gate">Открываю чат…</p>}>
           <ChatScreen
             chat={openChatRow}
             thread={desk.threads[openChatRow.id]}
@@ -469,6 +477,7 @@ export const App = () => {
               send(text, files, voice).catch(() => undefined);
             }}
           />
+          </Suspense>
         ) : null}
         {drafting && !openChatRow ? (
           <NewChat

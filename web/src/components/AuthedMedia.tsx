@@ -1,10 +1,14 @@
-import { Lottie } from 'lottie-react';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 
 import { authHeaders } from '@/api';
 import { VoiceNote } from '@/components/VoiceNote';
 import { durationLabel } from '@/format';
-import { mediaMissed, rememberMediaMiss, useAuthedBlob } from '@/hooks/useAuthedBlob';
+import { mediaMissed, rememberMediaMiss, useVisibleMedia } from '@/hooks/useAuthedBlob';
+import { useInView } from '@/hooks/useInView';
+
+const LottiePlayer = lazy(() =>
+  import('lottie-react').then(module => ({ default: module.Lottie })),
+);
 
 const missingLottie = new Set<string>();
 const lottieLoads = new Map<string, Promise<object | null>>();
@@ -45,7 +49,21 @@ const loadLottie = (path: string): Promise<object | null> => {
   return request;
 };
 
-/** Картинка, ролик, стикер или голосовое. Грузится с подписью Telegram. */
+/**
+ * Соотношение сторон, чтобы пустая рамка не схлопывалась, когда файл вне экрана.
+ *
+ * @param width - Ширина из сообщения.
+ * @param height - Высота из сообщения.
+ * @returns Строка для aspect-ratio или пусто.
+ */
+const frameRatio = (width: number | null, height: number | null): string => {
+  if (!width || !height) {
+    return '';
+  }
+  return `${width} / ${height}`;
+};
+
+/** Картинка, ролик, стикер или голосовое. Файл грузится, только когда пузырь на экране. */
 export const AuthedMedia = ({
   path,
   kind,
@@ -53,6 +71,8 @@ export const AuthedMedia = ({
   lottie,
   poster,
   wave,
+  width,
+  height,
   onOpen,
 }: {
   path: string;
@@ -61,6 +81,8 @@ export const AuthedMedia = ({
   lottie: boolean;
   poster: boolean;
   wave?: string | null;
+  width: number | null;
+  height: number | null;
   onOpen: () => void;
 }) => {
   if (kind === 'voice' || kind === 'audio') {
@@ -79,21 +101,46 @@ export const AuthedMedia = ({
       />
     );
   }
-  return <Picture path={path} onOpen={onOpen} />;
+  return (
+    <Picture path={path} ratio={frameRatio(width, height)} onOpen={onOpen} />
+  );
 };
 
-/** Фото. Нажатие открывает просмотр. */
-const Picture = ({ path, onOpen }: { path: string; onOpen: () => void; }) => {
-  const src = useAuthedBlob(path);
-  if (!src) {
-    return <span className="media-pending">загрузка</span>;
-  }
-  return <img className="bubble-media" src={src} alt="" onClick={onOpen} />;
+/** Фото. Нажатие открывает просмотр. Вне экрана адрес снимается. */
+const Picture = ({
+  path,
+  ratio,
+  onOpen,
+}: {
+  path: string;
+  ratio: string;
+  onOpen: () => void;
+}) => {
+  const media = useVisibleMedia(path);
+  return (
+    <span
+      ref={media.ref}
+      className="media-slot"
+      style={ratio ? { aspectRatio: ratio } : undefined}
+    >
+      {media.src ? (
+        <img
+          className="bubble-media"
+          src={media.src}
+          alt=""
+          decoding="async"
+          onClick={onOpen}
+          onError={media.failed}
+        />
+      ) : (
+        <span className="media-pending">загрузка</span>
+      )}
+    </span>
+  );
 };
 
 /**
- * Видео сначала показывает кадр и длительность.
- * Само видео берётся по адресу API: браузер шлёт Range, так ролик играет на iPhone.
+ * Видео в ленте — только кадр. Сам ролик один, в просмотре, и не буферизуется заранее.
  */
 const VideoNote = ({
   path,
@@ -106,11 +153,16 @@ const VideoNote = ({
   durationMs: number | null;
   onOpen: () => void;
 }) => {
-  const posterSrc = useAuthedBlob(poster ? `${path}?role=poster` : null);
+  const media = useVisibleMedia(poster ? `${path}?role=poster` : null);
   return (
-    <button type="button" className="video-card" onClick={onOpen}>
-      {posterSrc ? (
-        <img src={posterSrc} alt="" />
+    <button
+      ref={media.ref}
+      type="button"
+      className="video-card"
+      onClick={onOpen}
+    >
+      {media.src ? (
+        <img src={media.src} alt="" decoding="async" onError={media.failed} />
       ) : (
         <span className="video-fallback" />
       )}
@@ -122,15 +174,26 @@ const VideoNote = ({
   );
 };
 
-/** Стикер: картинка или Lottie. Если анимация не пришла, остаётся статичный кадр. */
+/** Стикер: картинка или Lottie. Вне экрана плеер уничтожается, JSON остаётся. */
 const Sticker = ({ path, lottie }: { path: string; lottie: boolean; }) => {
+  const { ref: viewRef, visible } = useInView<HTMLSpanElement>();
   const lottiePath = `${path}?role=lottie`;
   const alreadyMissing = missingLottie.has(lottiePath);
-  const still = useAuthedBlob(lottie && !alreadyMissing ? null : path);
   const [data, setData] = useState<object | null>(null);
   const [failed, setFailed] = useState(alreadyMissing);
+  const { ref: stillRef, src: stillSrc, failed: stillFailed } = useVisibleMedia(
+    !lottie || failed ? path : null,
+  );
+  const setNode = useCallback(
+    (node: HTMLSpanElement | null) => {
+      viewRef(node);
+      stillRef(node);
+    },
+    [stillRef, viewRef],
+  );
+
   useEffect(() => {
-    if (!lottie || missingLottie.has(lottiePath)) {
+    if (!lottie || !visible || failed || missingLottie.has(lottiePath)) {
       return;
     }
     let cancelled = false;
@@ -147,14 +210,28 @@ const Sticker = ({ path, lottie }: { path: string; lottie: boolean; }) => {
     return () => {
       cancelled = true;
     };
-  }, [lottie, lottiePath]);
-  const fallback = useAuthedBlob(lottie && failed ? path : null);
-  if (data) {
-    return <Lottie className="sticker" src={data} loop autoplay />;
-  }
-  const src = still || fallback;
-  if (!src) {
-    return <span className="media-pending">стикер</span>;
-  }
-  return <img className="sticker" src={src} alt="" />;
+  }, [failed, lottie, lottiePath, visible]);
+
+  const showLottie = data !== null && visible && !failed;
+  return (
+    <span ref={setNode} className="sticker-slot">
+      {showLottie ? (
+        <Suspense fallback={<span className="sticker" />}>
+          <span data-lottie="">
+            <LottiePlayer className="sticker" src={data} loop autoplay />
+          </span>
+        </Suspense>
+      ) : null}
+      {!showLottie && stillSrc ? (
+        <img
+          className="sticker"
+          src={stillSrc}
+          alt=""
+          decoding="async"
+          onError={stillFailed}
+        />
+      ) : null}
+      {!showLottie && !stillSrc ? <span className="media-pending">стикер</span> : null}
+    </span>
+  );
 };

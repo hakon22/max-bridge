@@ -1,8 +1,6 @@
-import { useAuthedBlob } from '@/hooks/useAuthedBlob';
-
 import type { AttachmentInterface } from '@/types';
 
-/** Полноэкранный просмотр фото или видео. Закрывается кнопкой и «назад». */
+/** Полноэкранный просмотр фото или одного видео. Ролик не буферизуется, пока его не открыли. */
 export const MediaViewer = ({
   attachment,
   onClose,
@@ -10,9 +8,7 @@ export const MediaViewer = ({
   attachment: AttachmentInterface;
   onClose: () => void;
 }) => {
-  const image = useAuthedBlob(
-    attachment.kind === 'video' ? null : attachment.path,
-  );
+  const image = attachment.kind === 'video' ? null : attachment.path;
   const video = attachment.kind === 'video' ? attachment.path : null;
   return (
     <div className="viewer" onClick={onClose}>
@@ -25,10 +21,11 @@ export const MediaViewer = ({
           controls
           autoPlay
           playsInline
+          preload="none"
           onClick={event => event.stopPropagation()}
         />
       ) : null}
-      {image ? <img src={image} alt="" /> : null}
+      {image ? <img src={image} alt="" decoding="async" /> : null}
     </div>
   );
 };

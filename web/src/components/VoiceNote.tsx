@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { runExclusive, sharedAudioContext } from '@/audio';
 import { durationLabel } from '@/format';
-import { useAuthedBlob } from '@/hooks/useAuthedBlob';
+import { useVisibleMedia } from '@/hooks/useAuthedBlob';
 
 const SPEEDS = [1, 1.5, 2];
 
@@ -15,7 +16,8 @@ export const VoiceNote = ({
   durationMs: number | null;
   wave?: string | null;
 }) => {
-  const src = useAuthedBlob(path);
+  const media = useVisibleMedia(path);
+  const src = media.src;
   const audio = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -25,13 +27,16 @@ export const VoiceNote = ({
     return waveHasShape(parsed) ? parsed : [];
   });
 
+  const decoded = useRef('');
   useEffect(() => {
-    if (waveHasShape(levels) || !src) {
+    if (!src || waveHasShape(levels) || decoded.current === src) {
       return;
     }
+    decoded.current = src;
     let cancelled = false;
-    decodeLevels(src).then(next => {
-      if (!cancelled && next.length > 0) {
+    runExclusive(async () => {
+      const next = await decodeLevels(src);
+      if (!cancelled && waveHasShape(next)) {
         setLevels(next);
       }
     });
@@ -66,7 +71,11 @@ export const VoiceNote = ({
   const played = Math.round(progress * shown.length);
 
   return (
-    <span className="voice" style={{ width: voiceBubbleWidth(durationMs) }}>
+    <span
+      ref={media.ref}
+      className="voice"
+      style={{ width: voiceBubbleWidth(durationMs) }}
+    >
       <button
         type="button"
         className="voice-play"
@@ -92,6 +101,7 @@ export const VoiceNote = ({
         <audio
           ref={audio}
           src={src}
+          preload="none"
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
           onEnded={() => {
@@ -162,9 +172,11 @@ async function decodeLevels(src: string): Promise<number[]> {
   try {
     const response = await fetch(src);
     const bytes = await response.arrayBuffer();
-    const context = new AudioContext();
+    const context = sharedAudioContext();
+    if (!context) {
+      return [];
+    }
     const buffer = await context.decodeAudioData(bytes.slice(0));
-    await context.close();
     const channel = buffer.getChannelData(0);
     const step = Math.max(1, Math.floor(channel.length / 28));
     const peaks: number[] = [];

@@ -77,6 +77,24 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await response.json()) as T;
 }
 
+let blobUrls = 0;
+
+/** Сколько blob-адресов ещё не отозвано. Картинки ими больше не живут. */
+export const blobUrlCount = (): number => blobUrls;
+
+/**
+ * Отзывает blob-адрес и уменьшает счётчик.
+ *
+ * @param url - Адрес из fetchAuthedBlob.
+ */
+export const releaseBlobUrl = (url: string): void => {
+  if (!url.startsWith('blob:')) {
+    return;
+  }
+  URL.revokeObjectURL(url);
+  blobUrls = Math.max(0, blobUrls - 1);
+};
+
 /** Скачивает файл с подписью и отдаёт blob URL. Вызывающий сам его отзывает. */
 export async function fetchAuthedBlob(path: string): Promise<string> {
   if (path.startsWith('data:') || path.startsWith('blob:')) {
@@ -87,7 +105,9 @@ export async function fetchAuthedBlob(path: string): Promise<string> {
     throw new ApiError(response.status, 'media');
   }
   const blob = await response.blob();
-  return URL.createObjectURL(blob);
+  const url = URL.createObjectURL(blob);
+  blobUrls += 1;
+  return url;
 }
 
 /** Подпись для первого кадра сокета. В адресе её нет: uvicorn пишет URL в лог. */

@@ -1,3 +1,5 @@
+import { watchPageLife } from '@/clientLog';
+
 /** Отступы безопасной зоны в пикселях. */
 interface InsetsInterface {
   top: number;
@@ -59,6 +61,7 @@ export function bootTelegram(): string {
   if (!app) {
     return '';
   }
+  watchPageLife();
   if (!chromeBound) {
     chromeBound = true;
     settleHistory();

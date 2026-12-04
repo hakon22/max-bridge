@@ -1,7 +1,7 @@
 import { avatarColor, initials } from '@/format';
-import { useAuthedBlob } from '@/hooks/useAuthedBlob';
+import { useVisibleMedia } from '@/hooks/useAuthedBlob';
 
-/** Кружок чата: фото через прокси или буквы на цветном фоне. */
+/** Кружок чата: фото по cookie сессии или буквы на цветном фоне. Вне экрана адрес снимается. */
 export const Avatar = ({
   title,
   chatId,
@@ -18,14 +18,15 @@ export const Avatar = ({
   const path = hasAvatar
     ? `/api/avatars/chat/${chatId}?v=${encodeURIComponent(version)}`
     : null;
-  const src = useAuthedBlob(path);
+  const media = useVisibleMedia(path);
   const style = { width: size, height: size, background: avatarColor(title) };
-  if (src) {
-    return <img className="avatar" src={src} alt="" style={style} />;
-  }
   return (
-    <span className="avatar avatar-fallback" style={style}>
-      {initials(title)}
+    <span ref={media.ref} className="avatar" style={style}>
+      {media.src ? (
+        <img src={media.src} alt="" decoding="async" onError={media.failed} />
+      ) : (
+        initials(title)
+      )}
     </span>
   );
 };

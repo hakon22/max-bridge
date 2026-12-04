@@ -1,83 +1,78 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type RefCallback } from 'react';
 
-import { ApiError, fetchAuthedBlob } from '@/api';
+import { ApiError, fetchAuthedBlob, releaseBlobUrl } from '@/api';
+import { useInView } from '@/hooks/useInView';
 
-const blobs = new Map<string, string>();
-const inflight = new Map<string, Promise<string | null>>();
 const missKey = 'mb-media-miss';
 
 /**
- * Грузит картинку или ролик с подписью и отдаёт blob URL.
- * Повторный заход берёт уже скачанный адрес.
- * Ответ 404 запоминается и больше не запрашивается, в том числе после перезагрузки страницы.
- * data: и blob: используются как есть.
+ * Адрес для картинки или звука, только пока узел на экране.
+ * Браузер качает файл сам и может выбросить его из памяти, когда src пропадает.
+ * data: используется как есть. Ответ 404 запоминается и больше не запрашивается.
  *
- * @param path - Адрес файла или null, если грузить нечего.
- * @returns Адрес для src или null, пока файла нет.
+ * @param path - Адрес файла или null.
+ * @returns ref, адрес для src и обработчик ошибки.
  */
-export function useAuthedBlob(path: string | null): string | null {
-  const cached = path && !mediaMissed(path) ? (blobs.get(path) ?? null) : null;
-  const [src, setSrc] = useState<string | null>(cached);
+export const useVisibleMedia = (
+  path: string | null,
+): {
+  ref: RefCallback<HTMLElement>;
+  src: string | null;
+  failed: () => void;
+} => {
+  const { ref, visible } = useInView<HTMLElement>();
+  const [broken, setBroken] = useState(false);
+  const [blobSrc, setBlobSrc] = useState<string | null>(null);
+  const blobRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!path) {
-      setSrc(null);
-      return;
-    }
-    if (path.startsWith('data:') || path.startsWith('blob:')) {
-      setSrc(path);
-      return;
-    }
-    if (mediaMissed(path)) {
-      setSrc(null);
-      return;
-    }
-    const known = blobs.get(path);
-    if (known) {
-      setSrc(known);
-      return;
-    }
-    let cancelled = false;
-    loadBlob(path).then(url => {
-      if (!cancelled) {
-        setSrc(url);
-      }
-    });
+    setBroken(false);
+    setBlobSrc(null);
     return () => {
-      cancelled = true;
+      if (blobRef.current) {
+        releaseBlobUrl(blobRef.current);
+        blobRef.current = null;
+      }
     };
   }, [path]);
 
-  return src;
-}
+  useEffect(() => {
+    if (visible || !blobRef.current) {
+      return;
+    }
+    releaseBlobUrl(blobRef.current);
+    blobRef.current = null;
+    setBlobSrc(null);
+  }, [visible]);
 
-/**
- * Один запрос на адрес. 404 пишется в sessionStorage, прочие сбои можно повторить.
- *
- * @param path - Адрес файла.
- * @returns Blob URL или null.
- */
-const loadBlob = (path: string): Promise<string | null> => {
-  const pending = inflight.get(path);
-  if (pending) {
-    return pending;
-  }
-  const request = fetchAuthedBlob(path)
-    .then(url => {
-      blobs.set(path, url);
-      return url;
-    })
-    .catch((error: unknown) => {
-      if (error instanceof ApiError && error.status === 404) {
-        rememberMediaMiss(path);
-      }
-      return null;
-    })
-    .finally(() => {
-      inflight.delete(path);
-    });
-  inflight.set(path, request);
-  return request;
+  const missed = path !== null && mediaMissed(path);
+  const direct = path && visible && !broken && !missed ? path : null;
+  const src = visible && blobSrc ? blobSrc : direct;
+  const failed = (): void => {
+    if (!path || blobRef.current) {
+      setBroken(true);
+      return;
+    }
+    if (!path.startsWith('/api/')) {
+      setBroken(true);
+      return;
+    }
+    fetchAuthedBlob(path)
+      .then(url => {
+        if (blobRef.current) {
+          releaseBlobUrl(blobRef.current);
+        }
+        blobRef.current = url;
+        setBlobSrc(url);
+      })
+      .catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 404) {
+          rememberMediaMiss(path);
+        }
+        setBroken(true);
+      });
+  };
+  return { ref, src, failed };
 };
 
 /**

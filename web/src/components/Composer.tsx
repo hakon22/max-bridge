@@ -16,6 +16,7 @@ import {
   type PointerEvent,
 } from 'react';
 
+import { warmAudio } from '@/audio';
 import { durationLabel } from '@/format';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { haptic, holdVerticalSwipes, setClosingConfirmation } from '@/telegram';
@@ -186,6 +187,7 @@ export const Composer = ({
       return;
     }
     event.preventDefault();
+    warmAudio();
     logGesture('down');
     setFinger(true);
     holdVerticalSwipes();
@@ -390,9 +392,7 @@ export const Composer = ({
           <span className="rec-dot" />
           <span>{durationLabel(voice.elapsed)}</span>
           <span className="rec-wave" aria-hidden="true">
-            {(voice.bars.length > 0 ? voice.bars : [0.2]).map((level, index) => (
-              <i key={index} style={{ height: `${4 + level * 16}px` }} />
-            ))}
+            <canvas ref={voice.bindWave} />
           </span>
           {locked ? (
             <Button

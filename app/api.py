@@ -148,7 +148,7 @@ async def client_log(body: ClientLogBody, request: Request) -> Response:
     except WebAppAuthError as error:
         raise HTTPException(status_code=error.status, detail=error.detail) from error
     lines = []
-    for raw in body.lines[:20]:
+    for raw in body.lines[:24]:
         text = " ".join(str(raw).split())[:180]
         if text:
             lines.append(text)

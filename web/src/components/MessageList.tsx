@@ -3,7 +3,7 @@ import { Bubble } from '@ant-design/x';
 import { Badge, Spin } from 'antd';
 import { Fragment, useEffect, useRef, useState } from 'react';
 
-import { fetchAuthedBlob } from '@/api';
+import { fetchAuthedBlob, releaseBlobUrl } from '@/api';
 import { AuthedMedia } from '@/components/AuthedMedia';
 import { clockTime, dayLabel } from '@/format';
 import { useThreadScroll } from '@/hooks/useThreadScroll';
@@ -358,6 +358,8 @@ const AttachmentView = ({
       lottie={attachment.lottie}
       poster={attachment.poster === true}
       wave={attachment.wave}
+      width={attachment.width}
+      height={attachment.height}
       onOpen={onOpen}
     />
   );
@@ -370,7 +372,5 @@ async function download(path: string, name: string | null): Promise<void> {
   link.href = url;
   link.download = name || 'file';
   link.click();
-  if (url.startsWith('blob:')) {
-    URL.revokeObjectURL(url);
-  }
+  releaseBlobUrl(url);
 }
