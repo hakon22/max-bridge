@@ -135,9 +135,10 @@ def _has_media(attach: object, kind: str) -> bool:
     if kind == "photo":
         return http_url(getattr(attach, "base_url", None)) is not None
     if kind == "sticker":
-        return http_url(getattr(attach, "url", None)) is not None or http_url(
-            getattr(attach, "lottie_url", None)
-        ) is not None
+        return (
+            http_url(getattr(attach, "url", None)) is not None
+            or http_url(getattr(attach, "lottie_url", None)) is not None
+        )
     if kind == "video":
         return getattr(attach, "video_id", None) is not None
     if kind == "file":
