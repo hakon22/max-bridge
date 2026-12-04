@@ -1,0 +1,669 @@
+"""Запросы Mini App к уже поднятому клиенту MAX.
+
+История и файлы живут в MAX. Здесь только сборка ответа и короткая дисковая копия,
+пока её отдают в Telegram.
+"""
+
+import asyncio
+from contextlib import suppress
+from pathlib import Path
+
+from pymax.files import File, Photo, Video, Voice
+
+from app.catch_up import next_history_from_time
+from app.constants import (
+    HISTORY_UI_PAGE_SIZE,
+    MEDIA_SIZE_LIMIT_BYTES,
+    PROFILE_REFRESH_INTERVAL_SECONDS,
+)
+from app.delivery.bridge import _find_chat, _own_id
+from app.logging import log
+from app.max_chats import load_account_chats
+from app.media_cache import MediaCache, read_prefix
+from app.voice import looks_like_ogg
+from app.webapp.cache import cached_download, sniff_media_type
+from app.webapp.media import attachment_source, avatar_source
+from app.webapp.present import present_chat, present_message
+from app.webapp.profiles import ProfileRefresher, replace_chat
+
+
+class WebAppError(Exception):
+    """Ошибка, которую маршрут превращает в HTTP-ответ."""
+
+    def __init__(self, status: int, detail: str) -> None:
+        """Запоминает код.
+
+        Args:
+            status: HTTP-код.
+            detail: Короткая причина.
+        """
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+class MiniAppService:
+    """Чаты, история, отправка и картинки одного человека."""
+
+    def __init__(
+        self,
+        repository: object,
+        manager: object,
+        bridge: object,
+        hub: object,
+        cache: MediaCache,
+    ) -> None:
+        """Сохраняет зависимости. Клиент берётся у менеджера в момент запроса.
+
+        Args:
+            repository: Служебные строки, не переписка.
+            manager: Уже запущенные клиенты MAX.
+            bridge: Переименование темы форума.
+            hub: Сокеты Mini App.
+            cache: Временный каталог.
+        """
+        self._repository = repository
+        self._manager = manager
+        self._hub = hub
+        self._cache = cache
+        self._profiles = ProfileRefresher(bridge, hub)
+        self._task: asyncio.Task | None = None
+        self._tag = "MiniApp"
+
+    def start(self) -> None:
+        """Запускает редкий обход имён, пока процесс жив."""
+        if self._task is not None:
+            return
+        self._task = asyncio.create_task(self._loop(), name="webapp-profiles")
+
+    async def stop(self) -> None:
+        """Останавливает обход. Повторный вызов ничего не делает."""
+        task = self._task
+        self._task = None
+        if task is None:
+            return
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    async def chats(self, telegram_id: int, *, force: bool = False) -> dict:
+        """Список чатов этого аккаунта MAX.
+
+        Args:
+            telegram_id: Кто открыл Mini App.
+            force: Не верить TTL и спросить MAX ещё раз.
+
+        Returns:
+            Папки, профиль и чаты.
+        """
+        run = self._require(telegram_id)
+        async with run.lock:
+            await self._refresh_locked(run, force=force)
+            payload = await self._present_list(run)
+        return payload
+
+    async def messages(self, telegram_id: int, chat_id: int, before: int | None) -> dict:
+        """Страница истории. before — миллисекунды, старше которых нужна следующая страница.
+
+        Args:
+            telegram_id: Владелец.
+            chat_id: Чат MAX.
+            before: Точка from_time или None для хвоста.
+
+        Returns:
+            Сообщения от старых к новым и признак, что выше ещё есть.
+        """
+        run = self._require(telegram_id)
+        async with run.lock:
+            point = None if before is None else next_history_from_time(before, before)
+            history = await self._history(run.client, chat_id, point)
+            chat = _find_chat(run.client, chat_id)
+            items = []
+            for message in history:
+                if getattr(message, "chat_id", None) is None:
+                    try:
+                        message.chat_id = chat_id
+                    except Exception:
+                        pass
+                items.append(present_message(message, run.client, chat))
+        items.sort(key=lambda item: (item["time"], item["id"]))
+        return {"messages": items, "hasMore": len(items) >= HISTORY_UI_PAGE_SIZE}
+
+    async def send(
+        self,
+        telegram_id: int,
+        chat_id: int,
+        text: str,
+        reply_to: int | None,
+        files: list,
+        voice: object | None,
+        voice_duration: int | None,
+    ) -> dict:
+        """Отправляет текст, файлы или голосовое в чат MAX.
+
+        Args:
+            telegram_id: Кто пишет.
+            chat_id: Куда.
+            text: Текст, можно пустой, если есть файл.
+            reply_to: id сообщения, на которое отвечают.
+            files: Загрузки FastAPI.
+            voice: Голосовое или None.
+            voice_duration: Длительность в миллисекундах.
+
+        Returns:
+            Отправленное сообщение в том же виде, что и история.
+        """
+        cleaned = (text or "").strip()
+        if len(cleaned) > 4000:
+            raise WebAppError(400, "text_too_long")
+        if not cleaned and not files and voice is None:
+            raise WebAppError(400, "empty")
+        run = self._require(telegram_id)
+        paths: list[Path] = []
+        try:
+            attachments = await self._attachments(files, voice, voice_duration, paths)
+            async with run.lock:
+                sent = await run.client.send_message(
+                    chat_id,
+                    text=cleaned or None,
+                    reply_to=reply_to,
+                    attachments=attachments or None,
+                )
+                if getattr(sent, "chat_id", None) is None:
+                    try:
+                        sent.chat_id = chat_id
+                    except Exception:
+                        pass
+                chat = _find_chat(run.client, chat_id)
+                return present_message(sent, run.client, chat)
+        finally:
+            for path in paths:
+                self._cache.remove(path)
+
+    async def mark_read(self, telegram_id: int, chat_id: int, message_id: int) -> dict:
+        """Ставит отметку прочтения, если клиент это умеет.
+
+        Args:
+            telegram_id: Кто прочитал.
+            chat_id: Чат.
+            message_id: До какого сообщения.
+
+        Returns:
+            Короткий ответ.
+        """
+        run = self._require(telegram_id)
+        async with run.lock:
+            reader = getattr(run.client, "read_message", None)
+            if reader is None:
+                return {"ok": False}
+            try:
+                await reader(message_id, chat_id)
+            except Exception as error:
+                log.warning(self._tag, "прочтение не поставилось", f"chat={chat_id}", error)
+                return {"ok": False}
+        return {"ok": True}
+
+    async def open_avatar(self, telegram_id: int, kind: str, entity_id: int) -> Path | None:
+        """Локальная копия аватара. Чужой клиент сюда не попадает.
+
+        Args:
+            telegram_id: Чей аккаунт.
+            kind: chat или user.
+            entity_id: id.
+
+        Returns:
+            Файл или None, если картинки нет.
+        """
+        if kind not in {"chat", "user"}:
+            return None
+        run = self._require(telegram_id)
+        async with run.lock:
+            url = avatar_source(run.client, kind, entity_id)
+        if not url:
+            return None
+        return await cached_download(self._cache.directory, f"avatar:{kind}:{entity_id}:{url}", url)
+
+    async def open_media(
+        self,
+        telegram_id: int,
+        chat_id: int,
+        message_id: int,
+        index: int,
+        role: str,
+    ) -> Path | None:
+        """Локальная копия вложения. Сообщение каждый раз берётся из MAX.
+
+        Args:
+            telegram_id: Владелец.
+            chat_id: Чат.
+            message_id: Сообщение.
+            index: Номер вложения.
+            role: file, poster или lottie.
+
+        Returns:
+            Файл или None.
+        """
+        run = self._require(telegram_id)
+        async with run.lock:
+            message = await self._one_message(run.client, chat_id, message_id)
+            if message is None:
+                return None
+            if getattr(message, "chat_id", None) is None:
+                try:
+                    message.chat_id = chat_id
+                except Exception:
+                    pass
+            url = await attachment_source(run.client, message, index, role)
+        if not url:
+            return None
+        return await cached_download(
+            self._cache.directory,
+            f"media:{chat_id}:{message_id}:{index}:{role}:{url}",
+            url,
+        )
+
+    async def on_message(self, run: object, client: object, message: object) -> None:
+        """Новое сообщение в сокет. Вызывается уже под замком прогона.
+
+        Args:
+            run: Прогон.
+            client: Клиент.
+            message: Сообщение MAX.
+        """
+        await self._push_message(run, client, message, "message")
+
+    async def on_edit(self, run: object, client: object, message: object) -> None:
+        """Правка сообщения.
+
+        Args:
+            run: Прогон.
+            client: Клиент.
+            message: Новый текст.
+        """
+        await self._push_message(run, client, message, "edit")
+
+    async def on_delete(self, run: object, event: object) -> None:
+        """Удаление.
+
+        Args:
+            run: Прогон.
+            event: Событие PyMax с chat_id и message_ids.
+        """
+        ids = []
+        for item in getattr(event, "message_ids", None) or []:
+            try:
+                ids.append(int(item))
+            except (TypeError, ValueError):
+                continue
+        await self._hub.publish(
+            run.telegram_id,
+            {
+                "type": "delete",
+                "chatId": _safe_int(getattr(event, "chat_id", None)),
+                "messageIds": ids,
+            },
+        )
+
+    async def on_read(self, run: object, event: object) -> None:
+        """Чужая или своя отметка прочтения.
+
+        Args:
+            run: Прогон.
+            event: MessageReadEvent.
+        """
+        await self._hub.publish(
+            run.telegram_id,
+            {
+                "type": "read",
+                "chatId": _safe_int(getattr(event, "chat_id", None)),
+                "userId": _safe_int(getattr(event, "user_id", None)),
+                "mark": _safe_int(getattr(event, "mark", None)),
+                "unread": bool(getattr(event, "set_as_unread", False)),
+            },
+        )
+
+    async def on_chat(self, run: object, client: object, chat: object) -> None:
+        """NOTIF_CHAT: имя группы или иконка.
+
+        Args:
+            run: Прогон.
+            client: Клиент.
+            chat: Обновлённый чат.
+        """
+        replace_chat(client, chat)
+        await self._profiles.note_chats(run, self._repository, [chat])
+
+    async def on_raw(self, run: object, client: object, frame: object) -> None:
+        """Сырой кадр. Интересны только контакт и профиль.
+
+        Args:
+            run: Прогон.
+            client: Клиент. Аргумент оставлен, кадр читает сам refresher с run.client.
+            frame: Кадр PyMax.
+        """
+        del client
+        await self._profiles.ingest_frame(run, frame, self._repository)
+
+    async def _loop(self) -> None:
+        """Раз в несколько минут проходит по живым аккаунтам."""
+        try:
+            while True:
+                await asyncio.sleep(PROFILE_REFRESH_INTERVAL_SECONDS)
+                for run in self._manager.alive_runs():
+                    try:
+                        async with run.lock:
+                            await self._refresh_locked(run, force=False)
+                    except Exception as error:
+                        log.error(self._tag, "профиль не обновился", error)
+        except asyncio.CancelledError:
+            return
+
+    async def _refresh_locked(self, run: object, *, force: bool) -> None:
+        """Долистывает чаты и контакты, если снимок протух.
+
+        Args:
+            run: Прогон. Замок уже взят.
+            force: Спросить даже свежий снимок.
+        """
+        if not force and self._profiles.fresh(run.account_id):
+            return
+        try:
+            await load_account_chats(run.client)
+        except Exception as error:
+            log.error(self._tag, "список чатов не обновился", error)
+        await self._profiles.sync(run, self._repository, force=True)
+
+    async def _present_list(self, run: object) -> dict:
+        """Собирает JSON списка из того, что уже лежит на клиенте.
+
+        Args:
+            run: Прогон.
+
+        Returns:
+            me, folders, chats.
+        """
+        rows = {}
+        getter = getattr(self._repository, "list_account_chats", None)
+        if getter is not None:
+            for row in await getter(run.account_id) or []:
+                try:
+                    rows[int(row.max_chat_id)] = row
+                except (TypeError, ValueError, AttributeError):
+                    continue
+        chats = []
+        for chat in getattr(run.client, "chats", None) or []:
+            if getattr(chat, "id", None) is None:
+                continue
+            row = rows.get(int(chat.id))
+            muted = bool(getattr(row, "notifications_muted", False)) if row is not None else False
+            chats.append(present_chat(run.client, chat, muted=muted))
+        chats.sort(key=lambda item: item["time"] or 0, reverse=True)
+        me = _own_id(run.client)
+        contact = getattr(getattr(run.client, "me", None), "contact", None)
+        from app.delivery.bridge import _person_name
+
+        return {
+            "me": {"id": me or 0, "name": _person_name(contact) if contact is not None else ""},
+            "folders": await _folders(run.client),
+            "chats": chats,
+        }
+
+    def _require(self, telegram_id: int):
+        """Живой клиент этого человека.
+
+        Args:
+            telegram_id: Telegram ID.
+
+        Returns:
+            Прогон.
+
+        Raises:
+            WebAppError: Клиента нет или менеджер ещё не поднят.
+        """
+        if self._manager is None:
+            raise WebAppError(503, "not ready")
+        run = self._manager.ready_run(telegram_id)
+        if run is None:
+            raise WebAppError(409, "max_not_linked")
+        return run
+
+    async def _history(self, client: object, chat_id: int, before: int | None) -> list:
+        """Одна страница истории.
+
+        Args:
+            client: Клиент.
+            chat_id: Чат.
+            before: from_time или None.
+
+        Returns:
+            Сообщения как их отдал MAX.
+
+        Raises:
+            WebAppError: Метод истории отсутствует или MAX не ответил.
+        """
+        fetch = getattr(client, "fetch_history", None)
+        if fetch is None:
+            raise WebAppError(502, "max_unavailable")
+        try:
+            page = await fetch(chat_id, backward=HISTORY_UI_PAGE_SIZE, from_time=before)
+        except Exception as error:
+            log.error(self._tag, "история не прочиталась", f"chat={chat_id}", error)
+            raise WebAppError(502, "max_unavailable") from error
+        return list(page or [])
+
+    async def _one_message(self, client: object, chat_id: int, message_id: int):
+        """Одно сообщение для прокси файла.
+
+        Args:
+            client: Клиент.
+            chat_id: Чат.
+            message_id: Сообщение.
+
+        Returns:
+            Сообщение или None.
+        """
+        getter = getattr(client, "get_message", None)
+        if getter is None:
+            return None
+        try:
+            return await getter(chat_id, message_id)
+        except Exception as error:
+            log.warning(self._tag, "сообщение для файла не прочиталось", error)
+            return None
+
+    async def _attachments(
+        self,
+        files: list,
+        voice: object | None,
+        duration: int | None,
+        paths: list[Path],
+    ) -> list:
+        """Кладёт загрузки на диск и собирает вложения PyMax.
+
+        Args:
+            files: Файлы формы.
+            voice: Голосовое или None.
+            duration: Длительность голосового.
+            paths: Сюда дописываются пути, которые надо стереть после отправки.
+
+        Returns:
+            Список Photo, Video, File или Voice.
+
+        Raises:
+            WebAppError: Файл больше лимита.
+        """
+        items = []
+        for upload in files:
+            payload = await upload.read()
+            if len(payload) > MEDIA_SIZE_LIMIT_BYTES:
+                raise WebAppError(413, "file_too_large")
+            suffix = Path(getattr(upload, "filename", None) or "file.bin").suffix or ".bin"
+            path = self._cache.allocate(suffix)
+            paths.append(path)
+            path.write_bytes(payload)
+            items.append(
+                _as_attachment(path, getattr(upload, "content_type", None), upload.filename)
+            )
+        if voice is not None:
+            payload = await voice.read()
+            if len(payload) > MEDIA_SIZE_LIMIT_BYTES:
+                raise WebAppError(413, "file_too_large")
+            source = self._cache.allocate(".bin")
+            paths.append(source)
+            source.write_bytes(payload)
+            voice_path = _prepare_voice(source, self._cache, paths)
+            if looks_like_ogg(read_prefix(voice_path)):
+                items.append(
+                    Voice(
+                        path=str(voice_path),
+                        name="voice.ogg",
+                        duration=duration if duration and duration > 0 else 1000,
+                    )
+                )
+            else:
+                items.append(File(path=str(voice_path), name="voice.webm"))
+        return items
+
+    async def _push_message(self, run: object, client: object, message: object, kind: str) -> None:
+        """Кладёт сообщение в сокет.
+
+        Args:
+            run: Прогон.
+            client: Клиент.
+            message: Сообщение.
+            kind: message или edit.
+        """
+        chat_id = getattr(message, "chat_id", None)
+        chat = _find_chat(client, chat_id) if chat_id is not None else None
+        try:
+            body = present_message(message, client, chat)
+        except Exception as error:
+            log.error(self._tag, "сообщение не собралось", error)
+            return
+        await self._hub.publish(run.telegram_id, {"type": kind, "message": body})
+
+
+def media_type_of(path: Path) -> str:
+    """MIME файла по первым байтам.
+
+    Args:
+        path: Файл в кэше.
+
+    Returns:
+        Content-Type.
+    """
+    try:
+        return sniff_media_type(path.read_bytes()[:16])
+    except OSError:
+        return "application/octet-stream"
+
+
+async def _folders(client: object) -> list[dict]:
+    """Папки MAX плюс вкладка «Все».
+
+    Args:
+        client: Клиент с get_folders.
+
+    Returns:
+        Список вкладок. Без метода остаётся одна «Все».
+    """
+    tabs = [{"id": "all", "title": "Все", "chatIds": None}]
+    getter = getattr(client, "get_folders", None)
+    if getter is None:
+        return tabs
+    try:
+        listing = await getter(0)
+    except Exception as error:
+        log.warning("MiniApp", "папки не прочитались", error)
+        return tabs
+    for folder in getattr(listing, "folders", None) or []:
+        include: list[int] = []
+        for raw in getattr(folder, "include", None) or []:
+            try:
+                include.append(int(raw))
+            except (TypeError, ValueError):
+                continue
+        title = getattr(folder, "title", None) or getattr(folder, "name", None)
+        if not title or not include:
+            continue
+        folder_id = getattr(folder, "id", None)
+        tabs.append(
+            {
+                "id": str(folder_id if folder_id is not None else title),
+                "title": str(title),
+                "chatIds": include,
+            }
+        )
+    return tabs
+
+
+def _as_attachment(path: Path, mime: str | None, name: str | None):
+    """Выбирает класс PyMax по типу файла.
+
+    Args:
+        path: Файл на диске.
+        mime: Content-Type загрузки.
+        name: Имя файла.
+
+    Returns:
+        Photo, Video или File.
+    """
+    filename = name or path.name
+    kind = (mime or "").lower()
+    suffix = path.suffix.lower()
+    try:
+        image = suffix in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
+        if kind.startswith("image/") or image:
+            return Photo(path=str(path), name=filename)
+        if kind.startswith("video/") or suffix in {".mp4", ".mov", ".mkv", ".webm"}:
+            return Video(path=str(path), name=filename)
+    except ValueError:
+        pass
+    return File(path=str(path), name=filename)
+
+
+def _prepare_voice(source: Path, cache: MediaCache, paths: list[Path]) -> Path:
+    """Делает OGG, если браузер прислал другой контейнер и ffmpeg на месте.
+
+    Args:
+        source: Исходный файл.
+        cache: Куда класть ogg.
+        paths: Пути на удаление.
+
+    Returns:
+        OGG или исходный файл, если перекодировать нечем.
+    """
+    if looks_like_ogg(read_prefix(source)):
+        return source
+    target = cache.allocate(".ogg")
+    paths.append(target)
+    import subprocess
+
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(source), "-c:a", "libopus", "-b:a", "32k", str(target)],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired) as error:
+        log.warning("MiniApp", "голосовое останется файлом", type(error).__name__)
+        return source
+    return target
+
+
+def _safe_int(raw: object) -> int | None:
+    """Целое или None.
+
+    Args:
+        raw: Поле события.
+
+    Returns:
+        int или None.
+    """
+    try:
+        if raw is None:
+            return None
+        return int(raw)
+    except (TypeError, ValueError):
+        return None

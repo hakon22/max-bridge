@@ -1,0 +1,106 @@
+import {useRef, type TouchEvent} from "react";
+
+import {clockLabel} from "../format";
+import type {ChatSummary, Folder} from "../types";
+import {Avatar} from "./Avatar";
+
+/** Список чатов: поиск, папки, превью и непрочитанные. */
+export function ChatList({
+  folders,
+  folderId,
+  chats,
+  query,
+  onQuery,
+  onFolder,
+  onOpen,
+  onRefresh,
+}: {
+  folders: Folder[];
+  folderId: string;
+  chats: ChatSummary[];
+  query: string;
+  onQuery: (value: string) => void;
+  onFolder: (id: string) => void;
+  onOpen: (id: number) => void;
+  onRefresh: () => void;
+}) {
+  const startY = useRef(0);
+  const visible = filterChats(chats, folders, folderId, query);
+
+  /** Тянем список вниз, чтобы запросить свежие имена и аватарки. */
+  function onTouchStart(event: TouchEvent<HTMLDivElement>): void {
+    startY.current = event.touches[0]?.clientY ?? 0;
+  }
+
+  function onTouchEnd(event: TouchEvent<HTMLDivElement>): void {
+    const box = event.currentTarget;
+    const end = event.changedTouches[0]?.clientY ?? 0;
+    if (box.scrollTop <= 0 && end - startY.current > 70) onRefresh();
+  }
+
+  return (
+    <section className="screen">
+      <header className="topbar">
+        <h1>Чаты</h1>
+      </header>
+      <label className="search">
+        <input
+          value={query}
+          placeholder="Поиск"
+          onChange={(event) => onQuery(event.target.value)}
+        />
+      </label>
+      <div className="folders">
+        {folders.map((folder) => (
+          <button
+            key={folder.id}
+            type="button"
+            className={folder.id === folderId ? "folder active" : "folder"}
+            onClick={() => onFolder(folder.id)}
+          >
+            {folder.title}
+          </button>
+        ))}
+      </div>
+      <div className="list" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+        {visible.length === 0 ? (
+          <p className="empty">{query ? "Ничего не нашлось" : "Нет чатов"}</p>
+        ) : (
+          visible.map((chat) => (
+            <button key={chat.id} type="button" className="chat-row" onClick={() => onOpen(chat.id)}>
+              <Avatar
+                title={chat.title}
+                chatId={chat.id}
+                hasAvatar={chat.hasAvatar}
+                version={chat.avatarVersion}
+              />
+              <span className="chat-main">
+                <span className="chat-line">
+                  <span className="chat-title">{chat.title}</span>
+                  <span className="chat-time">{clockLabel(chat.time)}</span>
+                </span>
+                <span className="chat-line">
+                  <span className="chat-preview">{chat.preview || "Нет сообщений"}</span>
+                  {chat.unread > 0 ? <span className="badge">{chat.unread}</span> : null}
+                  {chat.muted ? <span className="muted">без звука</span> : null}
+                </span>
+              </span>
+            </button>
+          ))
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Оставляет чаты выбранной папки и строки поиска. */
+function filterChats(chats: ChatSummary[], folders: Folder[], folderId: string, query: string): ChatSummary[] {
+  const folder = folders.find((item) => item.id === folderId);
+  const allowed = folder?.chatIds ? new Set(folder.chatIds) : null;
+  const needle = query.trim().toLowerCase();
+  return chats.filter((chat) => {
+    if (allowed && !allowed.has(chat.id)) return false;
+    if (!needle) return true;
+    return chat.title.toLowerCase().includes(needle) || chat.preview.toLowerCase().includes(needle);
+  });
+}

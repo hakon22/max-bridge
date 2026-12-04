@@ -26,8 +26,25 @@ jobs:
       - name: Check
         run: make check
 
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build Mini App
+        working-directory: web
+        run: npm ci && npm run build
+
   build:
-    needs: check
+    needs: [check, web]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/production'
     runs-on: ubuntu-latest
     environment: production
@@ -55,6 +72,15 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: ${{ secrets.DOCKER_USERNAME }}/max-bridge:latest
+
+      - name: Build and push Mini App
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile.web
+          platforms: linux/amd64
+          push: true
+          tags: ${{ secrets.DOCKER_USERNAME }}/max-bridge-web:latest
 
   deploy:
     needs: build
@@ -85,6 +111,12 @@ jobs:
             cd /var/www/max.am-projects.ru/
             echo "${{ secrets.DOCKER_TOKEN }}" | docker login -u "${{ secrets.DOCKER_USERNAME }}" --password-stdin
             docker pull ${{ secrets.DOCKER_USERNAME }}/max-bridge:latest
+            docker pull ${{ secrets.DOCKER_USERNAME }}/max-bridge-web:latest
             export DOCKER_USERNAME='${{ secrets.DOCKER_USERNAME }}'
             docker compose -f docker-compose.prod.yml up -d
+            rm -rf /var/www/max.am-projects.ru/web
+            mkdir -p /var/www/max.am-projects.ru/web
+            cid=$(docker create ${{ secrets.DOCKER_USERNAME }}/max-bridge-web:latest)
+            docker cp "$cid":/usr/share/nginx/html/. /var/www/max.am-projects.ru/web/
+            docker rm "$cid"
             docker image prune -f

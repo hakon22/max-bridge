@@ -155,7 +155,38 @@ class MaxManager:
         self._cipher = cipher
         self._events = events
         self._runs: dict[int, AccountRun] = {}
+        self._webapp = None
         self._tag = "MaxManager"
+
+    def attach_webapp(self, webapp: object) -> None:
+        """Подключает Mini App. События, которые уже слушаются, начнут туда дублироваться.
+
+        Args:
+            webapp: Сервис с on_message, on_edit, on_delete, on_read, on_chat, on_raw.
+        """
+        self._webapp = webapp
+
+    def ready_run(self, telegram_id: int) -> AccountRun | None:
+        """Живой клиент этого человека.
+
+        Args:
+            telegram_id: Telegram ID.
+
+        Returns:
+            Прогон или None, если MAX не подключён.
+        """
+        run = self._find(telegram_id)
+        if run is None or not run.alive or run.stopping:
+            return None
+        return run
+
+    def alive_runs(self) -> list[AccountRun]:
+        """Клиенты, которые сейчас на связи.
+
+        Returns:
+            Прогоны, которые Mini App может опрашивать.
+        """
+        return [run for run in self._runs.values() if run.alive and not run.stopping]
 
     async def restore_all(self) -> None:
         """Поднимает активные сессии. Недописанный вход после рестарта выбрасывает."""
@@ -413,32 +444,95 @@ class MaxManager:
             await self._on_started(run, started)
 
         async def on_message(message, started: Client) -> None:
-            await self._guard(
-                run,
-                lambda: self._bridge.forward_max_message(run.account_id, started, message),
-            )
+            await self._guard(run, lambda: self._forward_message(run, started, message))
 
         async def on_edit(message, started: Client) -> None:
-            await self._guard(
-                run,
-                lambda: self._bridge.forward_max_edit(run.account_id, started, message),
-            )
+            await self._guard(run, lambda: self._forward_edit(run, started, message))
 
         async def on_delete(event, started: Client) -> None:
             del started
-            await self._guard(
-                run,
-                lambda: self._bridge.forward_max_delete(
-                    run.account_id,
-                    event.chat_id,
-                    list(event.message_ids),
-                ),
-            )
+            await self._guard(run, lambda: self._forward_delete(run, event))
+
+        async def on_read(event, started: Client) -> None:
+            del started
+            await self._guard(run, lambda: self._tell_webapp("on_read", run, event))
+
+        async def on_chat(chat, started: Client) -> None:
+            await self._guard(run, lambda: self._tell_webapp("on_chat", run, started, chat))
+
+        async def on_raw(frame, started: Client) -> None:
+            await self._guard(run, lambda: self._tell_webapp("on_raw", run, started, frame))
 
         client.on_start()(on_start)
         client.on_message()(on_message)
         client.on_message_edit()(on_edit)
         client.on_message_delete()(on_delete)
+        client.on_message_read()(on_read)
+        client.on_chat_update()(on_chat)
+        client.on_raw()(on_raw)
+
+    async def _forward_message(self, run: AccountRun, client: Client, message: object) -> None:
+        """Сначала форум, потом Mini App. Сбой одного не глушит второй.
+
+        Args:
+            run: Прогон.
+            client: Клиент.
+            message: Сообщение MAX.
+        """
+        try:
+            await self._bridge.forward_max_message(run.account_id, client, message)
+        except Exception as error:
+            log.error(self._tag, "сообщение не дошло до Telegram", error)
+        await self._tell_webapp("on_message", run, client, message)
+
+    async def _forward_edit(self, run: AccountRun, client: Client, message: object) -> None:
+        """Правка в форум и в Mini App.
+
+        Args:
+            run: Прогон.
+            client: Клиент.
+            message: Новый текст.
+        """
+        try:
+            await self._bridge.forward_max_edit(run.account_id, client, message)
+        except Exception as error:
+            log.error(self._tag, "правка не дошла до Telegram", error)
+        await self._tell_webapp("on_edit", run, client, message)
+
+    async def _forward_delete(self, run: AccountRun, event: object) -> None:
+        """Удаление в форум и в Mini App.
+
+        Args:
+            run: Прогон.
+            event: Событие удаления.
+        """
+        try:
+            await self._bridge.forward_max_delete(
+                run.account_id,
+                event.chat_id,
+                list(event.message_ids),
+            )
+        except Exception as error:
+            log.error(self._tag, "удаление не дошло до Telegram", error)
+        await self._tell_webapp("on_delete", run, event)
+
+    async def _tell_webapp(self, name: str, *args: object) -> None:
+        """Зовёт Mini App, если она подключена. Ошибка остаётся в логе.
+
+        Args:
+            name: Имя метода сервиса.
+            args: Аргументы, первым обычно идёт прогон.
+        """
+        webapp = self._webapp
+        if webapp is None:
+            return
+        method = getattr(webapp, name, None)
+        if method is None:
+            return
+        try:
+            await method(*args)
+        except Exception as error:
+            log.error(self._tag, "Mini App не приняла событие", name, error)
 
     async def _on_started(self, run: AccountRun, client: Client) -> None:
         """После входа помечает аккаунт и догоняет пропущенное.

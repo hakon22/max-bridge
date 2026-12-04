@@ -1,5 +1,5 @@
-# Заготовка второго этапа: Vite собирается в статику, nginx её отдаёт.
-# В docker-compose.prod.yml этого сервиса пока нет.
+# Mini App: Vite собирает статику, nginx в контейнере её отдаёт.
+# Хостовый nginx на max.am-projects.ru забирает тот же каталог из образа.
 FROM node:22-alpine AS build
 
 WORKDIR /app

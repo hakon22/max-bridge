@@ -1,0 +1,258 @@
+"""HTTP Mini App: подпись, белый список и чужие чаты не видны."""
+
+import hashlib
+import hmac
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlencode
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.bot.setup import setup_bot_commands, user_commands
+from app.config import Settings
+from app.init_data import validate_init_data
+from app.main import create_app
+from app.media_cache import MediaCache
+from app.webapp.service import MiniAppService
+
+TOKEN = "123456:TEST_TOKEN"
+NOW_MS = 1_700_000_000_000
+
+
+def _settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "database_url": "postgresql://localhost/max_bridge",
+        "telegram_bot_token": TOKEN,
+        "telegram_admin_id": 5,
+        "session_encryption_key": "",
+        "init_data_max_age_seconds": 1800,
+        "_env_file": None,
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def _signed(user_id: int) -> str:
+    pairs = {
+        "auth_date": str(NOW_MS // 1000),
+        "user": json.dumps({"id": user_id, "first_name": "Ann"}, separators=(",", ":")),
+    }
+    data_check = "\n".join(f"{key}={pairs[key]}" for key in sorted(pairs))
+    secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()
+    digest = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+    return urlencode({**pairs, "hash": digest})
+
+
+def _validate_at_fixed_time(init_data_raw, bot_token, max_age_seconds, now_ms=None):
+    del now_ms
+    return validate_init_data(init_data_raw, bot_token, max_age_seconds, now_ms=NOW_MS)
+
+
+class Members:
+    """Белый список без базы."""
+
+    def __init__(self, allowed: set[int]) -> None:
+        self._allowed = allowed
+
+    async def is_active_member(self, telegram_id: int) -> bool:
+        return telegram_id in self._allowed
+
+
+class Desk:
+    """Подмена MAX: отдаёт чаты только тому id, который попросил маршрут."""
+
+    def __init__(self, avatar: Path | None = None) -> None:
+        self.seen: list[int] = []
+        self.sent: tuple | None = None
+        self.avatar = avatar
+
+    async def chats(self, telegram_id: int, *, force: bool = False) -> dict:
+        del force
+        self.seen.append(telegram_id)
+        if telegram_id != 77:
+            return {"me": {"id": 0, "name": ""}, "folders": [], "chats": []}
+        return {
+            "me": {"id": 5, "name": "Я"},
+            "folders": [{"id": "all", "title": "Все", "chatIds": None}],
+            "chats": [
+                {
+                    "id": 9,
+                    "title": "Анна",
+                    "type": "DIALOG",
+                    "preview": "привет",
+                    "time": NOW_MS,
+                    "unread": 1,
+                    "muted": False,
+                    "hasAvatar": True,
+                    "avatarVersion": "abc",
+                }
+            ],
+        }
+
+    async def messages(self, telegram_id: int, chat_id: int, before: int | None) -> dict:
+        del telegram_id, before
+        return {
+            "messages": [{"id": 1, "chatId": chat_id, "text": "привет", "own": False}],
+            "hasMore": False,
+        }
+
+    async def send(self, telegram_id, chat_id, text, reply_to, files, voice, voice_duration):
+        self.sent = (
+            telegram_id,
+            chat_id,
+            text,
+            reply_to,
+            len(files),
+            voice is not None,
+            voice_duration,
+        )
+        return {"id": 2, "chatId": chat_id, "text": text, "own": True, "attachments": []}
+
+    async def mark_read(self, telegram_id: int, chat_id: int, message_id: int) -> dict:
+        del telegram_id, chat_id, message_id
+        return {"ok": True}
+
+    async def open_avatar(self, telegram_id: int, kind: str, entity_id: int):
+        if telegram_id != 77 or kind != "chat" or entity_id != 9 or self.avatar is None:
+            return None
+        return self.avatar
+
+    async def open_media(
+        self,
+        telegram_id: int,
+        chat_id: int,
+        message_id: int,
+        index: int,
+        role: str,
+    ):
+        del telegram_id, chat_id, message_id, index, role
+        return self.avatar
+
+
+def _app(monkeypatch: pytest.MonkeyPatch, allowed: set[int], desk: Desk | None):
+    monkeypatch.setattr("app.webapp.auth.validate_init_data", _validate_at_fixed_time)
+    app = create_app(_settings(), start_runtime=False)
+    app.state.repository = Members(allowed)
+    app.state.webapp = desk
+    return app
+
+
+def test_chats_require_a_valid_signature(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = _app(monkeypatch, {77}, Desk())
+    with TestClient(app) as client:
+        missing = client.get("/api/chats")
+        bad = client.get("/api/chats", headers={"X-Telegram-Init-Data": "auth_date=1&hash=dead"})
+    assert missing.status_code == 401
+    assert bad.status_code == 401
+
+
+def test_stranger_is_forbidden_and_each_user_sees_only_his_chats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    desk = Desk()
+    app = _app(monkeypatch, {77}, desk)
+    with TestClient(app) as client:
+        own = client.get("/api/chats", headers={"X-Telegram-Init-Data": _signed(77)})
+        other = client.get("/api/chats", headers={"X-Telegram-Init-Data": _signed(8)})
+        stranger = client.get("/api/chats", headers={"X-Telegram-Init-Data": _signed(3)})
+    assert own.status_code == 200
+    assert own.json()["chats"][0]["title"] == "Анна"
+    assert other.status_code == 403
+    assert stranger.status_code == 403
+    assert desk.seen == [77]
+
+
+def test_send_uses_the_signed_user_not_a_body_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    desk = Desk()
+    app = _app(monkeypatch, {77}, desk)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/chats/9/messages",
+            headers={"X-Telegram-Init-Data": _signed(77)},
+            json={"text": "привет", "replyTo": 4, "telegramUserId": 3},
+        )
+    assert response.status_code == 200
+    assert desk.sent is not None
+    assert desk.sent[0] == 77
+    assert desk.sent[1] == 9
+    assert desk.sent[2] == "привет"
+    assert desk.sent[3] == 4
+
+
+def test_avatar_is_proxied_for_the_owner_only(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    picture = tmp_path / "face.jpg"
+    picture.write_bytes(b"\xff\xd8\xff\xd9")
+    desk = Desk(picture)
+    app = _app(monkeypatch, {77, 8}, desk)
+    with TestClient(app) as client:
+        own = client.get("/api/avatars/chat/9", headers={"X-Telegram-Init-Data": _signed(77)})
+        other = client.get("/api/avatars/chat/9", headers={"X-Telegram-Init-Data": _signed(8)})
+    assert own.status_code == 200
+    assert own.headers["content-type"].startswith("image/jpeg")
+    assert own.content.startswith(b"\xff\xd8")
+    assert other.status_code == 404
+
+
+def test_unlinked_account_gets_409(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("app.webapp.auth.validate_init_data", _validate_at_fixed_time)
+
+    class Idle:
+        def ready_run(self, telegram_id: int):
+            del telegram_id
+            return None
+
+        def alive_runs(self):
+            return []
+
+    app = create_app(_settings(), start_runtime=False)
+    app.state.repository = Members({77})
+    app.state.webapp = MiniAppService(
+        Members({77}),
+        Idle(),
+        SimpleNamespace(),
+        SimpleNamespace(),
+        MediaCache(str(tmp_path)),
+    )
+    with TestClient(app) as client:
+        response = client.get("/api/chats", headers={"X-Telegram-Init-Data": _signed(77)})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "max_not_linked"
+
+
+def test_dev_compose_does_not_start_postgres() -> None:
+    text = Path("docker-compose.dev.yml").read_text(encoding="utf-8")
+    makefile = Path("Makefile").read_text(encoding="utf-8")
+    assert "postgres:" not in text
+    assert "54329" not in text
+    assert "\ndb:" not in makefile
+    assert "make db" not in makefile
+
+
+def test_app_command_is_in_the_menu() -> None:
+    commands = {item.command: item.description for item in user_commands()}
+    assert commands["app"] == "Открыть чаты"
+
+
+async def test_menu_button_opens_the_mini_app_for_every_chat() -> None:
+    class Bot:
+        def __init__(self) -> None:
+            self.menu = None
+
+        async def set_my_commands(self, commands, scope=None) -> None:
+            del commands, scope
+
+        async def set_chat_menu_button(self, chat_id=None, menu_button=None) -> None:
+            self.menu = (chat_id, menu_button.text, menu_button.web_app.url)
+
+    bot = Bot()
+    await setup_bot_commands(bot, _settings(telegram_web_app_url=" https://max.am-projects.ru "))
+    assert bot.menu == (None, "Чаты", "https://max.am-projects.ru")
+
+    quiet = Bot()
+    await setup_bot_commands(quiet, _settings())
+    assert quiet.menu is None

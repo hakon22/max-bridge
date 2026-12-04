@@ -4,11 +4,13 @@ import hmac
 
 from aiogram.types import Update
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from app.access import AccessDecision, decide_access
 from app.init_data import InitDataError, validate_init_data
+from app.webapp.auth import account_is_linked
+from app.webapp.routes import register_webapp
 
 
 class InitDataBody(BaseModel):
@@ -27,6 +29,7 @@ def register_http(api_router: APIRouter) -> None:
     api_router.add_api_route("/api/telegram/webhook", telegram_webhook, methods=["POST"])
     api_router.add_api_route("/api/telegram/webapp/session", webapp_session, methods=["POST"])
     api_router.add_api_websocket_route("/api/ws", webapp_socket)
+    register_webapp(api_router)
 
 
 async def health() -> dict[str, str]:
@@ -62,17 +65,16 @@ async def telegram_webhook(request: Request) -> Response:
     return Response(status_code=200)
 
 
-async def webapp_session(body: InitDataBody, request: Request) -> dict[str, object]:
+async def webapp_session(body: InitDataBody, request: Request) -> JSONResponse:
     """Проверяет initData и говорит, пускать ли этого человека в Mini App.
-
-    На первом этапе больше ничего не делает: чатов по HTTP ещё нет.
 
     Args:
         body: initData из Telegram.WebApp.
         request: Нужен, чтобы взять настройки и репозиторий.
 
     Returns:
-        Идентификатор и роль.
+        Идентификатор, роль и привязан ли MAX. initData ещё и в cookie,
+        чтобы картинки того же домена могли спросить файл.
     """
     settings = request.app.state.settings
     try:
@@ -90,21 +92,37 @@ async def webapp_session(body: InitDataBody, request: Request) -> dict[str, obje
     decision = decide_access(user.id, settings.telegram_admin_id, member)
     if decision == AccessDecision.IGNORED:
         raise HTTPException(status_code=403, detail="forbidden")
-    return {
-        "telegramUserId": user.id,
-        "username": user.username,
-        "role": decision.value,
-    }
+    linked = await account_is_linked(repository, user.id)
+    response = JSONResponse(
+        {
+            "telegramUserId": user.id,
+            "username": user.username,
+            "role": decision.value,
+            "linked": linked,
+        }
+    )
+    response.set_cookie(
+        "mb_init",
+        body.init_data,
+        max_age=settings.init_data_max_age_seconds,
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https",
+        path="/",
+    )
+    return response
 
 
 async def webapp_socket(websocket: WebSocket) -> None:
-    """Канал Mini App. Пока только проверяет initData и отвечает ready.
+    """Канал Mini App: проверка initData и события своего аккаунта MAX.
 
     Args:
-        websocket: Соединение. initData передаётся query-параметром initData.
+        websocket: Соединение. initData — query initData, заголовок или cookie.
     """
+    from app.webapp.auth import read_init_data
+
     settings = websocket.app.state.settings
-    init_data = websocket.query_params.get("initData", "")
+    init_data = read_init_data(websocket)
     try:
         user = validate_init_data(
             init_data,
@@ -127,9 +145,15 @@ async def webapp_socket(websocket: WebSocket) -> None:
     if decision == AccessDecision.IGNORED:
         await websocket.close(code=4403)
         return
+    hub = getattr(websocket.app.state, "hub", None)
+    if hub is not None:
+        await hub.add(user.id, websocket)
     await websocket.send_json({"type": "ready", "telegramUserId": user.id})
     try:
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
         return
+    finally:
+        if hub is not None:
+            await hub.discard(user.id, websocket)

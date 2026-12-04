@@ -1015,6 +1015,32 @@ class Bridge:
             log.warning(self._tag, "нет права переименовать тему", f"topic={topic_id}", str(error))
         return True
 
+    async def refresh_topic_title(
+        self,
+        account_id: int,
+        max_chat_id: int,
+        title: str,
+        chat_type: str | None,
+    ) -> None:
+        """Обновляет имя чата в базе и, если тема уже есть, в форуме.
+
+        Новую тему из-за смены имени не создаёт: её по-прежнему открывает первое сообщение.
+
+        Args:
+            account_id: max_account.id.
+            max_chat_id: Чат MAX.
+            title: Новая подпись.
+            chat_type: DIALOG, CHAT или CHANNEL.
+        """
+        cleaned = topic_title(title)
+        row = await self._repository.get_or_create_chat(account_id, max_chat_id, cleaned, chat_type)
+        if row is None or row.telegram_topic_id is None or self._bot is None:
+            return
+        user = await self._owner(account_id)
+        if user is None or user.forum_chat_id is None:
+            return
+        await self._reuse_topic(user.forum_chat_id, row, cleaned)
+
     async def remove_forum_topics(self, forum_chat_id: int, chats: list) -> None:
         """Удаляет темы форума, которые бот создал для чатов аккаунта.
 

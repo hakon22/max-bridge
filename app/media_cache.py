@@ -26,6 +26,15 @@ class MediaCache:
         self._directory = Path(directory)
         self._directory.mkdir(parents=True, exist_ok=True)
 
+    @property
+    def directory(self) -> Path:
+        """Каталог временных файлов.
+
+        Returns:
+            Путь, который задали в MEDIA_CACHE_DIR.
+        """
+        return self._directory
+
     def allocate(self, suffix: str) -> Path:
         """Возвращает новый путь. Файл ещё не создан.
 

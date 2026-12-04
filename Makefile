@@ -1,4 +1,4 @@
-.PHONY: api web migrate check db lint test
+.PHONY: api web migrate check lint test
 
 api:
 	env ENVIRONMENT=development python -m app.main
@@ -13,9 +13,6 @@ check:
 	ruff check app tests
 	ruff format --check app tests
 	pytest
-
-db:
-	docker compose -f docker-compose.dev.yml up -d --wait postgres
 
 lint:
 	ruff check app tests
