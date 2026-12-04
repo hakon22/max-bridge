@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { authHeaders } from '@/api';
 import { VoiceNote } from '@/components/VoiceNote';
 import { durationLabel } from '@/format';
-import { useAuthedBlob } from '@/hooks/useAuthedBlob';
+import { mediaMissed, rememberMediaMiss, useAuthedBlob } from '@/hooks/useAuthedBlob';
 
 const missingLottie = new Set<string>();
 const lottieLoads = new Map<string, Promise<object | null>>();
@@ -16,23 +16,31 @@ const lottieLoads = new Map<string, Promise<object | null>>();
  * @returns JSON анимации или null, если файла нет.
  */
 const loadLottie = (path: string): Promise<object | null> => {
+  if (mediaMissed(path) || missingLottie.has(path)) {
+    return Promise.resolve(null);
+  }
   const pending = lottieLoads.get(path);
   if (pending) {
     return pending;
   }
-    const request = fetch(path, { headers: authHeaders() })
-    .then(response => (response.ok ? (response.json() as Promise<unknown>) : null))
-    .then((json: unknown) => {
+  const request = fetch(path, { headers: authHeaders() })
+    .then(async response => {
+      if (response.status === 404) {
+        rememberMediaMiss(path);
+        missingLottie.add(path);
+        return null;
+      }
+      if (!response.ok) {
+        return null;
+      }
+      const json: unknown = await response.json();
       if (json && typeof json === 'object') {
         return json;
       }
       missingLottie.add(path);
       return null;
     })
-    .catch(() => {
-      missingLottie.add(path);
-      return null;
-    });
+    .catch(() => null);
   lottieLoads.set(path, request);
   return request;
 };

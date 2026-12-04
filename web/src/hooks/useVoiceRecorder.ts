@@ -20,6 +20,7 @@ export function useVoiceRecorder() {
   const timer = useRef(0);
   const meter = useRef(0);
   const audioContext = useRef<AudioContext | null>(null);
+  const sourceNode = useRef<MediaStreamAudioSourceNode | null>(null);
 
   /** Просит микрофон и начинает запись. Повторный вызов не создаёт второй рекордер. */
   async function start(): Promise<boolean> {
@@ -32,8 +33,9 @@ export function useVoiceRecorder() {
     ) {
       return false;
     }
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mime = MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')
         ? 'audio/ogg;codecs=opus'
         : MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
@@ -61,22 +63,41 @@ export function useVoiceRecorder() {
       );
       return true;
     } catch {
+      stopTracks(stream);
       return false;
     }
   }
 
-  /** Рисует уровень микрофона, пока идёт запись. */
-  function listen(stream: MediaStream): void {
+  /** Один контекст на все удержания. Новый на каждое нажатие на iPhone быстро убивает страницу. */
+  function sharedContext(): AudioContext | null {
+    const current = audioContext.current;
+    if (current && current.state !== 'closed') {
+      if (current.state === 'suspended') {
+        current.resume().catch(() => undefined);
+      }
+      return current;
+    }
     const Context =
       window.AudioContext ||
       (window as Window & { webkitAudioContext?: typeof AudioContext; })
         .webkitAudioContext;
     if (!Context) {
+      return null;
+    }
+    const created = new Context();
+    audioContext.current = created;
+    return created;
+  }
+
+  /** Рисует уровень микрофона, пока идёт запись. */
+  function listen(stream: MediaStream): void {
+    const context = sharedContext();
+    if (!context) {
       return;
     }
-    const context = new Context();
-    audioContext.current = context;
+    sourceNode.current?.disconnect();
     const source = context.createMediaStreamSource(stream);
+    sourceNode.current = source;
     const analyser = context.createAnalyser();
     analyser.fftSize = 256;
     source.connect(analyser);
@@ -97,11 +118,23 @@ export function useVoiceRecorder() {
 
   function releaseMeter(): void {
     window.clearInterval(meter.current);
+    sourceNode.current?.disconnect();
+    sourceNode.current = null;
     const context = audioContext.current;
-    audioContext.current = null;
-    if (context) {
-      context.close().catch(() => undefined);
+    if (context && context.state === 'running') {
+      context.suspend().catch(() => undefined);
     }
+  }
+
+  /** Отпускает микрофон, даже если запись уже остановлена. */
+  function stopTracks(stream: MediaStream | null): void {
+    stream?.getTracks().forEach(track => {
+      try {
+        track.stop();
+      } catch (error) {
+        console.info('[voice] дорожка не остановилась', error);
+      }
+    });
   }
 
   /** Останавливает запись и собирает blob. null, если писать было нечего. */
@@ -111,16 +144,13 @@ export function useVoiceRecorder() {
     releaseMeter();
     setRecording(false);
     if (!media || media.state === 'inactive') {
+      stopTracks(media?.stream ?? null);
       recorder.current = null;
       return Promise.resolve(null);
     }
     return new Promise(resolve => {
       media.onstop = () => {
-        try {
-          media.stream.getTracks().forEach(track => track.stop());
-        } catch (error) {
-          console.info('[voice] дорожка не остановилась', error);
-        }
+        stopTracks(media.stream);
         const blob = new Blob(chunks.current, {
           type: media.mimeType || 'audio/webm',
         });
@@ -135,6 +165,7 @@ export function useVoiceRecorder() {
         media.stop();
       } catch (error) {
         console.info('[voice] stop', error);
+        stopTracks(media.stream);
         recorder.current = null;
         resolve(null);
       }
@@ -149,20 +180,18 @@ export function useVoiceRecorder() {
     setRecording(false);
     setBars([]);
     if (!media || media.state === 'inactive') {
+      stopTracks(media?.stream ?? null);
       recorder.current = null;
       return;
     }
     try {
       media.onstop = () => {
-        try {
-          media.stream.getTracks().forEach(track => track.stop());
-        } catch (error) {
-          console.info('[voice] дорожка не остановилась', error);
-        }
+        stopTracks(media.stream);
       };
       media.stop();
     } catch (error) {
       console.info('[voice] cancel', error);
+      stopTracks(media.stream);
     }
     recorder.current = null;
   }

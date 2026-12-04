@@ -59,7 +59,9 @@ make web
 
 `make web` — Vite для `web/`, порт **3021**. Запросы `/api` и сокет проксируются на 3020. В Telegram Mini App открывается по `TELEGRAM_WEB_APP_URL`. Без Telegram страница пишет «Откройте чаты из Telegram». Вёрстку можно посмотреть на `http://localhost:3021/?preview=1`: этот режим есть только у dev-сервера.
 
-Хосты, которым Vite разрешает открыть этот сервер, читаются из `VITE_ALLOWED_HOSTS` (через запятую) и из хоста `TELEGRAM_WEB_APP_URL` / `MINIAPP_URL`. Файл — корневой `.env` или `web/.env`, оба не коммитятся. По умолчанию только `localhost` и `127.0.0.1`. На сервере страница отдаётся nginx с `max.am-projects.ru`, туда Vite не нужен. Свой ngrok-адрес пишется в `.env`, не в `vite.config.ts`.
+`make web` держит сокет горячей перезагрузки. За туннелем этот сокет по умолчанию идёт на публичный хост и порт 3021, соединение обрывается, и страница перезагружается целиком. Для проверки с телефона нужен `make web-prod`: он собирает фронт и отдаёт его через `vite preview` на том же порту 3021, с тем же прокси `/api` и сокетом, но без горячей перезагрузки. Режим `?preview=1` там не работает. Чтобы оставить `make web`, в `.env` поставьте `VITE_HMR=false` или укажите сокет туннеля: `VITE_HMR_PROTOCOL=wss`, `VITE_HMR_HOST` — хост туннеля, `VITE_HMR_CLIENT_PORT=443`.
+
+Хосты, которым Vite разрешает открыть этот сервер и preview, читаются из `VITE_ALLOWED_HOSTS` (через запятую) и из хоста `TELEGRAM_WEB_APP_URL` / `MINIAPP_URL`. Файл — корневой `.env` или `web/.env`, оба не коммитятся. По умолчанию только `localhost` и `127.0.0.1`. На сервере страница отдаётся nginx с `max.am-projects.ru`, туда Vite не нужен. Свой ngrok-адрес пишется в `.env`, не в `vite.config.ts`.
 
 Проверки без настоящих аккаунтов: `make check` (ruff и тесты). По отдельности — `make lint` и `make test`. Сборка фронта: `npm run build --prefix web`.
 
@@ -81,7 +83,11 @@ make web
 | `DEV_BIND_HOST` | Адрес локального `python -m app.main`. В production не используется |
 | `DEV_LAN_HOST` | Необязательный IP в локальной сети, чтобы увидеть его в логе |
 | `TELEGRAM_WEB_APP_URL` | HTTPS Mini App, например `https://max.am-projects.ru`. Пусто — кнопки меню нет. Кнопка меню принимает только этот адрес |
-| `VITE_ALLOWED_HOSTS` | Хосты dev-сервера Vite через запятую. Туннель сюда, не в репозиторий |
+| `VITE_ALLOWED_HOSTS` | Хосты dev-сервера и `vite preview` через запятую. Туннель сюда, не в репозиторий |
+| `VITE_HMR` | `false` выключает горячую перезагрузку `make web`. Пусто — как у Vite |
+| `VITE_HMR_PROTOCOL` | `wss` или `ws` для сокета обновлений за туннелем |
+| `VITE_HMR_HOST` | Хост этого сокета, без схемы |
+| `VITE_HMR_CLIENT_PORT` | Порт сокета у клиента. У https-туннеля это `443` |
 | `INIT_DATA_MAX_AGE_SECONDS` | Сколько секунд жива подпись Mini App, по умолчанию 1800 |
 | `MEDIA_CACHE_DIR` | Временные файлы |
 | `FFMPEG_PATH` | Файл ffmpeg или каталог с ним. Пусто — `ffmpeg` из PATH. На Windows подходит путь с пробелами и `ffmpeg.exe` |

@@ -51,6 +51,21 @@
 
 * {
   box-sizing: border-box;
+  -webkit-touch-callout: none;
+}
+
+html,
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea,
+[contenteditable='true'] {
+  -webkit-touch-callout: default;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 html,

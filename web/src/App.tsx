@@ -2,7 +2,8 @@ import { ConfigProvider, theme } from 'antd';
 import ruRU from 'antd/locale/ru_RU';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { api, gateText, setInitData } from '@/api';
+import { ApiError, api, gateText, setInitData } from '@/api';
+import { flushClientLog } from '@/clientLog';
 import { ChatList } from '@/components/ChatList';
 import { ChatScreen } from '@/components/ChatScreen';
 import { MediaViewer } from '@/components/MediaViewer';
@@ -32,6 +33,77 @@ const emptyThread: ThreadInterface = {
   hasMore: true,
   loading: false,
 };
+
+/** Результат одного входа: сессия и список чатов. */
+interface BootResultInterface {
+  linked: boolean;
+  list: ChatBundleInterface | null;
+}
+
+let bootPromise: Promise<BootResultInterface> | null = null;
+let bootToken = '';
+
+/**
+ * Один заход на подпись. Повторный вызов при двойном монтировании не шлёт второй запрос.
+ * Если подпись ещё не принята, читает её ещё раз.
+ *
+ * @param initData - Подпись из клиента.
+ * @returns Сессия и список, если MAX уже привязан.
+ */
+const loadDesk = (initData: string): Promise<BootResultInterface> => {
+  if (bootPromise && bootToken === initData) {
+    return bootPromise;
+  }
+  bootToken = initData;
+  bootPromise = openDesk(initData).catch(error => {
+    bootPromise = null;
+    bootToken = '';
+    throw error;
+  });
+  return bootPromise;
+};
+
+/**
+ * Проверяет подпись и забирает список чатов.
+ *
+ * @param initData - Подпись из клиента.
+ * @returns Сессия и список.
+ */
+const openDesk = async (initData: string): Promise<BootResultInterface> => {
+  let data = initData;
+  let session: { linked: boolean; };
+  try {
+    session = await postSession(data);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 401) {
+      throw error;
+    }
+    const fresh = bootTelegram();
+    if (!fresh || fresh === data) {
+      throw error;
+    }
+    data = fresh;
+    setInitData(fresh);
+    session = await postSession(fresh);
+  }
+  if (!session.linked) {
+    return { linked: false, list: null };
+  }
+  const list = await api<ChatBundleInterface>('/api/chats');
+  return { linked: true, list };
+};
+
+/**
+ * Открывает сессию Mini App.
+ *
+ * @param initData - Подпись.
+ * @returns Ответ с признаком привязки.
+ */
+const postSession = (initData: string): Promise<{ linked: boolean; }> =>
+  api<{ linked: boolean; }>('/api/telegram/webapp/session', {
+    method: 'POST',
+    body: JSON.stringify({ init_data: initData }),
+  });
 
 /** Mini App: список чатов и переписка своего MAX. */
 export const App = () => {
@@ -85,25 +157,19 @@ export const App = () => {
         return;
       }
       setInitData(initData);
+      flushClientLog().catch(() => undefined);
       try {
-        const session = await api<{ linked: boolean; }>(
-          '/api/telegram/webapp/session',
-          {
-            method: 'POST',
-            body: JSON.stringify({ init_data: initData }),
-          },
-        );
-        if (!session.linked) {
+        const session = await loadDesk(initData);
+        if (cancel) {
+          return;
+        }
+        if (!session.linked || !session.list) {
           setGate('Привяжите MAX командой /link в боте.');
           setPhase('gate');
           return;
         }
-        const list = await api<ChatBundleInterface>('/api/chats');
-        if (cancel) {
-          return;
-        }
-        setBundle(list);
-        setDesk({ chats: list.chats, threads: {} });
+        setBundle(session.list);
+        setDesk({ chats: session.list.chats, threads: {} });
         setPhase('ready');
       } catch (reason) {
         if (cancel) {

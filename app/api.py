@@ -11,7 +11,13 @@ from pydantic import BaseModel
 
 from app.access import AccessDecision, decide_access
 from app.init_data import InitDataError, validate_init_data
-from app.webapp.auth import account_is_linked
+from app.logging import log
+from app.webapp.auth import (
+    WebAppAuthError,
+    account_is_linked,
+    read_init_data,
+    viewer_from_init_data,
+)
 from app.webapp.routes import register_webapp
 
 
@@ -19,6 +25,12 @@ class InitDataBody(BaseModel):
     """Тело запроса Mini App."""
 
     init_data: str
+
+
+class ClientLogBody(BaseModel):
+    """Строки, которые страница сохранила перед перезагрузкой."""
+
+    lines: list[str] = []
 
 
 def register_http(api_router: APIRouter) -> None:
@@ -30,6 +42,7 @@ def register_http(api_router: APIRouter) -> None:
     api_router.add_api_route("/api/health", health, methods=["GET"])
     api_router.add_api_route("/api/telegram/webhook", telegram_webhook, methods=["POST"])
     api_router.add_api_route("/api/telegram/webapp/session", webapp_session, methods=["POST"])
+    api_router.add_api_route("/api/client-log", client_log, methods=["POST"])
     api_router.add_api_websocket_route("/api/ws", webapp_socket)
     register_webapp(api_router)
 
@@ -113,6 +126,35 @@ async def webapp_session(body: InitDataBody, request: Request) -> JSONResponse:
         path="/",
     )
     return response
+
+
+async def client_log(body: ClientLogBody, request: Request) -> Response:
+    """Пишет сбой страницы в лог. Текст переписки сюда не кладётся.
+
+    Args:
+        body: Короткие строки с клиента.
+        request: Подпись в заголовке.
+
+    Returns:
+        Пустой ответ.
+    """
+    settings = request.app.state.settings
+    try:
+        viewer = await viewer_from_init_data(
+            read_init_data(request),
+            settings,
+            request.app.state.repository,
+        )
+    except WebAppAuthError as error:
+        raise HTTPException(status_code=error.status, detail=error.detail) from error
+    lines = []
+    for raw in body.lines[:20]:
+        text = " ".join(str(raw).split())[:180]
+        if text:
+            lines.append(text)
+    if lines:
+        log.warning("MiniApp", "сбой страницы", f"user={viewer.telegram_id}", *lines)
+    return Response(status_code=204)
 
 
 async def webapp_socket(websocket: WebSocket) -> None:

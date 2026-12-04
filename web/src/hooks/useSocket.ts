@@ -42,7 +42,7 @@ export function useSocket(
         delay = Math.min(delay * 2, 15_000);
       };
     };
-    open();
+    timer = window.setTimeout(open, 0);
     return () => {
       closed = true;
       window.clearTimeout(timer);
