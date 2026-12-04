@@ -1,4 +1,4 @@
-"""Сериализация link ответа: messageId остаётся int64, chatId — id чата, не userId."""
+"""Сериализация link ответа: messageId — int64, в диалоге chatId равен 0."""
 
 import asyncio
 import json
@@ -14,8 +14,8 @@ from app.max_runtime.reply_wire import (
     fallback_quote,
     link_shape,
     log_inbound_reply,
+    log_reply_result,
     outgoing_reply_link,
-    resolve_reply_chat_id,
     rewrite_reply_link,
     send_message_keeping_text,
 )
@@ -38,7 +38,7 @@ def test_pymax_reply_link_starts_as_an_int_without_chat() -> None:
     assert isinstance(payload["message"]["link"]["messageId"], int)
 
 
-def test_outgoing_reply_keeps_an_int_id_and_the_chat_id() -> None:
+def test_group_reply_keeps_an_int_id_and_omits_chat_id() -> None:
     payload = SendMessagePayload(
         chat_id=672229340,
         message=SendMessagePayloadMessage(
@@ -49,39 +49,43 @@ def test_outgoing_reply_keeps_an_int_id_and_the_chat_id() -> None:
             link=ReplyLink(message_id=_SNOWFLAKE),
         ),
     ).to_payload()
-    link = rewrite_reply_link(payload)
-    assert link == outgoing_reply_link(_SNOWFLAKE, 672229340)
-    assert link == {
-        "type": "REPLY",
-        "messageId": _SNOWFLAKE,
-        "chatId": 672229340,
-    }
+    link = rewrite_reply_link(payload, dialog=False)
+    assert link == outgoing_reply_link(_SNOWFLAKE, dialog=False)
+    assert link == {"type": "REPLY", "messageId": _SNOWFLAKE}
     assert isinstance(link["messageId"], int)
-    assert isinstance(link["chatId"], int)
-    assert "секрет" not in json.dumps(link_shape(link), ensure_ascii=False)
-    assert payload["message"]["text"] == "секрет"
+    assert "chatId" not in link
     assert payload["message"]["link"] is link
+    assert "link" not in payload
+    shape = json.dumps(link_shape(payload), ensure_ascii=False)
+    assert "секрет" not in shape
+    assert '"messageId"' in shape
+    assert shape.index('"message"') < shape.index('"link"')
 
 
-def test_dialog_chat_id_is_not_the_peer_user_id() -> None:
+def test_dialog_reply_uses_chat_id_zero() -> None:
     payload = {
         "userId": 1332044796,
         "chatId": 672229340,
-        "message": {"link": {"type": "REPLY", "messageId": str(_SNOWFLAKE)}},
+        "message": {
+            "text": "секрет",
+            "link": {"type": "REPLY", "messageId": str(_SNOWFLAKE)},
+        },
     }
-    assert resolve_reply_chat_id(payload) == 672229340
-    link = rewrite_reply_link(payload)
-    assert link is not None
-    assert link["chatId"] == 672229340
-    assert link["messageId"] == _SNOWFLAKE
+    link = rewrite_reply_link(payload, dialog=True)
+    assert link == {
+        "type": "REPLY",
+        "messageId": _SNOWFLAKE,
+        "chatId": 0,
+    }
     assert isinstance(link["messageId"], int)
-    bare = {"userId": 1332044796, "message": {"link": {"type": "REPLY", "messageId": 15}}}
-    assert resolve_reply_chat_id(bare) is None
-    assert "chatId" not in (rewrite_reply_link(bare) or {})
+    assert link["chatId"] == 0
+    assert payload["message"]["link"] is link
+    assert "секрет" not in json.dumps(link_shape(payload), ensure_ascii=False)
 
 
 def test_short_reply_id_stays_an_int() -> None:
-    assert outgoing_reply_link(44, 7) == {"type": "REPLY", "messageId": 44, "chatId": 7}
+    assert outgoing_reply_link(44, dialog=False) == {"type": "REPLY", "messageId": 44}
+    assert outgoing_reply_link(44, dialog=True)["chatId"] == 0
 
 
 def test_forward_link_is_not_rewritten() -> None:
@@ -105,9 +109,16 @@ def test_inbound_reply_link_is_logged_without_text(caplog: pytest.LogCaptureFixt
                     "text": "секрет входящий",
                     "link": {
                         "type": "REPLY",
-                        "messageId": _SNOWFLAKE,
-                        "chatId": 672229340,
-                        "message": {"id": 10, "text": "было"},
+                        "chatId": 0,
+                        "message": {
+                            "id": 117729757062133018,
+                            "time": 1,
+                            "type": "USER",
+                            "sender": 618997018,
+                            "cid": 2,
+                            "text": "было",
+                            "attaches": [],
+                        },
                     },
                 },
             },
@@ -118,9 +129,19 @@ def test_inbound_reply_link_is_logged_without_text(caplog: pytest.LogCaptureFixt
     assert "MAX reply inbound raw" in text
     assert "opcode=128" in text
     assert '"t": "int"' in text
+    assert '"v": 0' in text
+    assert "117729757062133018" in text
     assert "секрет" not in text
     assert "было" not in text
-    assert str(_SNOWFLAKE) in text
+
+
+def test_empty_response_link_is_a_warning(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="max_bridge")
+    log_reply_result(64, "null", '{"chatId": {"v": 1, "t": "int"}}')
+    assert "MAX выбросил связь ответа" in caplog.text
+    assert "link=null" in caplog.text
+    warning = [record for record in caplog.records if record.levelname == "WARNING"]
+    assert warning
 
 
 def test_client_without_a_runtime_is_ready_to_send() -> None:

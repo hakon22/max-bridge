@@ -1,15 +1,22 @@
 """Исходящий ответ MAX и запасной текст, если сервер связь не принял.
 
-PyMax 2.5.0 кладёт в MSG_SEND (opcode 64) link ``{type: REPLY, messageId: int}``.
-Сервер ждёт число int64: строка даёт ``proto.payload`` «Expected number» и рвёт сокет.
-``chatId`` в связи — id того же чата, куда уходит сообщение. У диалога это id
-диалога (XOR участников), уже лежащий в ``chatId`` кадра, а не ``userId`` собеседника.
+PyMax 2.5.0 кладёт link внутрь ``message``: ``{type: REPLY, messageId: int}``,
+без chatId. Веб-клиенты делают то же. Строковый messageId сервер отвергает
+(``Expected number``). Во входящем ответе в диалоге связь такая:
+``{type: REPLY, message: {...}, chatId: 0}``. Id диалога в link сервер выбрасывает
+молча, и в ответе на opcode 64 поле link пустое.
 
-Если MAX отверг связь, текст не теряется: ждём, пока клиент снова поднимется,
-и шлём обычное сообщение с первой строкой «↩ автор: фрагмент».
+Поэтому в диалоге шлём ``messageId`` числом и ``chatId: 0``. В группе и канале
+chatId не добавляем: открытые клиенты его в REPLY не кладут. Вложенное исходное
+сообщение не подставляем, его дописывает сервер.
+
+Если кадр не приняли и сокет оборвался, текст не теряется: после переподключения
+уходит обычное сообщение с первой строкой «↩ автор: фрагмент». Уже принятое
+сообщение с пустым link второй раз не шлём.
 
 Текст переписки в лог не пишется. Строки для сверки:
-``MAX reply outbound``, ``MAX reply response``, ``MAX reply inbound raw``.
+``MAX reply outbound``, ``MAX reply response``, ``MAX выбросил связь ответа``,
+``MAX reply inbound raw``.
 """
 
 import asyncio
@@ -28,48 +35,34 @@ _RECONNECT_WAIT_SECONDS = 20.0
 _RECONNECT_STEP_SECONDS = 0.2
 
 
-def outgoing_reply_link(message_id: int, chat_id: int | None) -> dict[str, Any]:
-    """Связь ответа для MSG_SEND.
+def outgoing_reply_link(message_id: int, *, dialog: bool) -> dict[str, Any]:
+    """Связь ответа для MSG_SEND. link лежит внутри message, не в корне кадра.
 
-    messageId всегда int: msgpack уносит его как int64, снежинка в signed int64
-    помещается. chatId — id чата или диалога из кадра отправки.
+    messageId всегда int: msgpack уносит его как int64. В диалоге chatId равен 0,
+    как у входящей цитаты. В группе и канале поля chatId нет.
 
     Args:
         message_id: На какое сообщение отвечаем.
-        chat_id: Чат, в котором оно лежит. None, если в кадре его нет.
+        dialog: Чат с типом DIALOG.
 
     Returns:
-        Словарь link для payload.
+        Словарь link для payload.message.
     """
     link: dict[str, Any] = {
         "type": "REPLY",
         "messageId": int(message_id),
     }
-    if isinstance(chat_id, int) and not isinstance(chat_id, bool):
-        link["chatId"] = int(chat_id)
+    if dialog:
+        link["chatId"] = 0
     return link
 
 
-def resolve_reply_chat_id(payload: dict[str, Any]) -> int | None:
-    """Id чата для link.chatId.
-
-    Берётся ``chatId`` кадра. Для диалога это тот же id, что у истории и у
-    отправки, а не ``userId`` собеседника: подставлять его нельзя.
-
-    Args:
-        payload: Тело MSG_SEND.
-
-    Returns:
-        Целый id или None.
-    """
-    return _as_int(payload.get("chatId"))
-
-
-def rewrite_reply_link(payload: dict[str, Any]) -> dict[str, Any] | None:
+def rewrite_reply_link(payload: dict[str, Any], *, dialog: bool = False) -> dict[str, Any] | None:
     """Меняет link ответа в уже собранном кадре PyMax.
 
     Args:
         payload: Тело MSG_SEND.
+        dialog: Подставить chatId 0.
 
     Returns:
         Новый link или None, если это не ответ.
@@ -83,7 +76,7 @@ def rewrite_reply_link(payload: dict[str, Any]) -> dict[str, Any] | None:
     number = _as_int(link.get("messageId"))
     if number is None:
         return None
-    shaped = outgoing_reply_link(number, resolve_reply_chat_id(payload))
+    shaped = outgoing_reply_link(number, dialog=dialog)
     message["link"] = shaped
     return shaped
 
@@ -345,6 +338,32 @@ def log_inbound_reply(frame: object) -> None:
     )
 
 
+def log_reply_result(opcode: int, echoed: str, body: str) -> None:
+    """Пишет ответ opcode 64. Пустой link — предупреждение, без повторной отправки.
+
+    Args:
+        opcode: Код кадра.
+        echoed: Форма link или строка null.
+        body: Форма всего ответа, без текста переписки.
+    """
+    if echoed == "null":
+        log.warning(
+            "ReplyWire",
+            "MAX выбросил связь ответа",
+            f"opcode={opcode}",
+            "link=null",
+            f"body={body}",
+        )
+        return
+    log.info(
+        "ReplyWire",
+        "MAX reply response",
+        f"opcode={opcode}",
+        f"link={echoed}",
+        f"body={body}",
+    )
+
+
 def install_reply_wire() -> None:
     """Подменяет App.invoke один раз и правит link перед отправкой."""
     global _INSTALLED
@@ -355,26 +374,29 @@ def install_reply_wire() -> None:
     original = App.invoke
 
     async def invoke(self, opcode, payload, *args, **kwargs):
-        link = rewrite_reply_link(payload) if isinstance(payload, dict) else None
-        if link is not None:
-            chat_id = link.get("chatId")
-            log.info(
-                "ReplyWire",
-                "MAX reply outbound",
-                f"opcode={int(opcode)}",
-                f"reply_to={link.get('messageId')}",
-                f"kind={_chat_kind(self, chat_id)}",
-                f"link={json.dumps(link_shape(link), ensure_ascii=False, default=str)}",
-            )
+        try:
+            code = int(opcode)
+        except (TypeError, ValueError):
+            code = -1
+        link = None
+        if code == 64 and isinstance(payload, dict):
+            kind = _chat_kind(self, payload.get("chatId"))
+            link = rewrite_reply_link(payload, dialog=_is_dialog(kind))
+            if link is not None:
+                shaped = json.dumps(link_shape(payload), ensure_ascii=False, default=str)
+                log.info(
+                    "ReplyWire",
+                    "MAX reply outbound",
+                    f"opcode={code}",
+                    f"reply_to={link.get('messageId')}",
+                    f"kind={kind}",
+                    f"link={json.dumps(link_shape(link), ensure_ascii=False, default=str)}",
+                    f"payload={shaped}",
+                )
         response = await original(self, opcode, payload, *args, **kwargs)
         if link is not None:
-            echoed = _response_link(response)
-            log.info(
-                "ReplyWire",
-                "MAX reply response",
-                f"opcode={int(opcode)}",
-                f"link={echoed}",
-            )
+            body = getattr(response, "payload", None)
+            log_reply_result(code, _response_link(response), _typed(body))
         return response
 
     App.invoke = invoke
@@ -413,12 +435,24 @@ def _typed(value: object) -> str:
     return json.dumps(link_shape(value), ensure_ascii=False, default=str)
 
 
+def _is_dialog(kind: str) -> bool:
+    """Тип чата — личный диалог.
+
+    Args:
+        kind: Строка из списка чатов.
+
+    Returns:
+        True для DIALOG.
+    """
+    return kind == "DIALOG" or kind.endswith(".DIALOG")
+
+
 def _chat_kind(app: object, chat_id: object) -> str:
     """Тип чата из уже загруженного списка, чтобы в логе было видно DIALOG.
 
     Args:
         app: Приложение PyMax.
-        chat_id: id из link.
+        chat_id: chatId кадра отправки, не поле link.
 
     Returns:
         DIALOG, CHAT, CHANNEL или «-».
