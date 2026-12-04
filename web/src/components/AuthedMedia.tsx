@@ -7,6 +7,35 @@ import { durationLabel } from '@/format';
 import { useAuthedBlob } from '@/hooks/useAuthedBlob';
 
 const missingLottie = new Set<string>();
+const lottieLoads = new Map<string, Promise<object | null>>();
+
+/**
+ * Один запрос Lottie на адрес, даже если пузырь смонтировался дважды.
+ *
+ * @param path - Адрес роли lottie.
+ * @returns JSON анимации или null, если файла нет.
+ */
+const loadLottie = (path: string): Promise<object | null> => {
+  const pending = lottieLoads.get(path);
+  if (pending) {
+    return pending;
+  }
+    const request = fetch(path, { headers: authHeaders() })
+    .then(response => (response.ok ? (response.json() as Promise<unknown>) : null))
+    .then((json: unknown) => {
+      if (json && typeof json === 'object') {
+        return json;
+      }
+      missingLottie.add(path);
+      return null;
+    })
+    .catch(() => {
+      missingLottie.add(path);
+      return null;
+    });
+  lottieLoads.set(path, request);
+  return request;
+};
 
 /** Картинка, ролик, стикер или голосовое. Грузится с подписью Telegram. */
 export const AuthedMedia = ({
@@ -97,25 +126,16 @@ const Sticker = ({ path, lottie }: { path: string; lottie: boolean; }) => {
       return;
     }
     let cancelled = false;
-    fetch(lottiePath, { headers: authHeaders() })
-      .then(response => (response.ok ? response.json() : null))
-      .then(json => {
-        if (cancelled) {
-          return;
-        }
-        if (json) {
-          setData(json);
-        } else {
-          missingLottie.add(lottiePath);
-          setFailed(true);
-        }
-      })
-      .catch(() => {
-        missingLottie.add(lottiePath);
-        if (!cancelled) {
-          setFailed(true);
-        }
-      });
+    loadLottie(lottiePath).then(json => {
+      if (cancelled) {
+        return;
+      }
+      if (json) {
+        setData(json);
+      } else {
+        setFailed(true);
+      }
+    });
     return () => {
       cancelled = true;
     };

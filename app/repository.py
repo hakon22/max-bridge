@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -614,6 +614,30 @@ class Repository:
                 .limit(1)
             )
             return result.scalar_one_or_none() is not None
+
+    async def max_linked_message_id(
+        self,
+        chat_row_id: int,
+        telegram_chat_id: int,
+    ) -> int | None:
+        """Самый большой id MAX, который уже ушёл в этот чат Telegram.
+
+        Args:
+            chat_row_id: max_chat.id.
+            telegram_chat_id: Форум или личка.
+
+        Returns:
+            id или None, если в этот чат ещё ничего не копировали.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(func.max(MessageLink.max_message_id)).where(
+                    MessageLink.max_chat_id == chat_row_id,
+                    MessageLink.telegram_chat_id == telegram_chat_id,
+                )
+            )
+            value = result.scalar_one_or_none()
+            return int(value) if value is not None else None
 
     async def add_message_links(
         self,

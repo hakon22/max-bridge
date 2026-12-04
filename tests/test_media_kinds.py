@@ -1,5 +1,6 @@
 """Служебные вложения не становятся файлами, стикер без time читается, видео берёт MP4."""
 
+import asyncio
 import gzip
 from types import SimpleNamespace
 
@@ -7,8 +8,9 @@ from pymax.types.domain.message import Message
 
 from app.delivery.bridge import Bridge
 from app.titles import MAX_SERVICE_TITLE
+from app.webapp import media as media_module
 from app.webapp.cache import cached_download
-from app.webapp.media import best_video_url
+from app.webapp.media import attachment_source, best_video_url
 from app.webapp.present import attachment_kind, present_message
 from app.webapp.pymax_compat import relax_incoming_models
 from tests.test_forum_topics import _bad, _Bot, _Row
@@ -84,7 +86,83 @@ def test_sticker_without_time_still_parses() -> None:
     assert message.attaches[0].time == 0
     body = present_message(message, SimpleNamespace(me=None, contacts=[]), chat=None)
     assert body["attachments"][0]["kind"] == "sticker"
-    assert body["attachments"][0]["lottie"] is True
+    assert body["attachments"][0]["lottie"] is False
+
+
+def test_animated_sticker_keeps_lottie_and_a_raster_url_does_not() -> None:
+    relax_incoming_models()
+    animated = Message.model_validate(
+        {
+            "id": 12,
+            "chatId": 22,
+            "sender": 33,
+            "time": 1_700_000_000_000,
+            "type": "USER",
+            "attaches": [
+                {
+                    "_type": "STICKER",
+                    "stickerId": 6,
+                    "url": "https://cdn.example/a.webp",
+                    "lottieUrl": "https://cdn.example/a.tgs",
+                    "width": 128,
+                    "height": 128,
+                    "stickerType": "LOTTIE",
+                    "audio": False,
+                    "authorType": "USER",
+                }
+            ],
+        }
+    )
+    raster = Message.model_validate(
+        {
+            "id": 13,
+            "chatId": 22,
+            "sender": 33,
+            "time": 1_700_000_000_000,
+            "type": "USER",
+            "attaches": [
+                {
+                    "_type": "STICKER",
+                    "stickerId": 7,
+                    "url": "https://cdn.example/b.webp",
+                    "lottieUrl": "https://cdn.example/b.webp",
+                    "width": 128,
+                    "height": 128,
+                    "stickerType": "LOTTIE",
+                    "audio": False,
+                    "authorType": "USER",
+                }
+            ],
+        }
+    )
+    client = SimpleNamespace(me=None, contacts=[])
+    assert present_message(animated, client, chat=None)["attachments"][0]["lottie"] is True
+    assert present_message(raster, client, chat=None)["attachments"][0]["lottie"] is False
+
+
+async def test_video_url_is_asked_once_within_the_ttl() -> None:
+    media_module._resolved_urls.clear()
+    media_module._inflight.clear()
+    calls: list[tuple[int, int, int]] = []
+
+    async def get_video_by_id(chat_id: int, message_id: int, video_id: int):
+        calls.append((chat_id, message_id, video_id))
+        await asyncio.sleep(0.01)
+        return SimpleNamespace(url="https://cdn.example/v.mp4")
+
+    client = SimpleNamespace(get_video_by_id=get_video_by_id)
+    message = SimpleNamespace(
+        chat_id=1,
+        id=2,
+        attaches=[SimpleNamespace(type="VIDEO", video_id=3, thumbnail=None)],
+    )
+    first, second = await asyncio.gather(
+        attachment_source(client, message, 0, "file"),
+        attachment_source(client, message, 0, "file"),
+    )
+    third = await attachment_source(client, message, 0, "file")
+    assert first == second == third == "https://cdn.example/v.mp4"
+    assert calls == [(1, 2, 3)]
 
 
 def test_best_video_url_ignores_a_null_url() -> None:

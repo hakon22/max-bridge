@@ -1,4 +1,3 @@
-import { PauseCircleFilled, PlayCircleFilled } from '@ant-design/icons';
 import { useEffect, useRef, useState } from 'react';
 
 import { durationLabel } from '@/format';
@@ -71,7 +70,7 @@ export const VoiceNote = ({
         aria-label={playing ? 'пауза' : 'слушать'}
         onClick={toggle}
       >
-        {playing ? <PauseCircleFilled /> : <PlayCircleFilled />}
+        {playing ? <PauseGlyph /> : <PlayGlyph />}
       </button>
       <span className="voice-wave" aria-hidden="true">
         {shown.map((level, index) => (
@@ -158,6 +157,20 @@ async function decodeLevels(src: string): Promise<number[]> {
     return [];
   }
 }
+
+/** Треугольник. Сдвиг вправо в стилях совмещает оптический центр с кругом. */
+const PlayGlyph = () => (
+  <svg className="voice-glyph play" viewBox="0 0 24 24" aria-hidden="true">
+    <path fill="currentColor" d="M9 7.2v9.6l7.4-4.8L9 7.2z" />
+  </svg>
+);
+
+/** Две полоски паузы по центру круглой кнопки. */
+const PauseGlyph = () => (
+  <svg className="voice-glyph" viewBox="0 0 24 24" aria-hidden="true">
+    <path fill="currentColor" d="M8 6.5h2.6v11H8zm5.4 0H16v11h-2.6z" />
+  </svg>
+);
 
 /** Сжимает ряд чисел до нужного числа столбиков. */
 function resample(values: number[], count: number): number[] {

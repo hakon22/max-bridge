@@ -230,24 +230,61 @@ button {
 .thread {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 0;
   padding: 8px 10px 12px;
   position: relative;
 }
 
 .thread {
+  align-items: stretch;
+}
+
+.thread-body {
+  display: flex;
+  flex-direction: column;
   align-items: flex-start;
+  width: 100%;
+  min-width: 0;
 }
 
 .tg-own {
   align-self: flex-end;
   margin-left: auto;
-  max-width: 82%;
+  margin-right: 0;
+  max-width: 80%;
 }
 
 .tg-in {
   align-self: flex-start;
-  max-width: 82%;
+  margin-left: 0;
+  margin-right: auto;
+  max-width: 80%;
+}
+
+.msg-follow {
+  margin-top: 4px;
+}
+
+.msg-break {
+  margin-top: 11px;
+}
+
+.tg-sticker {
+  width: 180px;
+  max-width: 180px;
+}
+
+.tg-media {
+  width: min(280px, 80%);
+  max-width: min(280px, 80%);
+}
+
+.tg-media .ant-bubble-body,
+.tg-media .shell-media,
+.tg-media .media-frame,
+.tg-media .bubble-media,
+.tg-media .video-card {
+  width: 100%;
 }
 
 .bubble-body {
@@ -265,8 +302,22 @@ button {
   margin: 8px 0;
 }
 
-.day {
+.day,
+.service {
   align-self: center;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.service {
+  max-width: 86%;
+  margin-bottom: 0;
+  background: var(--secondary);
+  color: var(--hint);
+  font-size: 13px;
+  text-align: center;
+  border-radius: 12px;
+  padding: 4px 10px;
 }
 
 .gate {
@@ -328,9 +379,88 @@ button {
 .bubble-media,
 .sticker {
   display: block;
-  max-width: 240px;
-  max-height: 280px;
+  max-width: 100%;
+  max-height: 320px;
   border-radius: 10px;
+}
+
+.shell-media {
+  flex: 1 1 auto;
+  width: 100%;
+  padding: 0 !important;
+  min-height: 0 !important;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.shell-media .bubble-media,
+.shell-media .video-card {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  border-radius: 0;
+  object-fit: contain;
+}
+
+.shell-media .video-card {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  height: auto;
+  min-height: 0;
+}
+
+.media-frame {
+  position: relative;
+  display: block;
+  line-height: 0;
+}
+
+.shell-media .text,
+.shell-media .quote,
+.shell-media .sender,
+.shell-media .keys,
+.shell-media .meta:not(.on-media) {
+  margin-left: 8px;
+  margin-right: 8px;
+  line-height: 1.3;
+}
+
+.shell-media .text {
+  margin-top: 4px;
+}
+
+.shell-media .meta:not(.on-media) {
+  margin-bottom: 4px;
+}
+
+.meta.on-media {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  margin: 0;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.35);
+  border-radius: 10px;
+  padding: 1px 6px;
+  line-height: 1.3;
+}
+
+.shell-sticker {
+  background: transparent !important;
+  padding: 0 !important;
+  min-height: 0 !important;
+  box-shadow: none !important;
+  overflow: visible;
+}
+
+.shell-sticker .sticker,
+.sticker {
+  width: 180px;
+  height: 180px;
+  max-width: 180px;
+  max-height: 180px;
+  object-fit: contain;
+  background: transparent;
 }
 
 .voice {
@@ -344,13 +474,28 @@ button {
   display: none;
 }
 
-.voice-play {
+.voice .voice-play {
   width: 36px;
   height: 36px;
   padding: 0;
-  font-size: 22px;
-  display: grid;
-  place-items: center;
+  border-radius: 50%;
+  background: var(--button);
+  color: var(--button-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  flex: none;
+}
+
+.voice-glyph {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.voice-glyph.play {
+  transform: translateX(1.5px);
 }
 
 .voice-wave,
@@ -416,7 +561,6 @@ button {
   border-radius: 12px;
 }
 
-.voice-play,
 .file,
 .send,
 .icon,

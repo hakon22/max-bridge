@@ -178,6 +178,10 @@ class _Repo:
         del chat_row_id, max_message_id, telegram_chat_id
         return False
 
+    async def max_linked_message_id(self, chat_row_id, telegram_chat_id):
+        del chat_row_id, telegram_chat_id
+        return None
+
 
 async def test_catch_up_imports_a_dialog_that_login_omitted(monkeypatch) -> None:
     monkeypatch.setattr(bridge_module, "HISTORY_IMPORT_SEND_DELAY_SECONDS", 0)

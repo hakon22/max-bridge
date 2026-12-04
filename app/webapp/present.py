@@ -27,6 +27,8 @@ _I18N = {
 }
 _I18N_KEY = re.compile(r"^[a-z0-9]+(?:\.[a-z0-9_]+){2,}$")
 _MEDIA_KINDS = {"photo", "video", "file", "voice", "audio", "sticker"}
+_STATIC_STICKER_TYPES = {"STATIC", "IMAGE", "PNG", "WEBP"}
+_RASTER_SUFFIX = (".webp", ".png", ".jpg", ".jpeg", ".gif")
 
 
 def attachment_kind(attach: object) -> str:
@@ -137,7 +139,7 @@ def _has_media(attach: object, kind: str) -> bool:
     if kind == "sticker":
         return (
             http_url(getattr(attach, "url", None)) is not None
-            or http_url(getattr(attach, "lottie_url", None)) is not None
+            or sticker_lottie_url(attach) is not None
         )
     if kind == "video":
         return getattr(attach, "video_id", None) is not None
@@ -386,7 +388,6 @@ def _present_attach(message: object, attach: object, index: int, kind: str) -> d
         path = f"/api/media/{chat_id}/{message_id}/{index}"
     duration = _duration_ms(getattr(attach, "duration", None))
     name = getattr(attach, "name", None)
-    lottie = bool(http_url(getattr(attach, "lottie_url", None)))
     poster = kind == "video" and http_url(getattr(attach, "thumbnail", None)) is not None
     return {
         "kind": kind,
@@ -395,10 +396,49 @@ def _present_attach(message: object, attach: object, index: int, kind: str) -> d
         "width": _int_or_none(getattr(attach, "width", None)),
         "height": _int_or_none(getattr(attach, "height", None)),
         "durationMs": duration,
-        "lottie": lottie and kind == "sticker",
+        "lottie": kind == "sticker" and sticker_lottie_url(attach) is not None,
         "poster": poster,
         "wave": _wave(attach),
     }
+
+
+def sticker_lottie_url(attach: object) -> str | None:
+    """Ссылка на Lottie, только если стикер и правда анимированный.
+
+    Статичный стикер часто приходит с lottieUrl, по которому файла нет.
+    Такой адрес не отдаём: иначе клиент дважды спрашивает пустой ролик.
+
+    Args:
+        attach: Вложение стикера.
+
+    Returns:
+        http(s)-ссылка или None.
+    """
+    extra = getattr(attach, "model_extra", None) or {}
+    if not isinstance(extra, dict):
+        extra = {}
+    raw_type = (
+        getattr(attach, "sticker_type", None)
+        or extra.get("stickerType")
+        or extra.get("sticker_type")
+    )
+    kind = str(raw_type or "").strip().upper()
+    if kind in _STATIC_STICKER_TYPES:
+        return None
+    for value in (
+        getattr(attach, "lottie_url", None),
+        extra.get("lottieUrl"),
+        extra.get("lottie_url"),
+        extra.get("lottie"),
+    ):
+        url = http_url(value)
+        if url is None:
+            continue
+        path = url.split("?", 1)[0].lower()
+        if path.endswith(_RASTER_SUFFIX):
+            continue
+        return url
+    return None
 
 
 def _wave(attach: object) -> str | None:

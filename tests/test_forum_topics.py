@@ -91,6 +91,10 @@ async def test_catch_up_renames_the_security_topic_without_a_second_one() -> Non
             del chat_row_id, max_message_id, telegram_chat_id
             return True
 
+        async def max_linked_message_id(self, chat_row_id, telegram_chat_id):
+            del chat_row_id, telegram_chat_id
+            return 5
+
     bridge = Bridge(Repo(), bot, None, None)
     await bridge.catch_up(1, client, None)
     assert bot.edits == [(-100, 17, MAX_SERVICE_TITLE)]

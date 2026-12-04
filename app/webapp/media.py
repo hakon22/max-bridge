@@ -1,9 +1,21 @@
 """Откуда брать байты вложения. Ссылку с клиента не принимаем: только то, что вернул MAX."""
 
+import asyncio
 import re
+import time
 
 from app.webapp.cache import http_url
-from app.webapp.present import attachment_kind, chat_avatar_url, user_avatar_url
+from app.webapp.present import (
+    attachment_kind,
+    chat_avatar_url,
+    sticker_lottie_url,
+    user_avatar_url,
+)
+
+_URL_TTL_SECONDS = 90.0
+_resolved_urls: dict[tuple[str, int, int, int], tuple[float, str]] = {}
+_inflight: dict[tuple[str, int, int, int], asyncio.Task[str | None]] = {}
+_url_lock = asyncio.Lock()
 
 
 def avatar_source(client: object, kind: str, entity_id: int) -> str | None:
@@ -57,7 +69,7 @@ async def attachment_source(
     if role == "poster" and kind == "video":
         return http_url(getattr(attach, "thumbnail", None))
     if role == "lottie" and kind == "sticker":
-        return http_url(getattr(attach, "lottie_url", None))
+        return sticker_lottie_url(attach)
     if kind == "photo":
         return http_url(getattr(attach, "base_url", None))
     if kind in {"voice", "audio"}:
@@ -107,14 +119,54 @@ async def _remote_url(
     if getter is None or chat_id is None or message_id is None or media_id is None:
         return None
     try:
-        info = await getter(int(chat_id), int(message_id), int(media_id))
+        key = (method, int(chat_id), int(message_id), int(media_id))
+    except (TypeError, ValueError):
+        return None
+    async with _url_lock:
+        cached = _resolved_urls.get(key)
+        if cached is not None and time.monotonic() - cached[0] < _URL_TTL_SECONDS:
+            return cached[1]
+        pending = _inflight.get(key)
+        if pending is None:
+            pending = asyncio.create_task(_fetch_remote(getter, method, key))
+            _inflight[key] = pending
+    try:
+        return await pending
+    finally:
+        if pending.done() and _inflight.get(key) is pending:
+            _inflight.pop(key, None)
+
+
+async def _fetch_remote(
+    getter: object,
+    method: str,
+    key: tuple[str, int, int, int],
+) -> str | None:
+    """Один запрос ссылки. Удачный ответ держится короткое время.
+
+    Args:
+        getter: get_video_by_id или get_file_by_id.
+        method: Имя метода, чтобы выбрать поле ответа.
+        key: Метод и тройка id.
+
+    Returns:
+        Ссылка или None.
+    """
+    _, chat_id, message_id, media_id = key
+    try:
+        info = await getter(chat_id, message_id, media_id)
     except Exception:
         return None
     if info is None:
         return None
-    if method == "get_video_by_id":
-        return best_video_url(info)
-    return http_url(getattr(info, "url", None))
+    url = (
+        best_video_url(info)
+        if method == "get_video_by_id"
+        else http_url(getattr(info, "url", None))
+    )
+    if url:
+        _resolved_urls[key] = (time.monotonic(), url)
+    return url
 
 
 def best_video_url(info: object) -> str | None:

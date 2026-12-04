@@ -369,7 +369,8 @@ class Bridge:
                 await self._titled(client, chat),
                 _chat_type(chat),
             )
-            if not await self._needs_forum_backfill(chat, fresh, forum_id, had_no_topic):
+            floor = await self._backfill_floor(chat, fresh, forum_id, had_no_topic)
+            if floor is None:
                 reason = "topic_exists"
                 return
             decision = "import"
@@ -381,6 +382,7 @@ class Bridge:
                 fresh.id,
                 me,
                 track_cursor=False,
+                floor=floor,
             )
             if loaded == 0:
                 reason = "empty_history"
@@ -411,21 +413,26 @@ class Bridge:
             return True
         if forum_id is None:
             return False
-        return await self._needs_forum_backfill(
+        floor = await self._backfill_floor(
             chat,
             row,
             forum_id,
             getattr(row, "telegram_topic_id", None) is None,
         )
+        return floor is not None
 
-    async def _needs_forum_backfill(
+    async def _backfill_floor(
         self,
         chat: object,
         row: object,
         forum_id: int,
         had_no_topic: bool,
-    ) -> bool:
-        """Тема ещё не получала хвост истории.
+    ) -> int | None:
+        """С какого id MAX копировать хвост в уже существующую тему.
+
+        Новая тема получает весь хвост. Если в тему уже что-то уходило,
+        повторно шлются только сообщения новее последнего доставленного id.
+        Когда хвост уже покрыт, перенос не запускается.
 
         Args:
             chat: Чат MAX.
@@ -434,15 +441,17 @@ class Bridge:
             had_no_topic: Темы не было на начало прохода.
 
         Returns:
-            True, если последние сообщения надо положить в тему.
+            Нижняя граница id (сообщения строго больше неё) или None.
         """
         if had_no_topic or getattr(row, "telegram_topic_id", None) is None:
-            return True
+            return 0
+        linked = await self._repository.max_linked_message_id(row.id, forum_id)
+        if linked is None:
+            return 0
         last_id = _last_message_id(chat)
-        if last_id is None:
-            return False
-        linked = await self._repository.has_message_link_in_telegram(row.id, last_id, forum_id)
-        return not linked
+        if last_id is None or last_id <= linked:
+            return None
+        return linked
 
     async def _import_recent(
         self,
@@ -453,6 +462,7 @@ class Bridge:
         me: int | None,
         *,
         track_cursor: bool,
+        floor: int = 0,
     ) -> tuple[int, int, str]:
         """Кладёт в Telegram последние сообщения одного чата.
 
@@ -464,6 +474,7 @@ class Bridge:
             me: Свой id. В импорте свои сообщения не отбрасываются.
             track_cursor: Двигать курсор. Для повторного переноса в тему — нет,
                 курсор уже стоит на хвосте и не должен перескочить дырку.
+            floor: Уже доставленные id не больше этого числа пропускаются.
 
         Returns:
             Сколько сообщений прочитали, сколько легло в Telegram и куда:
@@ -481,6 +492,9 @@ class Bridge:
             [SyncItem(item.id, item.time, item.sender) for item in history],
             HISTORY_IMPORT_LIMIT,
         )
+        chosen = [item for item in chosen if item.message_id > floor]
+        if not chosen:
+            return len(history), 0, "skip:already_delivered"
         cursor = 0
         if track_cursor:
             fresh = await self._repository.get_or_create_chat(
@@ -740,15 +754,11 @@ class Bridge:
         if history_import:
             if await self._repository.has_message_link_in_telegram(
                 row.id,
-                message.id,
+                int(message.id),
                 destination,
             ):
                 await self._note_seen(row.id, message.id, advance_cursor)
-                self._last_target = _delivery_target(
-                    destination,
-                    row.telegram_topic_id,
-                    forum=user.forum_chat_id is not None,
-                )
+                self._last_target = "skip:linked"
                 return True
         else:
             if row.last_sync_message_id is not None and message.id <= row.last_sync_message_id:

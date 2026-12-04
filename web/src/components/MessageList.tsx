@@ -76,13 +76,21 @@ export const MessageList = ({
       {items.map((message, index) => {
         const previous = items[index - 1];
         const showDay =
-          !previous || dayLabel(previous.time) !== dayLabel(message.time);
+          previous === undefined ||
+          dayLabel(previous.time) !== dayLabel(message.time);
+        const follows =
+          previous !== undefined &&
+          !showDay &&
+          previous.own === message.own &&
+          previous.senderId === message.senderId;
         return (
           <Fragment key={message.id}>
             {showDay ? <p className="day">{dayLabel(message.time)}</p> : null}
             <MessageBubble
               message={message}
               group={group}
+              follows={follows}
+              kind={kindOf(message)}
               onReply={onReply}
               onOpenMedia={onOpenMedia}
             />
@@ -115,11 +123,15 @@ export const MessageList = ({
 const MessageBubble = ({
   message,
   group,
+  follows,
+  kind,
   onReply,
   onOpenMedia,
 }: {
   message: ChatMessageInterface;
   group: boolean;
+  follows: boolean;
+  kind: string;
   onReply: (message: ChatMessageInterface) => void;
   onOpenMedia: (
     message: ChatMessageInterface,
@@ -137,12 +149,46 @@ const MessageBubble = ({
     window.clearTimeout(timer.current);
   }
 
+  const shell = shellOf(message);
+  const side = kind === 'service' ? 'service' : message.own ? 'own' : 'in';
+  const place = follows ? 'same' : 'break';
+  if (kind === 'service') {
+    return (
+      <p
+        className={`service ${follows ? 'msg-follow' : 'msg-break'}`}
+        data-kind="service"
+        data-side="service"
+        data-follow={place}
+      >
+        {message.text}
+      </p>
+    );
+  }
+  const timeOnMedia = shell === 'media' && message.text === '';
+  const stamp = (
+    <span className={timeOnMedia ? 'meta on-media' : 'meta'}>
+      {message.edited ? 'изменено · ' : ''}
+      {clockTime(message.time)}
+      {message.own ? (
+        <span className="checks">{message.read ? '✓✓' : '✓'}</span>
+      ) : null}
+    </span>
+  );
+
   return (
     <Bubble
       placement={message.own ? 'end' : 'start'}
       shape="default"
-      variant="filled"
-      rootClassName={message.own ? 'tg-own' : 'tg-in'}
+      variant={shell === 'sticker' ? 'borderless' : 'filled'}
+      rootClassName={`${message.own ? 'tg-own' : 'tg-in'} ${follows ? 'msg-follow' : 'msg-break'}${shell === 'sticker' ? ' tg-sticker' : ''}${shell === 'media' ? ' tg-media' : ''}`}
+      classNames={{
+        content:
+          shell === 'media'
+            ? 'shell-media'
+            : shell === 'sticker'
+              ? 'shell-sticker'
+              : 'shell-text',
+      }}
       content={
         <span className="bubble-body">
           {group && !message.own && message.senderName ? (
@@ -154,13 +200,16 @@ const MessageBubble = ({
               {message.reply.text}
             </span>
           ) : null}
-          {message.attachments.map((attachment, index) => (
-            <AttachmentView
-              key={`${message.id}-${index}`}
-              attachment={attachment}
-              onOpen={() => onOpenMedia(message, attachment)}
-            />
-          ))}
+          <span className={shell === 'media' ? 'media-frame' : 'stack'}>
+            {message.attachments.map((attachment, index) => (
+              <AttachmentView
+                key={`${message.id}-${index}`}
+                attachment={attachment}
+                onOpen={() => onOpenMedia(message, attachment)}
+              />
+            ))}
+            {timeOnMedia ? stamp : null}
+          </span>
           {message.text ? <span className="text">{message.text}</span> : null}
           {message.keyboard?.map((row, rowIndex) => (
             <span className="keys" key={rowIndex}>
@@ -180,31 +229,83 @@ const MessageBubble = ({
               )}
             </span>
           ))}
-          <span className="meta">
-            {message.edited ? 'изменено · ' : ''}
-            {clockTime(message.time)}
-            {message.own ? (
-              <span className="checks">{message.read ? '✓✓' : '✓'}</span>
-            ) : null}
-          </span>
+          {timeOnMedia ? null : stamp}
         </span>
       }
       styles={{
         content: {
-          background: message.own ? 'var(--outgoing)' : 'var(--incoming)',
+          background:
+            shell === 'sticker'
+              ? 'transparent'
+              : message.own
+                ? 'var(--outgoing)'
+                : 'var(--incoming)',
           color: 'var(--text)',
-          borderRadius: message.own
-            ? '16px 16px 6px 16px'
-            : '16px 16px 16px 6px',
-          padding: '6px 8px 4px',
+          borderRadius:
+            shell === 'sticker'
+              ? 0
+              : message.own
+                ? '16px 16px 6px 16px'
+                : '16px 16px 16px 6px',
+          padding: shell === 'text' ? '6px 8px 4px' : 0,
+          minHeight: 0,
+          overflow: 'hidden',
+          boxShadow: shell === 'sticker' ? 'none' : undefined,
         },
       }}
+      data-kind={kind}
+      data-side={side}
+      data-follow={place}
       onPointerDown={press}
       onPointerUp={release}
       onPointerLeave={release}
       onContextMenu={event => event.preventDefault()}
     />
   );
+};
+
+/**
+ * Служебная строка без отправителя, иначе вид первого вложения или текст.
+ *
+ * @param message - Сообщение ленты.
+ * @returns Метка для вёрстки и проверки выравнивания.
+ */
+const kindOf = (message: ChatMessageInterface): string => {
+  if (message.senderId === null && message.attachments.length === 0) {
+    return 'service';
+  }
+  const attachment = message.attachments[0];
+  if (attachment) {
+    return attachment.kind === 'audio' ? 'voice' : attachment.kind;
+  }
+  if (message.reply) {
+    return 'reply';
+  }
+  return 'text';
+};
+
+/**
+ * Текст остаётся в пузыре. Фото и видео — в край, стикер без подложки.
+ *
+ * @param message - Сообщение ленты.
+ * @returns Вид оболочки.
+ */
+const shellOf = (
+  message: ChatMessageInterface,
+): 'text' | 'media' | 'sticker' => {
+  const kinds = message.attachments.map(({ kind }) => kind);
+  if (
+    message.text === '' &&
+    message.reply === null &&
+    kinds.length > 0 &&
+    kinds.every(kind => kind === 'sticker')
+  ) {
+    return 'sticker';
+  }
+  if (kinds.some(kind => kind === 'photo' || kind === 'video')) {
+    return 'media';
+  }
+  return 'text';
 };
 
 /** Вложение внутри пузыря. Файл скачивается, картинка открывается. */

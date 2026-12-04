@@ -64,6 +64,12 @@ class _Repo:
         del chat_row_id, max_message_id, telegram_chat_id
         return self.linked
 
+    async def max_linked_message_id(self, chat_row_id: int, telegram_chat_id: int) -> int | None:
+        del chat_row_id, telegram_chat_id
+        if not self.linked:
+            return None
+        return 10**18
+
 
 def _message(message_id: int, moment: int, sender: int):
     return SimpleNamespace(

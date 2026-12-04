@@ -13,6 +13,14 @@ const photo =
     </svg>`,
   );
 
+const sticker =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48">
+      <circle cx="24" cy="24" r="20" fill="#e53935"/>
+    </svg>`,
+  );
+
 /** Демо-список для ?preview=1, без Telegram и без бэкенда. */
 export function previewBundle(): ChatBundleInterface {
   const now = Date.now();
@@ -75,7 +83,50 @@ export function previewContacts(query: string): ContactInterface[] {
   );
 }
 
-/** Несколько сообщений, чтобы проверить ленту, ответ и просмотр фото. */
+/** Вложение превью. Картинка общая, голос и файл — заглушки. */
+const previewAttachment = (
+  kind: string,
+): ChatMessageInterface['attachments'][number] => ({
+  kind,
+  path:
+    kind === 'sticker'
+      ? sticker
+      : kind === 'file'
+        ? 'data:text/plain,note'
+        : kind === 'voice'
+          ? 'data:audio/wav,voice'
+          : photo,
+  name: kind === 'file' ? 'заметка.txt' : null,
+  width: kind === 'sticker' ? 48 : kind === 'photo' || kind === 'video' ? 640 : null,
+  height: kind === 'sticker' ? 48 : kind === 'photo' || kind === 'video' ? 420 : null,
+  durationMs: kind === 'voice' ? 4_000 : kind === 'video' ? 12_000 : null,
+  lottie: false,
+  wave: kind === 'voice' ? '10,40,20,60,30' : null,
+});
+
+/** Одна строка ленты превью. senderId null — служебное, по центру. */
+const previewLine = (
+  id: number,
+  own: boolean,
+  text: string,
+  attachments: ChatMessageInterface['attachments'] = [],
+  reply: ChatMessageInterface['reply'] = null,
+  senderId: number | null = own ? 1 : 4,
+): ChatMessageInterface => ({
+  id,
+  chatId: 2,
+  senderId,
+  senderName: senderId === null ? null : own ? 'Я' : 'Анна',
+  text,
+  time: 0,
+  own,
+  read: own ? true : null,
+  edited: false,
+  reply,
+  attachments,
+});
+
+/** Лента всех видов сообщений, входящие и исходящие, для проверки вёрстки. */
 export function previewMessages(chatId: number): ChatMessageInterface[] {
   const now = Date.now();
   if (chatId !== 2 && chatId !== 3) {
@@ -98,42 +149,35 @@ export function previewMessages(chatId: number): ChatMessageInterface[] {
       },
     ];
   }
-  return [
-    {
-      id: 10,
-      chatId,
-      senderId: 1,
+  const lines = [
+    previewLine(1, false, 'Анна в сети', [], null, null),
+    previewLine(2, false, 'Привет'),
+    previewLine(3, false, 'Ты где?'),
+    previewLine(4, true, 'Уже выхожу'),
+    previewLine(5, true, 'Минуту'),
+    previewLine(6, false, 'На это', [], {
+      messageId: 4,
+      text: 'Уже выхожу',
       senderName: 'Я',
-      text: 'Ты уже вышла?',
-      time: now - 86_400_000,
-      own: true,
-      read: true,
-      edited: false,
-      reply: null,
-      attachments: [],
-    },
-    {
-      id: 11,
-      chatId,
-      senderId: 4,
+    }),
+    previewLine(7, true, 'Отвечаю', [], {
+      messageId: 2,
+      text: 'Привет',
       senderName: 'Анна',
-      text: 'Буду через десять минут',
-      time: now - 60_000,
-      own: false,
-      read: null,
-      edited: false,
-      reply: { messageId: 10, text: 'Ты уже вышла?', senderName: 'Я' },
-      attachments: [
-        {
-          kind: 'photo',
-          path: photo,
-          name: 'photo.svg',
-          width: 640,
-          height: 420,
-          durationMs: null,
-          lottie: false,
-        },
-      ],
-    },
+    }),
+    previewLine(8, false, '', [previewAttachment('photo')]),
+    previewLine(9, true, '', [previewAttachment('photo')]),
+    previewLine(10, false, '', [previewAttachment('video')]),
+    previewLine(11, true, '', [previewAttachment('video')]),
+    previewLine(12, false, '', [previewAttachment('sticker')]),
+    previewLine(13, true, '', [previewAttachment('sticker')]),
+    previewLine(14, false, '', [previewAttachment('voice')]),
+    previewLine(15, true, '', [previewAttachment('voice')]),
+    previewLine(16, false, '', [previewAttachment('file')]),
+    previewLine(17, true, '', [previewAttachment('file')]),
   ];
+  return lines.map((line, index) => ({
+    ...line,
+    time: now - (lines.length - index) * 60_000,
+  }));
 }
