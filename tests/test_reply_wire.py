@@ -1,4 +1,4 @@
-"""Сериализация link ответа: messageId — int64, в диалоге chatId равен 0."""
+"""Варианты link ответа и лог кадра без текста переписки."""
 
 import asyncio
 import json
@@ -10,13 +10,13 @@ from pymax.api.messages.payloads import ReplyLink, SendMessagePayload, SendMessa
 from pymax.exceptions import ApiError
 
 from app.max_runtime.reply_wire import (
+    apply_reply_variant,
     client_ready,
     fallback_quote,
     link_shape,
     log_inbound_reply,
     log_reply_result,
-    outgoing_reply_link,
-    rewrite_reply_link,
+    reply_link_variant,
     send_message_keeping_text,
 )
 
@@ -38,8 +38,8 @@ def test_pymax_reply_link_starts_as_an_int_without_chat() -> None:
     assert isinstance(payload["message"]["link"]["messageId"], int)
 
 
-def test_group_reply_keeps_an_int_id_and_omits_chat_id() -> None:
-    payload = SendMessagePayload(
+def _reply_payload() -> dict:
+    return SendMessagePayload(
         chat_id=672229340,
         message=SendMessagePayloadMessage(
             text="секрет",
@@ -48,50 +48,63 @@ def test_group_reply_keeps_an_int_id_and_omits_chat_id() -> None:
             attaches=[],
             link=ReplyLink(message_id=_SNOWFLAKE),
         ),
+        notify=True,
     ).to_payload()
-    link = rewrite_reply_link(payload, dialog=False)
-    assert link == outgoing_reply_link(_SNOWFLAKE, dialog=False)
+
+
+def test_native_variant_does_not_touch_the_pymax_frame() -> None:
+    payload = _reply_payload()
+    original = dict(payload["message"]["link"])
+    link = apply_reply_variant(payload, "native")
+    assert link == original
+    assert payload["message"]["link"] == {"type": "REPLY", "messageId": _SNOWFLAKE}
+    assert "link" not in payload
+
+
+def test_no_chat_keeps_an_int_id_inside_message() -> None:
+    payload = _reply_payload()
+    link = apply_reply_variant(payload, "no_chat")
     assert link == {"type": "REPLY", "messageId": _SNOWFLAKE}
     assert isinstance(link["messageId"], int)
-    assert "chatId" not in link
     assert payload["message"]["link"] is link
     assert "link" not in payload
     shape = json.dumps(link_shape(payload), ensure_ascii=False)
     assert "секрет" not in shape
+    assert '"text": "<redacted len=6>"' in shape
+    assert '"elements": []' in shape
     assert '"messageId"' in shape
     assert shape.index('"message"') < shape.index('"link"')
 
 
-def test_dialog_reply_uses_chat_id_zero() -> None:
-    payload = {
-        "userId": 1332044796,
-        "chatId": 672229340,
-        "message": {
-            "text": "секрет",
-            "link": {"type": "REPLY", "messageId": str(_SNOWFLAKE)},
-        },
-    }
-    link = rewrite_reply_link(payload, dialog=True)
-    assert link == {
+def test_chat_variants_and_top_level_link() -> None:
+    dialog = _reply_payload()
+    assert apply_reply_variant(dialog, "chat_dialog") == {
         "type": "REPLY",
         "messageId": _SNOWFLAKE,
-        "chatId": 0,
+        "chatId": 672229340,
     }
-    assert isinstance(link["messageId"], int)
-    assert link["chatId"] == 0
-    assert payload["message"]["link"] is link
-    assert "секрет" not in json.dumps(link_shape(payload), ensure_ascii=False)
-
-
-def test_short_reply_id_stays_an_int() -> None:
-    assert outgoing_reply_link(44, dialog=False) == {"type": "REPLY", "messageId": 44}
-    assert outgoing_reply_link(44, dialog=True)["chatId"] == 0
+    zero = _reply_payload()
+    assert apply_reply_variant(zero, "chat0")["chatId"] == 0
+    string_id = _reply_payload()
+    assert apply_reply_variant(string_id, "msgid_str")["messageId"] == str(_SNOWFLAKE)
+    topped = _reply_payload()
+    link = apply_reply_variant(topped, "top")
+    assert link == {"type": "REPLY", "messageId": _SNOWFLAKE}
+    assert "link" not in topped["message"]
+    assert topped["link"] is link
 
 
 def test_forward_link_is_not_rewritten() -> None:
     payload = {"chatId": 1, "message": {"link": {"type": "FORWARD", "messageId": "9"}}}
-    assert rewrite_reply_link(payload) is None
+    assert apply_reply_variant(payload, "no_chat") is None
     assert payload["message"]["link"]["messageId"] == "9"
+
+
+def test_unknown_variant_name_falls_back_to_native(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAX_REPLY_LINK_VARIANT", "nope")
+    assert reply_link_variant() == "native"
+    monkeypatch.setenv("MAX_REPLY_LINK_VARIANT", "no_chat")
+    assert reply_link_variant() == "no_chat"
 
 
 def test_inbound_reply_link_is_logged_without_text(caplog: pytest.LogCaptureFixture) -> None:
