@@ -766,18 +766,23 @@ class Bridge:
         advance_cursor: bool = True,
         history_import: bool = False,
         force_silent: bool = False,
+        origin: str | None = None,
     ) -> bool:
         """Кладёт входящее сообщение MAX в тему форума.
 
         Args:
             account_id: max_account.id.
             client: Клиент, из которого пришло событие.
-            message: Сообщение PyMax.
+            message: Сообщение PyMax. id чата, сообщения и отправителя
+                могут прийти числом или десятичной строкой.
             advance_cursor: False на догоне: курсор двигает вызывающий код,
                 чтобы не перескочить ещё не отправленное.
             history_import: Это хвост истории. Свои сообщения не выбрасываются,
                 а помечаются префиксом. Повторно в тот же чат Telegram не шлётся.
             force_silent: Без звука, даже если у темы звук включён.
+            origin: ``webapp``, если сообщение только что ушло из Mini App.
+                Успешная доставка в тему пишется как reason=webapp_own.
+                Без привязанной группы своё сообщение не уведомляет.
 
         Returns:
             True, если сообщение закрыто: ушло в Telegram, уже было там,
@@ -785,20 +790,27 @@ class Bridge:
         """
         self._last_target = "skip:no_chat_id"
         live = not history_import
-        if message.chat_id is None:
-            log.warning(self._tag, "у сообщения нет чата", f"max_message={message.id}")
+        max_chat_id = _stick_int(message, "chat_id")
+        max_id = _stick_int(message, "id")
+        _stick_int(message, "sender")
+        if max_chat_id is None:
+            log.warning(self._tag, "у сообщения нет чата", f"max_message={max_id}")
             self._log_live(message, "skipped", "no_chat", live=live)
             return True
-        chat = await chat_for_incoming(client, message.chat_id)
+        if max_id is None:
+            log.warning(self._tag, "у сообщения нет id", f"chat={max_chat_id}")
+            self._log_live(message, "skipped", "no_id", live=live)
+            return True
+        chat = await chat_for_incoming(client, max_chat_id)
         title = (
             await self._titled(client, chat)
             if chat is not None
-            else resolve_chat_title(None, None, message.chat_id)
+            else resolve_chat_title(None, None, max_chat_id)
         )
         chat_type = _chat_type(chat) if chat is not None else None
         row = await self._repository.get_or_create_chat(
             account_id,
-            message.chat_id,
+            max_chat_id,
             title,
             chat_type,
         )
@@ -807,26 +819,30 @@ class Bridge:
             self._log_live(message, "skipped", "no_user", live=live)
             return False
         destination = user.forum_chat_id if user.forum_chat_id is not None else user.telegram_id
-        own = message.sender is not None and message.sender == _own_id(client)
+        sender_id = _max_int(getattr(message, "sender", None))
+        me = _max_int(_own_id(client))
+        own = sender_id is not None and sender_id == me
+        if origin == "webapp":
+            own = True
         if history_import:
             if await self._repository.has_message_link_in_telegram(
                 row.id,
-                int(message.id),
+                max_id,
                 destination,
             ):
-                await self._note_seen(row.id, message.id, advance_cursor)
+                await self._note_seen(row.id, max_id, advance_cursor)
                 self._last_target = "skip:linked"
                 return True
         else:
             # Курсор не заменяет пару id: сообщение новее курсора и сообщение,
             # которое курсор уже перескочил, но в тему не клал, оба идут в Telegram.
-            if await self._repository.has_message_link(row.id, message.id):
-                await self._note_seen(row.id, message.id, advance_cursor)
+            if await self._repository.has_message_link(row.id, max_id):
+                await self._note_seen(row.id, max_id, advance_cursor)
                 self._last_target = "skip:linked"
                 self._log_live(message, "skipped", "linked", live=live)
                 return True
             if own and self._is_echo(message):
-                await self._note_seen(row.id, message.id, advance_cursor)
+                await self._note_seen(row.id, max_id, advance_cursor)
                 self._last_target = "skip:echo"
                 self._log_live(message, "skipped", "echo", live=live)
                 return True
@@ -853,7 +869,7 @@ class Bridge:
             self._log_live(message, decision, reason, live=live)
             return delivered
         if not body and not _file_attaches(message):
-            await self._note_seen(row.id, message.id, advance_cursor)
+            await self._note_seen(row.id, max_id, advance_cursor)
             self._last_target = "skip:empty"
             self._log_live(message, "skipped", "empty", live=live)
             return True
@@ -870,7 +886,7 @@ class Bridge:
                 quote=quote,
             )
         except Exception as error:
-            log.error(self._tag, "не ушло в Telegram", f"max_message={message.id}", error)
+            log.error(self._tag, "не ушло в Telegram", f"max_message={max_id}", error)
             self._last_target = "skip:telegram"
             self._log_live(message, "skipped", "telegram", live=live)
             return False
@@ -887,14 +903,20 @@ class Bridge:
         )
         await self._repository.add_message_links(
             row.id,
-            message.id,
+            max_id,
             chat_id,
             message_ids,
             MessageDirection.INCOMING,
         )
-        await self._note_seen(row.id, message.id, advance_cursor)
+        await self._note_seen(row.id, max_id, advance_cursor)
         await self._refill_new_topic(account_id, client, row, _own_id(client))
-        self._log_live(message, "delivered", "forum" if in_forum else "dm", live=live)
+        if origin == "webapp" and in_forum:
+            delivered_reason = "webapp_own"
+        elif in_forum:
+            delivered_reason = "forum"
+        else:
+            delivered_reason = "dm"
+        self._log_live(message, "delivered", delivered_reason, live=live)
         return True
 
     async def _note_seen(self, chat_row_id: int, message_id: int, advance_cursor: bool) -> None:
@@ -905,8 +927,12 @@ class Bridge:
             message_id: id сообщения MAX.
             advance_cursor: False, пока догон сам собирает непрерывную цепочку.
         """
-        if advance_cursor:
-            await self._repository.mark_seen(chat_row_id, message_id)
+        if not advance_cursor:
+            return
+        number = _max_int(message_id)
+        if number is None:
+            return
+        await self._repository.mark_seen(chat_row_id, number)
 
     def _log_live(self, message: object, decision: str, reason: str, *, live: bool) -> None:
         """Пишет решение по живому событию. Импорт истории сюда не входит.
@@ -1062,7 +1088,8 @@ class Bridge:
                 attachments=[attachment] if attachment is not None else None,
                 quote=_telegram_reply_quote(message) if reply_to is not None else None,
             )
-            self.remember_outgoing(max_chat_id, int(sent.id))
+            sent_id = int(sent.id)
+            self.remember_outgoing(max_chat_id, sent_id)
         except Exception as error:
             log.error(self._tag, "не ушло в MAX", f"telegram_message={message.message_id}", error)
             await message.answer("Не получилось отправить в MAX. Попробуйте ещё раз.")
@@ -1072,12 +1099,12 @@ class Bridge:
                 self._cache.remove(path)
         await self._repository.add_message_links(
             row.id,
-            sent.id,
+            sent_id,
             message.chat.id,
             [message.message_id],
             MessageDirection.OUTGOING,
         )
-        await self._repository.mark_seen(row.id, sent.id)
+        await self._repository.mark_seen(row.id, sent_id)
 
     async def forward_telegram_edit(
         self,
@@ -1215,9 +1242,10 @@ class Bridge:
             self._last_target = "skip:telegram"
             return False
         self._last_target = f"dm:{user.telegram_id}"
+        linked = _max_int(getattr(message, "id", None))
         await self._repository.add_message_links(
             row.id,
-            message.id,
+            linked if linked is not None else message.id,
             user.telegram_id,
             [sent.message_id],
             MessageDirection.INCOMING,
@@ -2113,6 +2141,47 @@ def _target(
     if caption:
         payload["caption"] = caption
     return payload
+
+
+def _max_int(value: object) -> int | None:
+    """Целое id MAX. Строка и int — одно значение, в том числе длиннее 2^53.
+
+    Args:
+        value: id из кадра, ответа отправки или события.
+
+    Returns:
+        Точный int или None.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
+            return int(text)
+    return None
+
+
+def _stick_int(message: object, field: str) -> int | None:
+    """Кладёт int в поле сообщения, если там была десятичная строка.
+
+    Args:
+        message: Сообщение MAX.
+        field: id, chat_id или sender.
+
+    Returns:
+        int или None, если поля нет или это не число.
+    """
+    number = _max_int(getattr(message, field, None))
+    if number is None:
+        return None
+    if getattr(message, field, None) is not number:
+        try:
+            setattr(message, field, number)
+        except Exception:
+            return number
+    return number
 
 
 def _own_id(client: Client) -> int | None:

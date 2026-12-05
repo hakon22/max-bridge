@@ -68,6 +68,7 @@ class MiniAppService:
         """
         self._repository = repository
         self._manager = manager
+        self._bridge = bridge
         self._hub = hub
         self._cache = cache
         self._profiles = ProfileRefresher(bridge, hub)
@@ -221,6 +222,9 @@ class MiniAppService:
     ) -> dict:
         """Отправляет текст, файлы или голосовое в чат MAX.
 
+        Когда MAX вернул сообщение, копия кладётся в тему форума тем же
+        путём, что и своё из официального клиента. Сбой темы не отменяет ответ.
+
         Args:
             telegram_id: Кто пишет.
             chat_id: Куда.
@@ -260,11 +264,38 @@ class MiniAppService:
                         sent.chat_id = chat_id
                     except Exception:
                         pass
+                await self._publish_own(run, sent)
                 chat = _find_chat(run.client, chat_id)
                 return present_message(sent, run.client, chat)
         finally:
             for path in paths:
                 self._cache.remove(path)
+
+    async def _publish_own(self, run: object, message: object) -> None:
+        """Кладёт своё сообщение из Mini App в тему. Ошибка темы остаётся в логе.
+
+        MAX не присылает opcode 128 той сессии, которая отправила сообщение,
+        поэтому живой мост его не видит. Пара id пишется здесь же: позднее эхо,
+        живая синхронизация и догон при старте не кладут копию второй раз.
+        Сообщение из самой темы сюда не попадает.
+
+        Args:
+            run: Прогон с аккаунтом и клиентом.
+            message: То, что вернул MAX.
+        """
+        bridge = self._bridge
+        if bridge is None:
+            return
+        account_id = getattr(run, "account_id", None)
+        if not isinstance(account_id, int):
+            return
+        publish = getattr(bridge, "forward_max_message", None)
+        if publish is None:
+            return
+        try:
+            await publish(account_id, run.client, message, origin="webapp")
+        except Exception as error:
+            log.error(self._tag, "своё сообщение не легло в тему", error)
 
     async def mark_read(self, telegram_id: int, chat_id: int, message_id: int) -> dict:
         """Ставит отметку прочтения, если клиент это умеет.

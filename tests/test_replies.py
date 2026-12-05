@@ -1,6 +1,7 @@
 """Ответы: пара id в обе стороны, цитата и reply_to PyMax."""
 
 import asyncio
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -522,3 +523,189 @@ async def test_mini_app_reply_rejection_keeps_the_text(tmp_path) -> None:
     body = await service.send(5, 100, "ответ", 4, [], None, None)
     assert calls == [("ответ", 4), ("↩ Аня: было\nответ", None)]
     assert body["text"].startswith("↩ Аня: было")
+
+
+_SNOW = 117729962288508103
+
+
+class _Upload:
+    """Файл формы без FastAPI."""
+
+    def __init__(self, name: str, mime: str, payload: bytes) -> None:
+        self.filename = name
+        self.content_type = mime
+        self._payload = payload
+
+    async def read(self) -> bytes:
+        return self._payload
+
+
+def _desk(bridge: Bridge, client: object, tmp_path) -> MiniAppService:
+    """Mini App на живом мосте. account_id есть, как у настоящего прогона."""
+
+    class Run:
+        def __init__(self) -> None:
+            self.lock = asyncio.Lock()
+            self.client = client
+            self.account_id = 1
+
+    class Manager:
+        def ready_run(self, telegram_id: int):
+            del telegram_id
+            return Run()
+
+    return MiniAppService(None, Manager(), bridge, None, MediaCache(str(tmp_path)))
+
+
+def _sender(returned: object):
+    """Клиент, который отдаёт уже принятое MAX сообщение."""
+
+    client = _client()
+
+    async def send_message(chat_id, text=None, reply_to=None, attachments=None):
+        del chat_id, text, reply_to, attachments
+        return returned
+
+    client.send_message = send_message
+    client.is_connected = True
+    return client
+
+
+async def test_mini_app_send_lands_in_the_topic_and_is_not_repeated(
+    tmp_path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Ответ opcode 64 сам кладётся в тему. Повторный кадр и догон не дублируют."""
+    caplog.set_level(logging.INFO, logger="max_bridge")
+    bridge, links, bot = _bridge()
+    sent = _message(str(_SNOW), "привет", sender=str(7))
+    sent.chat_id = str(100)
+    client = _sender(sent)
+    service = _desk(bridge, client, tmp_path)
+    body = await service.send(5, 100, "привет", None, [], None, None)
+    assert body["id"] == str(_SNOW)
+    assert body["own"] is True
+    assert len(bot.sent) == 1
+    assert bot.sent[0]["text"] == "Вы:\nпривет"
+    assert bot.sent[0]["chat_id"] == -100
+    assert bot.sent[0]["message_thread_id"] == 17
+    assert "reply_parameters" not in bot.sent[0]
+    assert links.pairs[-1][0] == _SNOW
+    assert type(links.pairs[-1][0]) is int
+    assert links.pairs[-1][3] == MessageDirection.INCOMING
+    assert (
+        "[Bridge] событие decision=delivered reason=webapp_own "
+        f"chat=100 max_message={_SNOW} target=forum:-100:thread=17"
+    ) in caplog.text
+    echo = _message(_SNOW, "привет", sender=7)
+    assert await bridge.forward_max_message(1, client, echo) is True
+    assert (
+        await bridge.forward_max_message(
+            1,
+            client,
+            _message(str(_SNOW), "привет", sender="7"),
+            history_import=True,
+        )
+        is True
+    )
+    assert len(bot.sent) == 1
+
+
+async def test_mini_app_reply_uses_reply_parameters_when_the_target_is_paired(tmp_path) -> None:
+    bridge, links, bot = _bridge()
+    links.pairs.append((30, -100, 700, MessageDirection.OUTGOING))
+    link = _reply(30, "я написал", sender=7)
+    link.message.id = str(30)
+    returned = _message(51, "ответ", sender=7, link=link)
+    service = _desk(bridge, _sender(returned), tmp_path)
+    await service.send(5, 100, "ответ", 30, [], None, None)
+    assert bot.sent[0]["text"] == "Вы:\nответ"
+    assert bot.sent[0]["reply_parameters"].message_id == 700
+    assert "↩" not in bot.sent[0]["text"]
+
+
+async def test_mini_app_reply_without_a_pair_keeps_the_quote(tmp_path) -> None:
+    bridge, _links, bot = _bridge()
+    returned = _message(52, "ответ", sender=7, link=_reply(99, "было давно", sender=8))
+    service = _desk(bridge, _sender(returned), tmp_path)
+    await service.send(5, 100, "ответ", 99, [], None, None)
+    assert "reply_parameters" not in bot.sent[0]
+    text = bot.sent[0]["text"]
+    assert text.startswith("↩ Аня: было давно")
+    assert "Вы:" in text
+    assert text.endswith("ответ")
+
+
+async def test_mini_app_file_and_voice_also_land_in_the_topic(tmp_path) -> None:
+    """Текст, файл и голосовое проходят одной отправкой и попадают в тему."""
+    bridge, _links, bot = _bridge()
+    seen: dict = {}
+
+    client = _client()
+
+    async def send_message(chat_id, text=None, reply_to=None, attachments=None):
+        del chat_id, reply_to
+        seen["text"] = text
+        seen["count"] = len(attachments or [])
+        return _message(60, text or "", sender=7)
+
+    client.send_message = send_message
+    client.is_connected = True
+    service = _desk(bridge, client, tmp_path)
+    upload = _Upload("shot.png", "image/png", b"\x89PNG\r\n\x1a\nxxxx")
+    voice = _Upload("voice.ogg", "audio/ogg", b"OggSbody")
+    body = await service.send(5, 100, "смотри", None, [upload], voice, 1200)
+    assert body["text"] == "смотри"
+    assert seen["text"] == "смотри"
+    assert seen["count"] == 2
+    assert bot.sent[0]["text"] == "Вы:\nсмотри"
+    assert bot.sent[0]["message_thread_id"] == 17
+
+
+async def test_mini_app_stays_quiet_when_no_forum_is_bound(tmp_path) -> None:
+    class Quiet(_Links):
+        async def get_user_by_id(self, user_id):
+            del user_id
+            return SimpleNamespace(id=3, forum_chat_id=None, telegram_id=5)
+
+    bridge, links, bot = _bridge(Quiet())
+    service = _desk(bridge, _sender(_message(40, "тихо", sender=7)), tmp_path)
+    body = await service.send(5, 100, "тихо", None, [], None, None)
+    assert body["text"] == "тихо"
+    assert bot.sent == []
+    assert links.pairs == []
+    assert links.row.last_sync_message_id == 40
+
+
+async def test_topic_delivery_failure_does_not_fail_the_mini_app_send(tmp_path) -> None:
+    bridge, links, bot = _bridge()
+
+    async def broken(**kwargs):
+        del kwargs
+        raise RuntimeError("telegram down")
+
+    bot.send_message = broken
+    service = _desk(bridge, _sender(_message(61, "привет", sender=7)), tmp_path)
+    body = await service.send(5, 100, "привет", None, [], None, None)
+    assert body["id"] == "61"
+    assert body["text"] == "привет"
+    assert links.pairs == []
+
+
+async def test_message_from_the_topic_is_not_posted_back() -> None:
+    """Ответ из темы уже лежит в Telegram. Эхо и строковый id его не копируют."""
+    bridge, links, bot = _bridge()
+
+    class Client:
+        async def send_message(self, chat_id, text=None, reply_to=None, attachments=None):
+            del chat_id, text, reply_to, attachments
+            return SimpleNamespace(id=str(41))
+
+    await bridge.forward_telegram_message(Client(), 1, 100, _telegram(900, "из темы", None))
+    assert bot.sent == []
+    assert links.pairs[-1][0] == 41
+    assert type(links.pairs[-1][0]) is int
+    assert links.pairs[-1][3] == MessageDirection.OUTGOING
+    echo = _message(str(41), "из темы", sender=str(7))
+    assert await bridge.forward_max_message(1, _client(), echo) is True
+    assert bot.sent == []
