@@ -5,6 +5,7 @@ from fastapi.responses import FileResponse
 
 from app.webapp.auth import WebAppAuthError, read_init_data, viewer_from_init_data
 from app.webapp.cache import browser_audio
+from app.webapp.link_service import LinkServiceError, WebAppLinkService
 from app.webapp.service import WebAppError, media_type_of
 
 
@@ -22,6 +23,114 @@ def register_webapp(api_router: APIRouter) -> None:
     api_router.add_api_route("/api/chats/{chat_id}/read", mark_read, methods=["POST"])
     api_router.add_api_route("/api/avatars/{kind}/{entity_id}", avatar, methods=["GET"])
     api_router.add_api_route("/api/media/{chat_id}/{message_id}/{index}", media, methods=["GET"])
+    api_router.add_api_route("/api/auth/max/status", max_auth_status, methods=["GET"])
+    api_router.add_api_route("/api/auth/max/start", max_auth_start, methods=["POST"])
+    api_router.add_api_route("/api/auth/max/code", max_auth_code, methods=["POST"])
+    api_router.add_api_route("/api/auth/max/password", max_auth_password, methods=["POST"])
+    api_router.add_api_route("/api/auth/max/cancel", max_auth_cancel, methods=["POST"])
+    api_router.add_api_route("/api/auth/max/unlink", max_auth_unlink, methods=["POST"])
+
+
+async def max_auth_status(request: Request) -> dict:
+    """Шаг входа MAX и признак привязки.
+
+    Args:
+        request: initData.
+
+    Returns:
+        linked, step и прочие поля.
+    """
+    viewer = await _viewer(request)
+    service = _link_service(request)
+    return await service.status(viewer.telegram_id)
+
+
+async def max_auth_start(request: Request) -> dict:
+    """Запрашивает SMS на номер.
+
+    Args:
+        request: JSON с phone.
+
+    Returns:
+        step code.
+    """
+    viewer = await _viewer(request)
+    service = _link_service(request)
+    body = await request.json()
+    phone = body.get("phone")
+    try:
+        return await service.start(viewer.telegram_id, str(phone or ""))
+    except LinkServiceError as error:
+        raise HTTPException(status_code=error.status, detail=error.detail) from error
+
+
+async def max_auth_code(request: Request) -> dict:
+    """Передаёт SMS-код в PyMax.
+
+    Args:
+        request: JSON с code.
+
+    Returns:
+        ok.
+    """
+    viewer = await _viewer(request)
+    service = _link_service(request)
+    body = await request.json()
+    code = str(body.get("code") or "")
+    try:
+        return service.submit_code(viewer.telegram_id, code)
+    except LinkServiceError as error:
+        raise HTTPException(status_code=error.status, detail=error.detail) from error
+
+
+async def max_auth_password(request: Request) -> dict:
+    """Передаёт пароль 2FA.
+
+    Args:
+        request: JSON с password.
+
+    Returns:
+        ok.
+    """
+    viewer = await _viewer(request)
+    service = _link_service(request)
+    body = await request.json()
+    password = str(body.get("password") or "")
+    try:
+        return service.submit_password(viewer.telegram_id, password)
+    except LinkServiceError as error:
+        raise HTTPException(status_code=error.status, detail=error.detail) from error
+
+
+async def max_auth_cancel(request: Request) -> dict:
+    """Отменяет незавершённый вход.
+
+    Args:
+        request: initData.
+
+    Returns:
+        ok.
+    """
+    viewer = await _viewer(request)
+    service = _link_service(request)
+    return await service.cancel(viewer.telegram_id)
+
+
+async def max_auth_unlink(request: Request) -> dict:
+    """Отвязывает MAX.
+
+    Args:
+        request: initData.
+
+    Returns:
+        ok.
+    """
+    viewer = await _viewer(request)
+    service = _link_service(request)
+    try:
+        return await service.unlink(viewer.telegram_id)
+    except LinkServiceError as error:
+        raise HTTPException(status_code=error.status, detail=error.detail) from error
 
 
 async def chat_list(
@@ -254,6 +363,24 @@ async def _viewer(request: Request):
         return await viewer_from_init_data(read_init_data(request), settings, repository)
     except WebAppAuthError as error:
         raise HTTPException(status_code=error.status, detail=error.detail) from error
+
+
+def _link_service(request: Request) -> WebAppLinkService:
+    """Сервис входа MAX из Mini App.
+
+    Args:
+        request: HTTP.
+
+    Returns:
+        WebAppLinkService.
+
+    Raises:
+        HTTPException: 503.
+    """
+    service = getattr(request.app.state, "link", None)
+    if service is None:
+        raise HTTPException(status_code=503, detail="not ready")
+    return service
 
 
 def _service(request: Request):

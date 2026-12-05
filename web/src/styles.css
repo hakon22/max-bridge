@@ -783,6 +783,113 @@ button {
   padding: 8px 12px;
 }
 
+.login-screen {
+  background: var(--bg);
+}
+
+.login-topbar {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.login-heading h1 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.login-sub {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: var(--hint);
+}
+
+.login-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px calc(16px + var(--safe-right)) 24px calc(16px + var(--safe-left));
+}
+
+.login-lead {
+  margin: 0 0 16px;
+  color: var(--hint);
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.login-phone {
+  padding: 0;
+}
+
+.login-phone .PhoneInput {
+  flex: 1;
+}
+
+.login-otp {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  align-items: center;
+}
+
+.login-otp .ant-otp {
+  justify-content: center;
+}
+
+.login-link {
+  color: var(--button);
+  font-size: 15px;
+  padding: 4px 0;
+}
+
+.login-link:disabled {
+  opacity: 0.5;
+}
+
+.login-password {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.login-password-input {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--secondary);
+  padding: 14px 16px;
+  font-size: 17px;
+}
+
+.login-hint {
+  margin: 0;
+  color: var(--hint);
+  font-size: 14px;
+}
+
+.login-spinner {
+  display: flex;
+  justify-content: center;
+  margin-top: 20px;
+}
+
+.login-error {
+  margin-top: 16px;
+}
+
+.login-fallback {
+  margin: 0 calc(16px + var(--safe-right)) calc(12px + var(--safe-bottom))
+    calc(16px + var(--safe-left));
+  border-radius: 14px;
+  padding: 14px 16px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.login-fallback:disabled {
+  opacity: 0.45;
+}
+
 .chat-conversations {
   background: transparent;
 }

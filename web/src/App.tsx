@@ -4,6 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 
 import { ApiError, api, gateText, setInitData } from '@/api';
 import { flushClientLog } from '@/clientLog';
+import { LoginScreen } from '@/components/LoginScreen';
 import { MediaViewer } from '@/components/MediaViewer';
 import { NewChat } from '@/components/NewChat';
 import { useSocket } from '@/hooks/useSocket';
@@ -112,7 +113,7 @@ const postSession = (initData: string): Promise<{ linked: boolean; }> =>
 
 /** Mini App: список чатов и переписка своего MAX. */
 export const App = () => {
-  const [phase, setPhase] = useState<'boot' | 'gate' | 'ready'>('boot');
+  const [phase, setPhase] = useState<'boot' | 'gate' | 'login' | 'ready'>('boot');
   const [gate, setGate] = useState('');
   const [bundle, setBundle] = useState<ChatBundleInterface | null>(null);
   const [desk, setDesk] = useState<LiveStateInterface>({
@@ -169,8 +170,7 @@ export const App = () => {
           return;
         }
         if (!session.linked || !session.list) {
-          setGate('Привяжите MAX командой /link в боте.');
-          setPhase('gate');
+          setPhase('login');
           return;
         }
         setBundle(session.list);
@@ -201,6 +201,15 @@ export const App = () => {
       window.visualViewport?.removeEventListener('resize', fit);
       window.visualViewport?.removeEventListener('scroll', fit);
     };
+  }, []);
+
+  /** После входа в MAX загружает список чатов. */
+  const finishLogin = useCallback(async () => {
+    const list = await api<ChatBundleInterface>('/api/chats');
+    setBundle(list);
+    setDesk({ chats: list.chats, threads: {} });
+    setPhase('ready');
+    setGate('');
   }, []);
 
   const refreshList = useCallback(async (force: boolean) => {
@@ -418,8 +427,18 @@ export const App = () => {
   if (phase === 'boot') {
     return <p className="gate">Открываю чаты…</p>;
   }
-  if (phase === 'gate' || !bundle) {
+  if (phase === 'gate') {
     return <p className="gate">{gate}</p>;
+  }
+  if (phase === 'login' || !bundle) {
+    return (
+      <ConfigProvider locale={ruRU} theme={antdTheme(colors)}>
+        <LoginScreen
+          colors={colors}
+          onLinked={finishLogin}
+        />
+      </ConfigProvider>
+    );
   }
 
   return (

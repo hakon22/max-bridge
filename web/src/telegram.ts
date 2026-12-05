@@ -36,6 +36,20 @@ interface TelegramWebAppInterface {
     onClick: (handler: () => void) => void;
     offClick: (handler: () => void) => void;
   };
+  MainButton: {
+    text: string;
+    isVisible: boolean;
+    isActive: boolean;
+    show: () => void;
+    hide: () => void;
+    enable: () => void;
+    disable: () => void;
+    setText: (text: string) => void;
+    onClick: (handler: () => void) => void;
+    offClick: (handler: () => void) => void;
+    showProgress: (leaveActive?: boolean) => void;
+    hideProgress: () => void;
+  };
 }
 
 declare global {
@@ -213,7 +227,7 @@ function writeInsets(name: string, inset: InsetsInterface | undefined): void {
 
 /** Короткий тактильный отклик. Вне Telegram ничего не делает. */
 export function haptic(
-  kind: 'light' | 'medium' | 'success' | 'selection',
+  kind: 'light' | 'medium' | 'success' | 'selection' | 'error',
 ): void {
   const feedback = telegramApp()?.HapticFeedback;
   if (!feedback) {
@@ -223,6 +237,8 @@ export function haptic(
     feedback.selectionChanged();
   } else if (kind === 'success') {
     feedback.notificationOccurred('success');
+  } else if (kind === 'error') {
+    feedback.notificationOccurred('error');
   } else {
     feedback.impactOccurred(kind);
   }
@@ -232,6 +248,34 @@ export function haptic(
  * Показывает системную кнопку «назад» и вызывает handler.
  * Возвращает функцию, которая кнопку прячет.
  */
+/**
+ * Показывает главную кнопку Telegram и вешает обработчик.
+ * Возвращает функцию, которая кнопку прячет.
+ */
+export function bindMainButton(
+  text: string,
+  handler: (() => void) | null,
+  active: boolean,
+): () => void {
+  const button = telegramApp()?.MainButton;
+  if (!button || !handler || !text) {
+    return () => undefined;
+  }
+  button.setText(text);
+  button.onClick(handler);
+  if (active) {
+    button.enable();
+  } else {
+    button.disable();
+  }
+  button.show();
+  return () => {
+    button.offClick(handler);
+    button.hide();
+    button.hideProgress();
+  };
+}
+
 export function bindBack(handler: (() => void) | null): () => void {
   const button = telegramApp()?.BackButton;
   if (!button || !handler) {
