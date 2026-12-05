@@ -18,6 +18,7 @@ def register_webapp(api_router: APIRouter) -> None:
     api_router.add_api_route("/api/contacts", contact_list, methods=["GET"])
     api_router.add_api_route("/api/chats/open", open_chat, methods=["POST"])
     api_router.add_api_route("/api/chats", chat_list, methods=["GET"])
+    api_router.add_api_route("/api/chats/{chat_id}/presence", chat_presence, methods=["GET"])
     api_router.add_api_route("/api/chats/{chat_id}/messages", chat_messages, methods=["GET"])
     api_router.add_api_route("/api/chats/{chat_id}/messages", post_message, methods=["POST"])
     api_router.add_api_route("/api/chats/{chat_id}/read", mark_read, methods=["POST"])
@@ -195,6 +196,24 @@ async def open_chat(request: Request) -> dict:
             phone=str(phone) if phone else None,
             user_id=user_id,
         )
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def chat_presence(chat_id: int, request: Request) -> dict:
+    """Статус присутствия собеседника в личном диалоге.
+
+    Args:
+        chat_id: Чат MAX.
+        request: Запрос с initData.
+
+    Returns:
+        online, seenMs, hidden.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    try:
+        return await service.dialog_presence(viewer.telegram_id, chat_id)
     except WebAppError as error:
         raise _http(error) from error
 

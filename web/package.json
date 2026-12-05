@@ -6,7 +6,7 @@
     "dev": "vite --host 0.0.0.0 --port 3021 --strictPort",
     "build": "npm test && tsc --noEmit && vite build",
     "lint": "eslint src vite.config.ts",
-    "test": "node --experimental-strip-types --import ./scripts/register-alias.mjs --test scripts/reply.test.ts scripts/store.test.ts scripts/threadBelowCount.test.ts",
+    "test": "node --experimental-strip-types --import ./scripts/register-alias.mjs --test scripts/reply.test.ts scripts/store.test.ts scripts/threadBelowCount.test.ts scripts/presenceLabel.test.ts",
     "test:align": "node scripts/alignment.mjs",
     "preview": "vite preview --host 0.0.0.0 --port 3021 --strictPort"
   },

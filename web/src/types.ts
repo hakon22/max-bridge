@@ -19,6 +19,14 @@ export interface FolderInterface {
   chatIds: string[] | null;
 }
 
+/** Присутствие собеседника в личном диалоге. */
+export interface PeerPresenceInterface {
+  userId: string;
+  online: boolean;
+  seenMs: number | null;
+  hidden: boolean;
+}
+
 /** Строка списка чатов. */
 export interface ChatSummaryInterface {
   id: string;
@@ -137,4 +145,12 @@ export type LiveEvent =
       title: string;
       hasAvatar: boolean;
       avatarVersion: string;
+    }
+  | {
+      type: 'presence';
+      chatId: string;
+      userId: string;
+      online: boolean;
+      seenMs: number | null;
+      hidden: boolean;
     };
