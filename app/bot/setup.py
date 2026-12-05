@@ -76,8 +76,8 @@ async def setup_bot_commands(bot: Bot, settings: Settings) -> None:
         [
             *common,
             BotCommand(command="whitelist", description="Белый список"),
-            BotCommand(command="allow", description="Добавить Telegram ID"),
-            BotCommand(command="deny", description="Убрать Telegram ID"),
+            BotCommand(command="allow", description="Добавить ID или @username"),
+            BotCommand(command="deny", description="Убрать ID или @username"),
         ],
         scope=BotCommandScopeChat(chat_id=settings.telegram_admin_id),
     )
