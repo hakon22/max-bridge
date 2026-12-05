@@ -131,6 +131,7 @@ class Bridge:
         self._last_target = "-"
         self._topic_names: dict[tuple[int, int], str] = {}
         self._echo_ids: set[tuple[int, int]] = set()
+        self._sent_listener = None
         self._pending_refill: set[int] = set()
         self._importing = 0
         self._cached_username: str | None = None
@@ -1036,6 +1037,48 @@ class Bridge:
         """
         self._echo_ids.add((int(chat_id), int(message_id)))
 
+    def attach_sent(self, listener) -> None:
+        """Куда отдавать сообщение из ответа opcode 64.
+
+        Слушатель один: Mini App. Повторный вызов заменяет предыдущего.
+        Без слушателя отправка в MAX и тема форума работают как раньше.
+
+        Args:
+            listener: Корутина ``(account_id, client, message, origin, kind)``.
+        """
+        self._sent_listener = listener
+
+    async def publish_sent(
+        self,
+        account_id: int,
+        client: object,
+        message: object,
+        *,
+        origin: str,
+        kind: str = "message",
+    ) -> None:
+        """Отдаёт свою отправку в Mini App. Сбой ленты не отменяет доставку в MAX.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент, который отправил сообщение.
+            message: Ответ opcode 64.
+            origin: Откуда ушло: topic_own, topic_edit или другое имя пути.
+            kind: message или edit.
+        """
+        listener = self._sent_listener
+        if listener is None:
+            return
+        try:
+            await listener(account_id, client, message, origin, kind)
+        except Exception as error:
+            log.error(
+                self._tag,
+                "Mini App не приняла свою отправку",
+                f"reason={origin}",
+                error,
+            )
+
     def _is_echo(self, message: MaxMessage) -> bool:
         """Это ответ MAX на отправку из темы, а не новое своё сообщение.
 
@@ -1105,6 +1148,8 @@ class Bridge:
             MessageDirection.OUTGOING,
         )
         await self._repository.mark_seen(row.id, sent_id)
+        _bind_sent_chat(sent, max_chat_id)
+        await self.publish_sent(account_id, client, sent, origin="topic_own")
 
     async def forward_telegram_edit(
         self,
@@ -1129,9 +1174,24 @@ class Bridge:
         if row is None:
             return
         try:
-            await client.edit_message(row.max_chat_id, int(link.max_message_id), text=text)
+            edited = await client.edit_message(
+                row.max_chat_id,
+                int(link.max_message_id),
+                text=text,
+            )
         except Exception as error:
             log.warning(self._tag, "MAX не принял правку", error)
+            return
+        if edited is None or getattr(edited, "id", None) is None:
+            return
+        _bind_sent_chat(edited, row.max_chat_id)
+        await self.publish_sent(
+            account_id,
+            client,
+            edited,
+            origin="topic_edit",
+            kind="edit",
+        )
 
     async def set_muted(self, account_id: int, topic_id: int, muted: bool) -> bool:
         """Меняет звук темы. Сообщения при этом продолжают приходить.
@@ -2374,6 +2434,21 @@ async def _remember_peers(client: Client, chat: object) -> None:
             log.error("Bridge", "список контактов не дополняется", error)
             return
         known.add(user.id)
+
+
+def _bind_sent_chat(message: object, chat_id: int) -> None:
+    """Дописывает id чата, если ответ opcode 64 пришёл без него.
+
+    Args:
+        message: Сообщение, которое вернул MAX.
+        chat_id: Чат, куда ушла отправка.
+    """
+    if getattr(message, "chat_id", None) is not None:
+        return
+    try:
+        message.chat_id = chat_id
+    except Exception:
+        return
 
 
 def _find_chat(client: Client, chat_id: int):

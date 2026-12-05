@@ -6,19 +6,21 @@
     "dev": "vite --host 0.0.0.0 --port 3021 --strictPort",
     "build": "npm test && tsc --noEmit && vite build",
     "lint": "eslint src vite.config.ts",
-    "test": "node --experimental-strip-types --test scripts/reply.test.ts",
+    "test": "node --experimental-strip-types --import ./scripts/register-alias.mjs --test scripts/reply.test.ts scripts/store.test.ts",
     "test:align": "node scripts/alignment.mjs",
     "preview": "vite preview --host 0.0.0.0 --port 3021 --strictPort"
   },
   "dependencies": {
     "@ant-design/icons": "6.3.4",
     "@ant-design/x": "2.10.0",
+    "@reduxjs/toolkit": "2.16.0",
     "antd": "6.7.2",
     "emoji-picker-react": "5.1.4",
     "lottie-react": "3.1.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-phone-number-input": "3.4.18"
+    "react-phone-number-input": "3.4.18",
+    "react-redux": "9.3.1"
   },
   "devDependencies": {
     "@eslint/js": "9.39.2",

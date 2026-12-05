@@ -1,0 +1,238 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  chatOpened,
+  chatsLoaded,
+  deskReducer,
+  messageAccepted,
+  messageDropped,
+  messageReconciled,
+  pageArrived,
+  projectChats,
+  socketReceived,
+  threadOf,
+} from '@/store/deskSlice';
+
+import type { ChatMessageInterface, ChatSummaryInterface } from '@/types';
+
+const chat = (patch: Partial<ChatSummaryInterface> = {}): ChatSummaryInterface => ({
+  id: '9',
+  title: 'Леонид',
+  type: 'DIALOG',
+  preview: 'Вы: п',
+  time: 1_000,
+  unread: 0,
+  muted: false,
+  hasAvatar: false,
+  avatarVersion: '',
+  ...patch,
+});
+
+const message = (
+  id: string,
+  text: string,
+  time: number,
+  own = false,
+): ChatMessageInterface => ({
+  id,
+  chatId: '9',
+  senderId: own ? '7' : '8',
+  senderName: own ? null : 'Леонид',
+  text,
+  time,
+  own,
+  read: null,
+  edited: false,
+  reply: null,
+  attachments: [],
+});
+
+const loaded = () =>
+  deskReducer(
+    undefined,
+    chatsLoaded({
+      me: { id: '7', name: 'Я' },
+      folders: [],
+      chats: [chat()],
+    }),
+  );
+
+test('сообщение из топика обновляет и превью, и ленту', () => {
+  let state = loaded();
+  state = deskReducer(
+    state,
+    pageArrived({
+      chatId: '9',
+      messages: [message('1', 'п', 1_000, true)],
+      hasMore: false,
+    }),
+  );
+  state = deskReducer(state, messageAccepted(message('2', 'т', 2_000, true)));
+  const rows = projectChats(state);
+  const thread = threadOf(state, '9');
+  assert.equal(rows[0]?.preview, 'Вы: т');
+  assert.equal(rows[0]?.time, 2_000);
+  assert.deepEqual(
+    thread?.items.map(item => item.text),
+    ['п', 'т'],
+  );
+});
+
+test('повтор того же id не плодит пузырь и не затирает цитату', () => {
+  let state = loaded();
+  const first = message('2', 'т', 2_000, true);
+  state = deskReducer(state, messageAccepted(first));
+  const quoted = {
+    ...first,
+    reply: { messageId: '1', text: 'п', senderName: 'Леонид' },
+  };
+  state = deskReducer(state, messageAccepted(quoted));
+  const bare = { ...first, reply: null };
+  state = deskReducer(state, socketReceived({ type: 'message', message: bare }));
+  const items = threadOf(state, '9')?.items ?? [];
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.reply?.text, 'п');
+});
+
+test('лента сортируется по времени, а не по порядку прихода', () => {
+  let state = loaded();
+  state = deskReducer(state, messageAccepted(message('2', 'т', 3_000)));
+  state = deskReducer(state, messageAccepted(message('1', 'п', 1_000)));
+  assert.deepEqual(
+    threadOf(state, '9')?.items.map(item => item.id),
+    ['1', '2'],
+  );
+});
+
+test('страница без своего сообщения не стирает его из ленты', () => {
+  let state = loaded();
+  state = deskReducer(state, messageAccepted(message('2', 'т', 2_000, true)));
+  state = deskReducer(
+    state,
+    pageArrived({
+      chatId: '9',
+      messages: [message('1', 'п', 1_000, true)],
+      hasMore: false,
+    }),
+  );
+  assert.deepEqual(
+    threadOf(state, '9')?.items.map(item => item.text),
+    ['п', 'т'],
+  );
+  assert.equal(projectChats(state)[0]?.preview, 'Вы: т');
+});
+
+test('старая страница не затирает более новое превью списка', () => {
+  let state = loaded();
+  state = deskReducer(
+    state,
+    pageArrived({
+      chatId: '9',
+      messages: [message('1', 'давно', 100)],
+      hasMore: true,
+    }),
+  );
+  assert.equal(projectChats(state)[0]?.preview, 'Вы: п');
+  assert.equal(projectChats(state)[0]?.time, 1_000);
+});
+
+test('оптимистичное сообщение сверяется с серверным по id', () => {
+  let state = loaded();
+  state = deskReducer(state, messageAccepted(message('pending:1', 'т', 2_000, true)));
+  assert.equal(projectChats(state)[0]?.preview, 'Вы: т');
+  state = deskReducer(
+    state,
+    messageReconciled({
+      pendingId: 'pending:1',
+      message: message('41', 'т', 2_010, true),
+    }),
+  );
+  const items = threadOf(state, '9')?.items ?? [];
+  assert.deepEqual(items.map(item => item.id), ['41']);
+  assert.equal(projectChats(state)[0]?.preview, 'Вы: т');
+});
+
+test('сокет с тем же текстом убирает заготовку до ответа HTTP', () => {
+  let state = loaded();
+  state = deskReducer(state, messageAccepted(message('pending:1', 'т', 2_000, true)));
+  state = deskReducer(
+    state,
+    socketReceived({ type: 'message', message: message('41', 'т', 2_010, true) }),
+  );
+  state = deskReducer(
+    state,
+    messageReconciled({
+      pendingId: 'pending:1',
+      message: message('41', 'т', 2_010, true),
+    }),
+  );
+  assert.deepEqual(
+    threadOf(state, '9')?.items.map(item => item.id),
+    ['41'],
+  );
+});
+
+test('неудачная отправка убирает заготовку и возвращает прежнее превью', () => {
+  let state = loaded();
+  state = deskReducer(
+    state,
+    pageArrived({
+      chatId: '9',
+      messages: [message('1', 'п', 1_000, true)],
+      hasMore: false,
+    }),
+  );
+  state = deskReducer(state, messageAccepted(message('pending:1', 'у', 2_000, true)));
+  assert.equal(projectChats(state)[0]?.preview, 'Вы: у');
+  state = deskReducer(state, messageDropped({ messageId: 'pending:1' }));
+  assert.deepEqual(
+    threadOf(state, '9')?.items.map(item => item.text),
+    ['п'],
+  );
+  assert.equal(projectChats(state)[0]?.preview, 'Вы: п');
+});
+
+test('неудачная отправка не подменяет новое превью старым сообщением', () => {
+  let state = loaded();
+  state = deskReducer(
+    state,
+    pageArrived({
+      chatId: '9',
+      messages: [message('1', 'давно', 100)],
+      hasMore: true,
+    }),
+  );
+  state = deskReducer(state, messageAccepted(message('pending:1', 'у', 2_000, true)));
+  state = deskReducer(state, messageDropped({ messageId: 'pending:1' }));
+  assert.equal(projectChats(state)[0]?.preview, 'Вы: п');
+  assert.equal(projectChats(state)[0]?.time, 1_000);
+});
+
+test('удаление последнего сообщения возвращает превью к предыдущему', () => {
+  let state = loaded();
+  state = deskReducer(state, messageAccepted(message('1', 'п', 1_000, true)));
+  state = deskReducer(state, messageAccepted(message('2', 'т', 2_000, true)));
+  assert.equal(projectChats(state)[0]?.preview, 'Вы: т');
+  state = deskReducer(
+    state,
+    socketReceived({ type: 'delete', chatId: '9', messageIds: ['2'] }),
+  );
+  assert.deepEqual(
+    threadOf(state, '9')?.items.map(item => item.id),
+    ['1'],
+  );
+  assert.equal(projectChats(state)[0]?.preview, 'Вы: п');
+});
+
+test('чужое копится в непрочитанных, своё и открытый чат — нет', () => {
+  let state = loaded();
+  state = deskReducer(state, messageAccepted(message('1', 'эй', 2_000, false)));
+  assert.equal(projectChats(state)[0]?.unread, 1);
+  state = deskReducer(state, chatOpened('9'));
+  assert.equal(projectChats(state)[0]?.unread, 0);
+  state = deskReducer(state, messageAccepted(message('2', 'ещё', 3_000, false)));
+  state = deskReducer(state, messageAccepted(message('3', 'я', 4_000, true)));
+  assert.equal(projectChats(state)[0]?.unread, 0);
+  assert.equal(projectChats(state)[0]?.preview, 'Вы: я');
+});
