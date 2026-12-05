@@ -1,6 +1,6 @@
-import { ArrowDownOutlined, RollbackOutlined } from '@ant-design/icons';
+import { RollbackOutlined } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
-import { Badge, Spin } from 'antd';
+import { Spin } from 'antd';
 import { Fragment, useEffect, useRef, useState } from 'react';
 
 import { fetchAuthedBlob, releaseBlobUrl } from '@/api';
@@ -291,6 +291,8 @@ export const MessageList = ({
   onLoadOlder,
   onReply,
   onOpenMedia,
+  bindJumpDown,
+  onJumpVisibility,
 }: {
   items: ChatMessageInterface[];
   hasMore: boolean;
@@ -302,6 +304,10 @@ export const MessageList = ({
     message: ChatMessageInterface,
     attachment: AttachmentInterface,
   ) => void;
+  /** Передаёт экрану функцию прыжка вниз. */
+  bindJumpDown?: (jump: () => void) => void;
+  /** Сообщает экрану, показывать ли кнопку «вниз» и счётчик. */
+  onJumpVisibility?: (away: boolean, below: number) => void;
 }) => {
   const [away, setAway] = useState(false);
   const [below, setBelow] = useState(0);
@@ -341,6 +347,20 @@ export const MessageList = ({
     }
     setBelow(countMessagesBelowSeen(items, seenNewestId.current));
   }, [items, tailId]);
+
+  useEffect(() => {
+    bindJumpDown?.(jumpDown);
+  }, [bindJumpDown, jumpDown]);
+
+  useEffect(() => {
+    onJumpVisibility?.(away, below);
+  }, [away, below, onJumpVisibility]);
+
+  useEffect(() => {
+    return () => {
+      onJumpVisibility?.(false, 0);
+    };
+  }, [onJumpVisibility]);
 
   revealRef.current = () => {
     const id = jumpId.current;
@@ -456,23 +476,6 @@ export const MessageList = ({
         );
       })}
       </div>
-      {away ? (
-        <Badge
-          count={below}
-          size="small"
-          offset={[-4, 4]}
-          className="jump-wrap"
-        >
-          <button
-            type="button"
-            className="jump"
-            aria-label="вниз"
-            onClick={jumpDown}
-          >
-            <ArrowDownOutlined />
-          </button>
-        </Badge>
-      ) : null}
     </div>
   );
 };
