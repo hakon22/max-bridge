@@ -12,7 +12,13 @@ import {
   useSubmitMaxCodeMutation,
   useSubmitMaxPasswordMutation,
 } from '@/store/api';
-import { bindBack, bindMainButton, haptic } from '@/telegram';
+import {
+  bindBack,
+  bindMainButton,
+  haptic,
+  hideSecondaryButton,
+  syncTelegramBottomChrome,
+} from '@/telegram';
 
 import type { LinkStatusInterface } from '@/types';
 
@@ -99,6 +105,11 @@ export const LoginScreen = ({
       cancel = true;
     };
   }, [onLinked, refreshStatus]);
+
+  useEffect(() => {
+    hideSecondaryButton();
+    syncTelegramBottomChrome();
+  }, [step]);
 
   useEffect(() => {
     if (step !== LoginStepEnum.CODE && step !== LoginStepEnum.PASSWORD) {

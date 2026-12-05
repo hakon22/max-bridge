@@ -1134,6 +1134,13 @@ button {
   text-align: center;
 }
 
+.login-screen .login-error.toast {
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+}
+
 .chat-conversations {
   background: transparent;
 }
