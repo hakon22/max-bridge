@@ -18,7 +18,6 @@ export const ChatScreen = ({
   thread,
   reply,
   busy,
-  onBack,
   onLoadOlder,
   onReply,
   onCancelReply,
@@ -29,7 +28,6 @@ export const ChatScreen = ({
   thread: ThreadInterface | undefined;
   reply: ChatMessageInterface | null;
   busy: boolean;
-  onBack: () => void;
   onLoadOlder: () => void;
   onReply: (message: ChatMessageInterface) => void;
   onCancelReply: () => void;
@@ -48,9 +46,6 @@ export const ChatScreen = ({
   return (
     <section className="screen chat-screen">
       <header className="topbar chat-head">
-        <button type="button" className="back" onClick={onBack}>
-          ‹
-        </button>
         <Avatar
           title={chat.title}
           chatId={chat.id}

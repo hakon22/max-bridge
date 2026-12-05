@@ -259,11 +259,6 @@ export const haptic = (
   }
 };
 
-/** Есть ли у WebApp системная MainButton. */
-export const mainButtonAvailable = (): boolean => {
-  return Boolean(telegramApp()?.MainButton);
-};
-
 /**
  * Показывает главную кнопку Telegram и вешает обработчик.
  * Возвращает функцию, которая кнопку прячет.

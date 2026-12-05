@@ -7,11 +7,9 @@ import { PhoneField } from '@/components/PhoneField';
 /** Новый диалог по номеру. Адресную книгу Telegram отдать не может. */
 export const NewChat = ({
   preview,
-  onBack,
   onStart,
 }: {
   preview: boolean;
-  onBack: () => void;
   onStart: (
     body: { phone?: string; userId?: string; },
     title: string,
@@ -40,9 +38,6 @@ export const NewChat = ({
   return (
     <section className="screen">
       <header className="topbar">
-        <button type="button" className="back" onClick={onBack}>
-          ‹
-        </button>
         <h1>Новый чат</h1>
       </header>
       <div className="phone-row">

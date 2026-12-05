@@ -11,22 +11,14 @@ import {
   useSubmitMaxCodeMutation,
   useSubmitMaxPasswordMutation,
 } from '@/store/api';
-import {
-  bindBack,
-  bindMainButton,
-  haptic,
-  mainButtonAvailable,
-  type TelegramColorsInterface,
-} from '@/telegram';
+import { bindBack, bindMainButton, haptic } from '@/telegram';
 
 import type { LinkStatusInterface } from '@/types';
 
 /** Экран входа в MAX: номер, код, пароль 2FA. */
 export const LoginScreen = ({
-  colors,
   onLinked,
 }: {
-  colors: TelegramColorsInterface;
   onLinked: () => Promise<void>;
 }) => {
   const [step, setStep] = useState<LoginStepEnum>(LoginStepEnum.PHONE);
@@ -40,8 +32,6 @@ export const LoginScreen = ({
   const [busy, setBusy] = useState(false);
   const [booting, setBooting] = useState(true);
   const [error, setError] = useState('');
-  const nativeMain = mainButtonAvailable();
-  const devFallback = import.meta.env.DEV && !nativeMain;
   const [fetchStatus] = useLazyGetMaxAuthStatusQuery();
   const [startAuth] = useStartMaxAuthMutation();
   const [submitCode] = useSubmitMaxCodeMutation();
@@ -302,28 +292,18 @@ export const LoginScreen = ({
       <header className="topbar login-topbar">
         {step === LoginStepEnum.PHONE ? <h1>Вход в MAX</h1> : null}
         {step === LoginStepEnum.CODE ? (
-          <>
-            <button type="button" className="back" onClick={() => backToPhone()}>
-              ‹
-            </button>
-            <div className="login-heading">
-              <h1>Код из SMS</h1>
-              <p className="login-sub">
-                {phoneMasked ? `Отправили на ${phoneMasked}` : 'Введите код подтверждения'}
-              </p>
-            </div>
-          </>
+          <div className="login-heading">
+            <h1>Код из SMS</h1>
+            <p className="login-sub">
+              {phoneMasked ? `Отправили на ${phoneMasked}` : 'Введите код подтверждения'}
+            </p>
+          </div>
         ) : null}
         {step === LoginStepEnum.PASSWORD ? (
-          <>
-            <button type="button" className="back" onClick={() => backToPhone()}>
-              ‹
-            </button>
-            <div className="login-heading">
-              <h1>Пароль MAX</h1>
-              <p className="login-sub">Двухфакторная защита аккаунта</p>
-            </div>
-          </>
+          <div className="login-heading">
+            <h1>Пароль MAX</h1>
+            <p className="login-sub">Двухфакторная защита аккаунта</p>
+          </div>
         ) : null}
       </header>
       <div className="login-body">
@@ -386,41 +366,13 @@ export const LoginScreen = ({
             />
           </div>
         ) : null}
-        {busy && !nativeBodySpinner(step, nativeMain) ? (
+        {busy && !nativeBodySpinner(step) ? (
           <div className="login-spinner">
             <Spin />
           </div>
         ) : null}
         {error ? <p className="toast login-error">{error}</p> : null}
       </div>
-      {devFallback && step === LoginStepEnum.PHONE ? (
-        <button
-          type="button"
-          className="login-fallback"
-          style={{
-            background: colors.button,
-            color: colors.buttonText,
-          }}
-          disabled={busy || !phone}
-          onClick={() => sendPhone()}
-        >
-          Продолжить
-        </button>
-      ) : null}
-      {devFallback && step === LoginStepEnum.PASSWORD ? (
-        <button
-          type="button"
-          className="login-fallback"
-          style={{
-            background: colors.button,
-            color: colors.buttonText,
-          }}
-          disabled={busy || !password.trim()}
-          onClick={() => sendPassword()}
-        >
-          Войти
-        </button>
-      ) : null}
     </section>
   );
 };
@@ -429,13 +381,9 @@ export const LoginScreen = ({
  * На шагах с MainButton индикатор в теле не дублирует showProgress.
  *
  * @param step - Текущий шаг.
- * @param nativeMain - Доступна ли MainButton.
- * @returns Показывать ли Spin в разметке.
+ * @returns true, если спиннер в теле не нужен.
  */
-const nativeBodySpinner = (step: LoginStepEnum, nativeMain: boolean): boolean => {
-  if (!nativeMain) {
-    return false;
-  }
+const nativeBodySpinner = (step: LoginStepEnum): boolean => {
   if (step === LoginStepEnum.PHONE || step === LoginStepEnum.PASSWORD) {
     return true;
   }

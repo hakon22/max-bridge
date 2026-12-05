@@ -129,13 +129,6 @@ button {
   white-space: nowrap;
 }
 
-.back {
-  width: 36px;
-  height: 36px;
-  font-size: 28px;
-  line-height: 1;
-}
-
 .search {
   display: block;
   padding: 8px 12px 0;
@@ -980,19 +973,6 @@ button {
 
 .login-error {
   margin-top: 16px;
-}
-
-.login-fallback {
-  margin: 0 calc(16px + var(--safe-right)) calc(12px + var(--safe-bottom))
-    calc(16px + var(--safe-left));
-  border-radius: 14px;
-  padding: 14px 16px;
-  font-size: 17px;
-  font-weight: 600;
-}
-
-.login-fallback:disabled {
-  opacity: 0.45;
 }
 
 .chat-conversations {
