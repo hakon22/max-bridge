@@ -8,3 +8,5 @@ def test_initial_migration_creates_service_tables_only() -> None:
     assert "session_ciphertext" in sql
     assert "notifications_muted" in sql
     assert "message_text" not in sql
+    assert "message_link__telegram_uidx" in sql
+    assert "message_link__max_message_idx" in sql

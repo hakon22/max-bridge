@@ -10,7 +10,7 @@ export const Avatar = ({
   size = 52,
 }: {
   title: string;
-  chatId: number;
+  chatId: string;
   hasAvatar: boolean;
   version: string;
   size?: number;

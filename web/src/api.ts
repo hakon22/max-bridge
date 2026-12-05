@@ -25,44 +25,58 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Приводит ошибку запроса к ApiError. Ответ RTK Query приходит объектом.
+ *
+ * @param error - То, что поймал экран.
+ * @returns Ошибка с кодом.
+ */
+export const toApiError = (error: unknown): ApiError => {
+  if (error instanceof ApiError) {
+    return error;
+  }
+  if (isStatusError(error)) {
+    return new ApiError(error.status, error.detail);
+  }
+  return new ApiError(0, '');
+};
+
 /** Текст для человека по коду ответа. */
 export function gateText(error: unknown): string {
-  if (error instanceof ApiError) {
-    if (error.status === 403) {
-      return 'Нет доступа.';
-    }
-    if (error.status === 409 && error.detail === 'max_not_linked') {
-      return 'Привяжите MAX командой /link в боте.';
-    }
-    if (error.status === 503) {
-      return 'Чаты ещё поднимаются. Откройте через минуту.';
-    }
-    if (error.status === 413) {
-      return 'Файл больше 48 МБ.';
-    }
-    if (error.detail === 'voice_convert') {
-      return 'Не получилось подготовить голосовое.';
-    }
+  const parsed = toApiError(error);
+  if (parsed.status === 403) {
+    return 'Нет доступа.';
+  }
+  if (parsed.status === 409 && parsed.detail === 'max_not_linked') {
+    return 'Войдите в MAX на этом экране.';
+  }
+  if (parsed.status === 503) {
+    return 'Чаты ещё поднимаются. Откройте через минуту.';
+  }
+  if (parsed.status === 413) {
+    return 'Файл больше 48 МБ.';
+  }
+  if (parsed.detail === 'voice_convert') {
+    return 'Не получилось подготовить голосовое.';
   }
   return 'Не удалось загрузить чаты.';
 }
 
 /** Текст ошибки входа MAX по коду API. */
 export function linkErrorText(error: unknown): string {
-  if (error instanceof ApiError) {
-    const mapped = LINK_ERRORS[error.detail];
-    if (mapped) {
-      return mapped;
-    }
-    if (error.status === 503) {
-      return 'Сервис ещё поднимается. Попробуйте через минуту.';
-    }
-    if (error.status === 403) {
-      return 'Нет доступа.';
-    }
-  }
   if (typeof error === 'string' && LINK_ERRORS[error]) {
     return LINK_ERRORS[error];
+  }
+  const parsed = toApiError(error);
+  const mapped = LINK_ERRORS[parsed.detail];
+  if (mapped) {
+    return mapped;
+  }
+  if (parsed.status === 503) {
+    return 'Сервис ещё поднимается. Попробуйте через минуту.';
+  }
+  if (parsed.status === 403) {
+    return 'Нет доступа.';
   }
   return 'Не получилось войти в MAX.';
 }
@@ -86,6 +100,24 @@ const LINK_ERRORS: Record<string, string> = {
   not_waiting_password: 'Сейчас пароль не ждут. Начните вход заново.',
   not_linked: 'Аккаунт MAX не привязан.',
 };
+
+/**
+ * У ошибки есть числовой код и строка detail.
+ *
+ * @param error - Пойманное значение.
+ * @returns true, если это ответ API без класса.
+ */
+function isStatusError(
+  error: unknown,
+): error is { status: number; detail: string; } {
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+  if (!('status' in error) || !('detail' in error)) {
+    return false;
+  }
+  return typeof error.status === 'number' && typeof error.detail === 'string';
+}
 
 /**
  * Запрос к своему API. initData уходит заголовком.

@@ -25,11 +25,11 @@ const sticker =
 export function previewBundle(): ChatBundleInterface {
   const now = Date.now();
   return {
-    me: { id: 1, name: 'Я' },
-    folders: [{ id: 'new', title: 'Новые', chatIds: [2] }],
+    me: { id: '1', name: 'Я' },
+    folders: [{ id: 'new', title: 'Новые', chatIds: ['2'] }],
     chats: [
       {
-        id: 2,
+        id: '2',
         title: 'Анна',
         type: 'DIALOG',
         preview: 'Буду через десять минут',
@@ -40,7 +40,7 @@ export function previewBundle(): ChatBundleInterface {
         avatarVersion: '',
       },
       {
-        id: 3,
+        id: '3',
         title: 'Работа',
         type: 'CHAT',
         preview: 'Макет на столе',
@@ -59,14 +59,14 @@ export function previewContacts(query: string): ContactInterface[] {
   const needle = query.trim().toLowerCase();
   const people: ContactInterface[] = [
     {
-      id: 8,
+      id: '8',
       name: 'Анна',
       phone: '+7 999 000-00-01',
       hasAvatar: false,
       avatarVersion: '',
     },
     {
-      id: 9,
+      id: '9',
       name: 'Илья',
       phone: '+7 999 000-00-02',
       hasAvatar: false,
@@ -107,15 +107,15 @@ const previewAttachment = (
 
 /** Одна строка ленты превью. senderId null — служебное, по центру. */
 const previewLine = (
-  id: number,
+  id: string,
   own: boolean,
   text: string,
   attachments: ChatMessageInterface['attachments'] = [],
   reply: ChatMessageInterface['reply'] = null,
-  senderId: number | null = own ? 1 : 4,
+  senderId: string | null = own ? '1' : '4',
 ): ChatMessageInterface => ({
   id,
-  chatId: 2,
+  chatId: '2',
   senderId,
   senderName: senderId === null ? null : own ? 'Я' : 'Анна',
   text,
@@ -128,17 +128,17 @@ const previewLine = (
 });
 
 /** Лента всех видов сообщений, входящие и исходящие, для проверки вёрстки. */
-export function previewMessages(chatId: number): ChatMessageInterface[] {
+export function previewMessages(chatId: string): ChatMessageInterface[] {
   const now = Date.now();
-  if (chatId !== 2 && chatId !== 3) {
+  if (chatId !== '2' && chatId !== '3') {
     return [];
   }
-  if (chatId === 3) {
+  if (chatId === '3') {
     return [
       {
-        id: 30,
+        id: '30',
         chatId,
-        senderId: 9,
+        senderId: '9',
         senderName: 'Илья',
         text: 'Макет на столе',
         time: now - 3_600_000,
@@ -151,31 +151,31 @@ export function previewMessages(chatId: number): ChatMessageInterface[] {
     ];
   }
   const lines = [
-    previewLine(1, false, 'Анна в сети', [], null, null),
-    previewLine(2, false, 'Привет'),
-    previewLine(3, false, 'Ты где?'),
-    previewLine(4, true, 'Уже выхожу'),
-    previewLine(5, true, 'Минуту'),
-    previewLine(6, false, 'На это', [], {
-      messageId: 4,
+    previewLine('1', false, 'Анна в сети', [], null, null),
+    previewLine('2', false, 'Привет'),
+    previewLine('3', false, 'Ты где?'),
+    previewLine('4', true, 'Уже выхожу'),
+    previewLine('5', true, 'Минуту'),
+    previewLine('6', false, 'На это', [], {
+      messageId: '4',
       text: 'Уже выхожу',
       senderName: 'Я',
     }),
-    previewLine(7, true, 'Отвечаю', [], {
-      messageId: 2,
+    previewLine('7', true, 'Отвечаю', [], {
+      messageId: '2',
       text: 'Привет',
       senderName: 'Анна',
     }),
-    previewLine(8, false, '', [previewAttachment('photo')]),
-    previewLine(9, true, '', [previewAttachment('photo')]),
-    previewLine(10, false, '', [previewAttachment('video')]),
-    previewLine(11, true, '', [previewAttachment('video')]),
-    previewLine(12, false, '', [previewAttachment('sticker')]),
-    previewLine(13, true, '', [previewAttachment('sticker')]),
-    previewLine(14, false, '', [previewAttachment('voice', 2_500)]),
-    previewLine(15, true, '', [previewAttachment('voice', 18_000)]),
-    previewLine(16, false, '', [previewAttachment('file')]),
-    previewLine(17, true, '', [previewAttachment('file')]),
+    previewLine('8', false, '', [previewAttachment('photo')]),
+    previewLine('9', true, '', [previewAttachment('photo')]),
+    previewLine('10', false, '', [previewAttachment('video')]),
+    previewLine('11', true, '', [previewAttachment('video')]),
+    previewLine('12', false, '', [previewAttachment('sticker')]),
+    previewLine('13', true, '', [previewAttachment('sticker')]),
+    previewLine('14', false, '', [previewAttachment('voice', 2_500)]),
+    previewLine('15', true, '', [previewAttachment('voice', 18_000)]),
+    previewLine('16', false, '', [previewAttachment('file')]),
+    previewLine('17', true, '', [previewAttachment('file')]),
   ];
   return lines.map((line, index) => ({
     ...line,

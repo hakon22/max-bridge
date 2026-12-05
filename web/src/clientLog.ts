@@ -1,5 +1,6 @@
 import { api, blobUrlCount } from '@/api';
 import { liveAudioCount, liveStreamCount } from '@/audio';
+import { hideAfterHeartbeat } from '@/pageLife';
 
 const faultKey = 'mb-client-faults';
 const pulseKey = 'mb-pulse';
@@ -99,19 +100,24 @@ export const flushClientLog = (): Promise<void> => {
 
 /**
  * Обычное первое открытие отчёт не шлёт.
- * Шлёт, если документ перезагружен или выброшен, жест или ошибка не закрыты,
+ * Не шлёт и перезагрузку, если pagehide записан после последнего пульса:
+ * так Telegram закрывает и снова открывает Mini App.
+ * Шлёт, если документ выброшен, жест или ошибка не закрыты,
  * либо пульс прошлой страницы есть, а pagehide она записать не успела.
  *
  * @returns true, если строки стоит отправить.
  */
 const abnormalEnd = (): boolean => {
+  if (peekFaults().length > 0 || peekGesture().length > 0) {
+    return true;
+  }
+  if (previous && hideAfterHeartbeat(previous.t, previous.hide)) {
+    return false;
+  }
   const timing = performance.getEntriesByType('navigation')[0] as
     | PerformanceNavigationTiming
     | undefined;
   if (timing?.type === 'reload' || pageDiscarded()) {
-    return true;
-  }
-  if (peekFaults().length > 0 || peekGesture().length > 0) {
     return true;
   }
   if (!previous?.t) {
@@ -162,10 +168,7 @@ const bootLines = (): string[] => {
     return lines;
   }
   lines.push(
-    `was mem=${previous.mem || '-'} img=${previous.img} video=${previous.video} lottie=${previous.lottie} ctx=${previous.ctx} stream=${previous.stream} blob=${previous.blob}`,
-  );
-  lines.push(
-    `life hide=${stampAge(previous.hide)} vis=${stampAge(previous.vis)} freeze=${stampAge(previous.freeze)} tg=${listAge(previous.tg)}`,
+    `was mem=${previous.mem || '-'} img=${previous.img} video=${previous.video} lottie=${previous.lottie} ctx=${previous.ctx} stream=${previous.stream} blob=${previous.blob} life hide=${stampAge(previous.hide)} vis=${stampAge(previous.vis)} freeze=${stampAge(previous.freeze)} tg=${listAge(previous.tg)}`,
   );
   return lines;
 };

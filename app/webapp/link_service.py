@@ -209,4 +209,3 @@ def _start_status(failure: LinkFailure) -> int:
     if failure is LinkFailure.TIMEOUT:
         return 504
     return 502
-

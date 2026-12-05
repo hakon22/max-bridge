@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import time
 from contextlib import suppress
 from pathlib import Path
 
@@ -18,16 +19,25 @@ from app.constants import (
     MEDIA_SIZE_LIMIT_BYTES,
     PROFILE_REFRESH_INTERVAL_SECONDS,
 )
-from app.delivery.bridge import DialogFailure, _find_chat, _own_id, _person_name
+from app.delivery.bridge import DialogFailure, _find_chat, _own_id, _person_name, _reply_snippet
 from app.logging import log
 from app.max_chats import load_account_chats
+from app.max_runtime.reply_wire import fallback_quote, send_message_keeping_text
 from app.media_cache import MediaCache, read_prefix
 from app.phone import normalize_phone
 from app.voice import looks_like_ogg
 from app.webapp.cache import cached_download, sniff_media_type
 from app.webapp.media import attachment_source, avatar_source
-from app.webapp.present import _version, present_chat, present_message, user_avatar_url
+from app.webapp.present import (
+    _message_time,
+    _version,
+    json_id,
+    present_chat,
+    present_message,
+    user_avatar_url,
+)
 from app.webapp.profiles import ProfileRefresher, replace_chat
+from app.webapp.sent import SentLog, as_int, touch_last_message
 
 
 class WebAppError(Exception):
@@ -67,11 +77,16 @@ class MiniAppService:
         """
         self._repository = repository
         self._manager = manager
+        self._bridge = bridge
         self._hub = hub
         self._cache = cache
         self._profiles = ProfileRefresher(bridge, hub)
+        self._sent = SentLog()
         self._task: asyncio.Task | None = None
         self._tag = "MiniApp"
+        attach = getattr(bridge, "attach_sent", None)
+        if attach is not None:
+            attach(self._on_bridge_sent)
 
     def start(self) -> None:
         """Запускает редкий обход имён, пока процесс жив."""
@@ -165,11 +180,11 @@ class MiniAppService:
                 raise WebAppError(404, "not_in_max")
             raise WebAppError(502, "max_unavailable")
         for chat in payload["chats"]:
-            if chat["id"] == chat_id:
+            if str(chat["id"]) == str(chat_id):
                 return {"chat": chat}
         return {
             "chat": {
-                "id": chat_id,
+                "id": json_id(chat_id) or "0",
                 "title": opened.title or "Диалог",
                 "type": "DIALOG",
                 "preview": "",
@@ -184,6 +199,10 @@ class MiniAppService:
     async def messages(self, telegram_id: int, chat_id: int, before: int | None) -> dict:
         """Страница истории. before — миллисекунды, старше которых нужна следующая страница.
 
+        Свои отправки этой сессии, которых ещё нет в ответе MAX, дописываются
+        из журнала opcode 64. Признак «есть ещё» считается по странице MAX,
+        без этих добавок.
+
         Args:
             telegram_id: Владелец.
             chat_id: Чат MAX.
@@ -197,16 +216,38 @@ class MiniAppService:
             point = None if before is None else next_history_from_time(before, before)
             history = await self._history(run.client, chat_id, point)
             chat = _find_chat(run.client, chat_id)
+            account_id = getattr(run, "account_id", None)
+            if isinstance(account_id, int):
+                self._sent.forget(account_id, chat_id, _history_ids(history))
+                extra = self._sent.pending(
+                    account_id,
+                    chat_id,
+                    before,
+                    history,
+                    page_size=HISTORY_UI_PAGE_SIZE,
+                )
+            else:
+                extra = []
+            if extra:
+                log.info(
+                    "Bridge",
+                    "событие",
+                    "decision=delivered",
+                    "reason=sent_history",
+                    "path=history",
+                    f"chat={chat_id}",
+                    f"added={len(extra)}",
+                )
             items = []
-            for message in history:
+            for message in [*history, *extra]:
                 if getattr(message, "chat_id", None) is None:
                     try:
                         message.chat_id = chat_id
                     except Exception:
                         pass
                 items.append(present_message(message, run.client, chat))
-        items.sort(key=lambda item: (item["time"], item["id"]))
-        return {"messages": items, "hasMore": len(items) >= HISTORY_UI_PAGE_SIZE}
+        items.sort(key=lambda item: (item["time"], int(item["id"])))
+        return {"messages": items, "hasMore": len(history) >= HISTORY_UI_PAGE_SIZE}
 
     async def send(
         self,
@@ -219,6 +260,9 @@ class MiniAppService:
         voice_duration: int | None,
     ) -> dict:
         """Отправляет текст, файлы или голосовое в чат MAX.
+
+        Когда MAX вернул сообщение, копия кладётся в тему форума тем же
+        путём, что и своё из официального клиента. Сбой темы не отменяет ответ.
 
         Args:
             telegram_id: Кто пишет.
@@ -242,22 +286,210 @@ class MiniAppService:
         try:
             attachments = await self._attachments(files, voice, voice_duration, paths)
             async with run.lock:
-                sent = await run.client.send_message(
-                    chat_id,
+                sent = await send_message_keeping_text(
+                    run.client,
+                    chat_id=chat_id,
                     text=cleaned or None,
                     reply_to=reply_to,
                     attachments=attachments or None,
+                    quote_for=(
+                        None
+                        if reply_to is None
+                        else lambda: self._fallback_quote(run.client, chat_id, reply_to)
+                    ),
                 )
-                if getattr(sent, "chat_id", None) is None:
-                    try:
-                        sent.chat_id = chat_id
-                    except Exception:
-                        pass
+                self._prepare_sent(run.client, sent, chat_id)
+                await self._publish_own(run, sent)
+                await self._keep_sent(run, sent, "webapp_own", "message")
                 chat = _find_chat(run.client, chat_id)
                 return present_message(sent, run.client, chat)
         finally:
             for path in paths:
                 self._cache.remove(path)
+
+    async def _publish_own(self, run: object, message: object) -> None:
+        """Кладёт своё сообщение из Mini App в тему. Ошибка темы остаётся в логе.
+
+        MAX не присылает opcode 128 той сессии, которая отправила сообщение,
+        поэтому живой мост его не видит. Пара id пишется здесь же: позднее эхо,
+        живая синхронизация и догон при старте не кладут копию второй раз.
+        Сообщение из самой темы сюда не попадает.
+
+        Args:
+            run: Прогон с аккаунтом и клиентом.
+            message: То, что вернул MAX.
+        """
+        bridge = self._bridge
+        if bridge is None:
+            return
+        account_id = getattr(run, "account_id", None)
+        if not isinstance(account_id, int):
+            return
+        publish = getattr(bridge, "forward_max_message", None)
+        if publish is None:
+            return
+        try:
+            await publish(account_id, run.client, message, origin="webapp")
+        except Exception as error:
+            log.error(self._tag, "своё сообщение не легло в тему", error)
+
+    async def _on_bridge_sent(
+        self,
+        account_id: int,
+        client: object,
+        message: object,
+        origin: str,
+        kind: str,
+    ) -> None:
+        """Кладёт ответ opcode 64 из темы в журнал и в сокет Mini App.
+
+        Вызывается из моста, часто уже под замком прогона. Замок здесь не берётся.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент, который отправил сообщение.
+            message: Ответ MAX.
+            origin: topic_own или topic_edit.
+            kind: message или edit.
+        """
+        self._prepare_sent(client, message, as_int(getattr(message, "chat_id", None)))
+        self._sent.remember(account_id, message)
+        touch_last_message(client, message)
+        run = self._run_for(account_id)
+        if run is None:
+            self._log_feed(message, origin, False, detail="no_run")
+            return
+        await self._keep_sent(run, message, origin, kind, remembered=True)
+
+    async def _keep_sent(
+        self,
+        run: object,
+        message: object,
+        origin: str,
+        kind: str,
+        *,
+        remembered: bool = False,
+    ) -> None:
+        """Запоминает свою отправку и пушит её в открытый Mini App.
+
+        Повторный сокет с тем же id фронт схлопывает. Тема форума отсюда не шлётся:
+        для Mini App это делает ``_publish_own``, для темы сообщение уже лежит в Telegram.
+
+        Args:
+            run: Прогон с аккаунтом и клиентом.
+            message: Сообщение MAX.
+            origin: Имя пути для лога.
+            kind: message или edit.
+            remembered: Журнал уже обновлён вызывающим кодом.
+        """
+        account_id = getattr(run, "account_id", None)
+        client = getattr(run, "client", None)
+        if isinstance(account_id, int) and not remembered:
+            self._prepare_sent(client, message, as_int(getattr(message, "chat_id", None)))
+            self._sent.remember(account_id, message)
+            if client is not None:
+                touch_last_message(client, message)
+        pushed = await self._push_message(run, client, message, kind)
+        target = "socket" if pushed else "history"
+        self._log_feed(message, origin, True, target=target)
+
+    def _prepare_sent(self, client: object, message: object, chat_id: int | None) -> None:
+        """Дописывает чат, отправителя и время, если ответ opcode 64 их не принёс.
+
+        Args:
+            client: Клиент, чтобы взять свой id.
+            message: Сообщение MAX.
+            chat_id: Чат отправки или None.
+        """
+        if chat_id is not None and getattr(message, "chat_id", None) is None:
+            try:
+                message.chat_id = chat_id
+            except Exception:
+                pass
+        if getattr(message, "sender", None) is None and client is not None:
+            me = _own_id(client)
+            if me is not None:
+                try:
+                    message.sender = me
+                except Exception:
+                    pass
+        if _message_time(message) <= 0:
+            try:
+                message.time = int(time.time() * 1000)
+            except Exception:
+                pass
+
+    def _run_for(self, account_id: int) -> object | None:
+        """Живой прогон аккаунта, если менеджер это умеет.
+
+        Args:
+            account_id: max_account.id.
+
+        Returns:
+            Прогон или None.
+        """
+        finder = getattr(self._manager, "run_for_account", None)
+        if finder is None:
+            return None
+        return finder(account_id)
+
+    def _live_reason(self, run: object, client: object, message: object) -> str:
+        """Откуда живое сообщение: чужое, своё с другого устройства или эхо opcode 64.
+
+        Args:
+            run: Прогон.
+            client: Клиент.
+            message: Сообщение MAX.
+
+        Returns:
+            inbound, max_device или echo.
+        """
+        account_id = getattr(run, "account_id", None)
+        chat_id = as_int(getattr(message, "chat_id", None))
+        message_id = as_int(getattr(message, "id", None))
+        if (
+            isinstance(account_id, int)
+            and chat_id is not None
+            and message_id is not None
+            and self._sent.contains(account_id, chat_id, message_id)
+        ):
+            return "echo"
+        me = _own_id(client)
+        sender = as_int(getattr(message, "sender", None))
+        if me is not None and sender == me:
+            return "max_device"
+        return "inbound"
+
+    def _log_feed(
+        self,
+        message: object,
+        reason: str,
+        pushed: bool,
+        *,
+        target: str | None = None,
+        detail: str | None = None,
+    ) -> None:
+        """Пишет путь сообщения в Mini App. Текст переписки в строку не попадает.
+
+        Args:
+            message: Сообщение MAX.
+            reason: Имя пути.
+            pushed: Ушло ли событие в сокет.
+            target: socket, history или своё имя.
+            detail: Короткая причина, если сокета нет.
+        """
+        where = target if target is not None else ("socket" if pushed else "none")
+        parts = [
+            "decision=delivered" if pushed or where == "history" else "decision=skipped",
+            f"reason={reason}",
+            "path=miniapp",
+            f"chat={getattr(message, 'chat_id', None)}",
+            f"max_message={getattr(message, 'id', None)}",
+            f"target={where}",
+        ]
+        if detail:
+            parts.append(f"detail={detail}")
+        log.info("Bridge", "событие", *parts)
 
     async def mark_read(self, telegram_id: int, chat_id: int, message_id: int) -> dict:
         """Ставит отметку прочтения, если клиент это умеет.
@@ -345,12 +577,17 @@ class MiniAppService:
     async def on_message(self, run: object, client: object, message: object) -> None:
         """Новое сообщение в сокет. Вызывается уже под замком прогона.
 
+        Своё с другого устройства MAX приходит opcode 128: эта сессия его
+        не отправляла, поэтому журнал opcode 64 его не знает.
+
         Args:
             run: Прогон.
             client: Клиент.
             message: Сообщение MAX.
         """
-        await self._push_message(run, client, message, "message")
+        touch_last_message(client, message)
+        pushed = await self._push_message(run, client, message, "message")
+        self._log_feed(message, self._live_reason(run, client, message), pushed)
 
     async def on_edit(self, run: object, client: object, message: object) -> None:
         """Правка сообщения.
@@ -360,7 +597,9 @@ class MiniAppService:
             client: Клиент.
             message: Новый текст.
         """
-        await self._push_message(run, client, message, "edit")
+        touch_last_message(client, message)
+        pushed = await self._push_message(run, client, message, "edit")
+        self._log_feed(message, "edit", pushed)
 
     async def on_delete(self, run: object, event: object) -> None:
         """Удаление.
@@ -371,15 +610,14 @@ class MiniAppService:
         """
         ids = []
         for item in getattr(event, "message_ids", None) or []:
-            try:
-                ids.append(int(item))
-            except (TypeError, ValueError):
-                continue
+            text = json_id(item)
+            if text is not None:
+                ids.append(text)
         await self._hub.publish(
             run.telegram_id,
             {
                 "type": "delete",
-                "chatId": _safe_int(getattr(event, "chat_id", None)),
+                "chatId": json_id(getattr(event, "chat_id", None)),
                 "messageIds": ids,
             },
         )
@@ -395,8 +633,8 @@ class MiniAppService:
             run.telegram_id,
             {
                 "type": "read",
-                "chatId": _safe_int(getattr(event, "chat_id", None)),
-                "userId": _safe_int(getattr(event, "user_id", None)),
+                "chatId": json_id(getattr(event, "chat_id", None)),
+                "userId": json_id(getattr(event, "user_id", None)),
                 "mark": _safe_int(getattr(event, "mark", None)),
                 "unread": bool(getattr(event, "set_as_unread", False)),
             },
@@ -483,7 +721,10 @@ class MiniAppService:
         from app.delivery.bridge import _person_name
 
         return {
-            "me": {"id": me or 0, "name": _person_name(contact) if contact is not None else ""},
+            "me": {
+                "id": json_id(me) or "0",
+                "name": _person_name(contact) if contact is not None else "",
+            },
             "folders": await _folders(run.client),
             "chats": chats,
         }
@@ -546,6 +787,47 @@ class MiniAppService:
             log.error(self._tag, "история не прочиталась", f"chat={chat_id}", error)
             raise WebAppError(502, "max_unavailable") from error
         return list(page or [])
+
+    async def _fallback_quote(self, client: object, chat_id: int, message_id: int) -> str:
+        """Цитата исходного сообщения, если связь ответа MAX не принял.
+
+        Args:
+            client: Клиент.
+            chat_id: Чат.
+            message_id: На что отвечали.
+
+        Returns:
+            Строка «↩ автор: фрагмент».
+        """
+        message = await self._one_message(client, chat_id, message_id)
+        if message is None:
+            return fallback_quote(None, None)
+        return fallback_quote(self._author(message, client), _reply_snippet(message))
+
+    def _author(self, message: object, client: object) -> str:
+        """Имя автора сообщения. Своё подписывается «Вы».
+
+        Args:
+            message: Сообщение MAX.
+            client: Клиент с контактами.
+
+        Returns:
+            Имя или пустая строка.
+        """
+        raw = getattr(message, "sender", None)
+        try:
+            sender = int(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            sender = None
+        me = _own_id(client)
+        if me is not None and sender == me:
+            return "Вы"
+        for user in getattr(client, "contacts", None) or []:
+            if user is not None and getattr(user, "id", None) == sender:
+                name = _person_name(user)
+                if name:
+                    return name
+        return ""
 
     async def _one_message(self, client: object, chat_id: int, message_id: int):
         """Одно сообщение для прокси файла.
@@ -617,7 +899,7 @@ class MiniAppService:
             )
         return items
 
-    async def _push_message(self, run: object, client: object, message: object, kind: str) -> None:
+    async def _push_message(self, run: object, client: object, message: object, kind: str) -> bool:
         """Кладёт сообщение в сокет.
 
         Args:
@@ -625,15 +907,39 @@ class MiniAppService:
             client: Клиент.
             message: Сообщение.
             kind: message или edit.
+
+        Returns:
+            True, если событие ушло хотя бы в попытку отправки.
         """
+        if self._hub is None or client is None:
+            return False
+        feed_kind = kind if kind in {"message", "edit"} else "message"
         chat_id = getattr(message, "chat_id", None)
         chat = _find_chat(client, chat_id) if chat_id is not None else None
         try:
             body = present_message(message, client, chat)
         except Exception as error:
             log.error(self._tag, "сообщение не собралось", error)
-            return
-        await self._hub.publish(run.telegram_id, {"type": kind, "message": body})
+            return False
+        await self._hub.publish(run.telegram_id, {"type": feed_kind, "message": body})
+        return True
+
+
+def _history_ids(history: list) -> set[int]:
+    """Целые id страницы истории.
+
+    Args:
+        history: Сообщения MAX.
+
+    Returns:
+        Множество id.
+    """
+    found: set[int] = set()
+    for message in history:
+        number = as_int(getattr(message, "id", None))
+        if number is not None:
+            found.add(number)
+    return found
 
 
 def _contact_row(user: object) -> dict | None:
@@ -656,7 +962,7 @@ def _contact_row(user: object) -> dict | None:
     phone = str(getattr(user, "phone", None) or "")
     avatar = user_avatar_url(user)
     return {
-        "id": numeric,
+        "id": json_id(numeric) or "0",
         "name": name,
         "phone": phone,
         "hasAvatar": avatar is not None,
@@ -742,12 +1048,11 @@ async def _folders(client: object) -> list[dict]:
         log.warning("MiniApp", "папки не прочитались", error)
         return tabs
     for folder in getattr(listing, "folders", None) or []:
-        include: list[int] = []
+        include: list[str] = []
         for raw in getattr(folder, "include", None) or []:
-            try:
-                include.append(int(raw))
-            except (TypeError, ValueError):
-                continue
+            text = json_id(raw)
+            if text is not None:
+                include.append(text)
         title = getattr(folder, "title", None) or getattr(folder, "name", None)
         if not title or not include:
             continue

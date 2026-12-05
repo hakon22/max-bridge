@@ -554,11 +554,11 @@ def _event(change: ProfileChange) -> dict:
     Returns:
         JSON.
     """
-    from app.webapp.present import _version
+    from app.webapp.present import _version, json_id
 
     return {
         "type": "profile",
-        "chatId": change.face.chat_id,
+        "chatId": json_id(change.face.chat_id) or "0",
         "title": change.face.title,
         "hasAvatar": change.face.avatar_url is not None,
         "avatarVersion": _version(change.face.avatar_url),

@@ -205,6 +205,8 @@ class MessageLink(Base):
 
     Нужна для ответа и правки. Текст сообщения сюда не пишется.
     У альбома несколько строк с одним max_message_id.
+    MAX → Telegram ищет индекс (max_chat_id, max_message_id).
+    Telegram → MAX ищет уникальную пару (telegram_chat_id, telegram_message_id).
     """
 
     __tablename__ = "message_link"

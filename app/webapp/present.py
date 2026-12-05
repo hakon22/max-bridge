@@ -267,7 +267,7 @@ def present_chat(client: object, chat: object, *, muted: bool = False) -> dict:
     except (TypeError, ValueError):
         unread = 0
     return {
-        "id": int(chat.id),
+        "id": json_id(chat.id) or "0",
         "title": _chat_title(client, chat),
         "type": _chat_type(chat) or "CHAT",
         "preview": message_preview(last, own=own),
@@ -321,16 +321,16 @@ def present_message(message: object, client: object, chat: object | None) -> dic
     status = getattr(message, "status", None)
     status_text = str(getattr(status, "value", status) or "").upper()
     return {
-        "id": int(message.id),
-        "chatId": _int_or_none(getattr(message, "chat_id", None)),
-        "senderId": sender_id,
+        "id": json_id(message.id) or "0",
+        "chatId": json_id(getattr(message, "chat_id", None)),
+        "senderId": json_id(sender_id),
         "senderName": None if own else _sender_name(client, sender_id),
         "text": text,
         "time": _message_time(message) or 0,
         "own": own,
         "read": peer_has_read(chat, message, me) if own else None,
         "edited": status_text == "EDITED",
-        "reply": _reply(message),
+        "reply": _reply(message, client),
         "attachments": visual,
         "keyboard": keyboard,
     }
@@ -475,11 +475,15 @@ def _wave(attach: object) -> str | None:
     return None
 
 
-def _reply(message: object) -> dict | None:
+def _reply(message: object, client: object) -> dict | None:
     """Цитата ответа или пересылки.
+
+    У ответа MAX нет имени чата в связи: автор берётся из исходного сообщения.
+    Своё сообщение подписывается «Вы», в том числе отправленное из Mini App.
 
     Args:
         message: Сообщение с link.
+        client: Клиент, чтобы отличить своё и найти контакт.
 
     Returns:
         Короткая цитата или None.
@@ -492,12 +496,33 @@ def _reply(message: object) -> dict | None:
     if not text:
         attaches = list(getattr(nested, "attaches", None) or [])
         text = attachment_label(attaches[0]) if attaches else ""
-    sender = getattr(link, "chat_name", None)
+    named = getattr(link, "chat_name", None)
+    if isinstance(named, str) and named.strip():
+        sender = named.strip()
+    else:
+        sender = _nested_author(nested, client)
     return {
-        "messageId": _int_or_none(getattr(nested, "id", None)),
+        "messageId": json_id(getattr(nested, "id", None)),
         "text": text[:200],
-        "senderName": sender if isinstance(sender, str) and sender.strip() else None,
+        "senderName": sender,
     }
+
+
+def _nested_author(nested: object, client: object) -> str | None:
+    """Имя автора исходного сообщения.
+
+    Args:
+        nested: Сообщение, на которое ответили.
+        client: Клиент.
+
+    Returns:
+        «Вы», имя контакта или None.
+    """
+    sender_id = _int_or_none(getattr(nested, "sender", None))
+    me = _own_id(client)
+    if me is not None and sender_id == me:
+        return "Вы"
+    return _sender_name(client, sender_id)
 
 
 def _sender_name(client: object, sender_id: int | None) -> str | None:
@@ -574,6 +599,23 @@ def _duration_ms(raw: object) -> int | None:
     if value < 1000:
         return value * 1000
     return value
+
+
+def json_id(raw: object) -> str | None:
+    """Десятичная строка id MAX.
+
+    Число в JSON Mini App округляется после 2^53. Строка сохраняет id целиком.
+
+    Args:
+        raw: id сообщения, чата, пользователя или файла.
+
+    Returns:
+        Строка цифр или None.
+    """
+    number = _int_or_none(raw)
+    if number is None:
+        return None
+    return str(number)
 
 
 def _int_or_none(raw: object) -> int | None:

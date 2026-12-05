@@ -1,9 +1,16 @@
 import { Input, Spin } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 
-import { api, linkErrorText } from '@/api';
+import { linkErrorText } from '@/api';
 import { PhoneField } from '@/components/PhoneField';
 import { LoginStepEnum } from '@/LoginStepEnum';
+import {
+  useCancelMaxAuthMutation,
+  useLazyGetMaxAuthStatusQuery,
+  useStartMaxAuthMutation,
+  useSubmitMaxCodeMutation,
+  useSubmitMaxPasswordMutation,
+} from '@/store/api';
 import {
   bindBack,
   bindMainButton,
@@ -35,31 +42,46 @@ export const LoginScreen = ({
   const [error, setError] = useState('');
   const nativeMain = mainButtonAvailable();
   const devFallback = import.meta.env.DEV && !nativeMain;
+  const [fetchStatus] = useLazyGetMaxAuthStatusQuery();
+  const [startAuth] = useStartMaxAuthMutation();
+  const [submitCode] = useSubmitMaxCodeMutation();
+  const [submitPassword] = useSubmitMaxPasswordMutation();
+  const [cancelAuth] = useCancelMaxAuthMutation();
 
-  const refreshStatus = useCallback(async (): Promise<LinkStatusInterface | null> => {
-    const status = await api<LinkStatusInterface>('/api/auth/max/status');
-    if (status.linked) {
-      return status;
-    }
-    if (status.step === LoginStepEnum.Code || status.step === LoginStepEnum.Password) {
-      setStep(status.step);
-    } else if (status.step === 'idle' && !status.error) {
-      setStep(LoginStepEnum.Phone);
-    }
-    if (status.phoneMasked) {
-      setPhoneMasked(status.phoneMasked);
-    }
-    if (status.codeLength) {
-      setCodeLength(status.codeLength);
-    }
-    setPasswordHint(status.passwordHint);
-    setResendIn(status.resendIn);
-    if (status.error) {
-      setError(linkErrorText(status.error));
-      haptic('error');
+  /**
+   * Кладёт ответ /status в локальное состояние экрана.
+   *
+   * @param status - Снимок с сервера.
+   * @returns Тот же объект.
+   */
+  const applyStatus = useCallback((status: LinkStatusInterface): LinkStatusInterface => {
+    if (!status.linked) {
+      if (status.step === LoginStepEnum.Code || status.step === LoginStepEnum.Password) {
+        setStep(status.step);
+      } else if (status.step === 'idle' && !status.error) {
+        setStep(LoginStepEnum.Phone);
+      }
+      if (status.phoneMasked) {
+        setPhoneMasked(status.phoneMasked);
+      }
+      if (status.codeLength) {
+        setCodeLength(status.codeLength);
+      }
+      setPasswordHint(status.passwordHint);
+      setResendIn(status.resendIn);
+      if (status.error) {
+        setError(linkErrorText(status.error));
+        haptic('error');
+      }
     }
     return status;
   }, []);
+
+  /** Опрашивает сервер о шаге входа MAX. */
+  const refreshStatus = useCallback(async (): Promise<LinkStatusInterface | null> => {
+    const status = await fetchStatus(undefined, false).unwrap();
+    return applyStatus(status);
+  }, [applyStatus, fetchStatus]);
 
   useEffect(() => {
     let cancel = false;
@@ -150,11 +172,10 @@ export const LoginScreen = ({
     setBusy(true);
     setError('');
     try {
-      const result = await api<{ step: LoginStepEnum; phoneMasked: string; }>(
-        '/api/auth/max/start',
-        { method: 'POST', body: JSON.stringify({ phone: value }) },
-      );
-      setPhoneMasked(result.phoneMasked);
+      const result = await startAuth({ phone: value }).unwrap();
+      if (result.phoneMasked) {
+        setPhoneMasked(result.phoneMasked);
+      }
       setStep(LoginStepEnum.Code);
       setOtp('');
       haptic('light');
@@ -178,10 +199,7 @@ export const LoginScreen = ({
     setBusy(true);
     setError('');
     try {
-      await api('/api/auth/max/code', {
-        method: 'POST',
-        body: JSON.stringify({ code: digits }),
-      });
+      await submitCode({ code: digits }).unwrap();
       await pollUntilDone();
     } catch (reason) {
       setError(linkErrorText(reason));
@@ -201,10 +219,7 @@ export const LoginScreen = ({
     setBusy(true);
     setError('');
     try {
-      await api('/api/auth/max/password', {
-        method: 'POST',
-        body: JSON.stringify({ password: value }),
-      });
+      await submitPassword({ password: value }).unwrap();
       await pollUntilDone();
     } catch (reason) {
       setError(linkErrorText(reason));
@@ -254,7 +269,7 @@ export const LoginScreen = ({
     setBusy(true);
     setError('');
     try {
-      await api('/api/auth/max/cancel', { method: 'POST' });
+      await cancelAuth().unwrap();
     } catch {
       return;
     } finally {

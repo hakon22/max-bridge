@@ -710,6 +710,41 @@ class Repository:
         links = await self.list_links_for_max_message(chat_row_id, max_message_id)
         return [link.telegram_message_id for link in links]
 
+    async def find_telegram_message_id(
+        self,
+        chat_row_id: int,
+        max_message_id: int,
+        telegram_chat_id: int,
+    ) -> int | None:
+        """Первое сообщение Telegram в этом чате для сообщения MAX.
+
+        Пара ищется по индексу (max_chat_id, max_message_id). Обратный путь,
+        Telegram → MAX, закрывает уникальный ключ (telegram_chat_id, telegram_message_id).
+        Отдельная миграция не нужна: оба направления уже есть в схеме.
+        Личка и форум одного сообщения не смешиваются: берётся только этот чат.
+
+        Args:
+            chat_row_id: max_chat.id.
+            max_message_id: id в MAX.
+            telegram_chat_id: Форум или личка, куда отвечаем.
+
+        Returns:
+            Самый ранний telegram message id или None.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(MessageLink.telegram_message_id)
+                .where(
+                    MessageLink.max_chat_id == chat_row_id,
+                    MessageLink.max_message_id == max_message_id,
+                    MessageLink.telegram_chat_id == telegram_chat_id,
+                )
+                .order_by(MessageLink.telegram_message_id)
+                .limit(1)
+            )
+            value = result.scalar_one_or_none()
+            return int(value) if value is not None else None
+
     async def list_links_for_max_message(
         self,
         chat_row_id: int,

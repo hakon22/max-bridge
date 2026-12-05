@@ -16,12 +16,12 @@ export interface LinkStatusInterface {
 export interface FolderInterface {
   id: string;
   title: string;
-  chatIds: number[] | null;
+  chatIds: string[] | null;
 }
 
 /** Строка списка чатов. */
 export interface ChatSummaryInterface {
-  id: number;
+  id: string;
   title: string;
   type: string;
   preview: string;
@@ -34,7 +34,7 @@ export interface ChatSummaryInterface {
 
 /** Свой профиль MAX, чтобы отличать исходящие. */
 export interface MeInterface {
-  id: number;
+  id: string;
   name: string;
 }
 
@@ -68,16 +68,16 @@ export interface KeyButtonInterface {
 
 /** Цитата ответа. */
 export interface ReplyQuoteInterface {
-  messageId: number | null;
+  messageId: string | null;
   text: string;
   senderName: string | null;
 }
 
 /** Сообщение в ленте. */
 export interface ChatMessageInterface {
-  id: number;
-  chatId: number | null;
-  senderId: number | null;
+  id: string;
+  chatId: string | null;
+  senderId: string | null;
   senderName: string | null;
   text: string;
   time: number;
@@ -91,7 +91,7 @@ export interface ChatMessageInterface {
 
 /** Контакт MAX для нового чата. */
 export interface ContactInterface {
-  id: number;
+  id: string;
   name: string;
   phone: string;
   hasAvatar: boolean;
@@ -123,17 +123,17 @@ export type LiveEvent =
   | { type: 'ready'; telegramUserId: number; }
   | { type: 'message'; message: ChatMessageInterface; }
   | { type: 'edit'; message: ChatMessageInterface; }
-  | { type: 'delete'; chatId: number | null; messageIds: number[]; }
+  | { type: 'delete'; chatId: string | null; messageIds: string[]; }
   | {
       type: 'read';
-      chatId: number | null;
-      userId: number | null;
+      chatId: string | null;
+      userId: string | null;
       mark: number | null;
       unread: boolean;
     }
   | {
       type: 'profile';
-      chatId: number;
+      chatId: string;
       title: string;
       hasAvatar: boolean;
       avatarVersion: string;

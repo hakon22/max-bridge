@@ -13,7 +13,7 @@ export const NewChat = ({
   preview: boolean;
   onBack: () => void;
   onStart: (
-    body: { phone?: string; userId?: number; },
+    body: { phone?: string; userId?: string; },
     title: string,
   ) => Promise<void>;
 }) => {
