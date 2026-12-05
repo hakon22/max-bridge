@@ -1,4 +1,78 @@
-import type { ChatSummaryInterface } from '@/types';
+import type { ChatSummaryInterface, PeerPresenceInterface } from '@/types';
+
+const PRESENCE_MINUTE_MS = 60_000;
+const PRESENCE_HOUR_MS = 60 * PRESENCE_MINUTE_MS;
+
+/**
+ * Подпись last seen в шапке личного чата, как в Telegram.
+ *
+ * @param presence - Снимок с сервера.
+ * @param nowMs - Текущее время для относительных подписей.
+ * @returns Строка под именем или null.
+ */
+export const dialogPresenceLabel = (
+  presence: PeerPresenceInterface | undefined,
+  nowMs: number,
+): string | null => {
+  if (presence === undefined) {
+    return null;
+  }
+  if (presence.hidden) {
+    return 'был(а) недавно';
+  }
+  if (presence.online) {
+    return 'в сети';
+  }
+  if (presence.seenMs === null) {
+    return null;
+  }
+  const delta = Math.max(0, nowMs - presence.seenMs);
+  if (delta < PRESENCE_MINUTE_MS) {
+    return 'был(а) только что';
+  }
+  if (delta < PRESENCE_HOUR_MS) {
+    const minutes = Math.floor(delta / PRESENCE_MINUTE_MS);
+    return minutesAgoLabel(minutes);
+  }
+  const seenDate = new Date(presence.seenMs);
+  const nowDate = new Date(nowMs);
+  const clock = seenDate.toLocaleTimeString('ru-RU', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  if (sameDay(seenDate, nowDate)) {
+    return `был(а) в ${clock}`;
+  }
+  const yesterday = new Date(nowDate);
+  yesterday.setDate(nowDate.getDate() - 1);
+  if (sameDay(seenDate, yesterday)) {
+    return `был(а) вчера в ${clock}`;
+  }
+  const day = seenDate.toLocaleDateString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+  return `был(а) ${day}`;
+};
+
+/**
+ * Склоняет «N минут назад» для шапки.
+ *
+ * @param minutes - Целые минуты.
+ * @returns Подпись.
+ */
+const minutesAgoLabel = (minutes: number): string => {
+  const mod10 = minutes % 10;
+  const mod100 = minutes % 100;
+  if (mod10 === 1 && mod100 !== 11) {
+    return `был(а) ${minutes} минуту назад`;
+  }
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) {
+    return `был(а) ${minutes} минуты назад`;
+  }
+  return `был(а) ${minutes} минут назад`;
+};
 
 /**
  * Подзаголовок плавающей шапки чата по типу, если отдельного статуса нет.

@@ -28,6 +28,13 @@ from app.phone import normalize_phone
 from app.voice import looks_like_ogg
 from app.webapp.cache import cached_download, sniff_media_type
 from app.webapp.media import attachment_source, avatar_source
+from app.webapp.presence import (
+    affected_dialogs,
+    dialog_peer_id,
+    fetch_contact_presence,
+    presence_from_event,
+    present_presence,
+)
 from app.webapp.present import (
     _message_time,
     _version,
@@ -248,6 +255,30 @@ class MiniAppService:
                 items.append(present_message(message, run.client, chat))
         items.sort(key=lambda item: (item["time"], int(item["id"])))
         return {"messages": items, "hasMore": len(history) >= HISTORY_UI_PAGE_SIZE}
+
+    async def dialog_presence(self, telegram_id: int, chat_id: int) -> dict:
+        """Присутствие собеседника в личном диалоге (Opcode.CONTACT_PRESENCE / 35).
+
+        Args:
+            telegram_id: Владелец.
+            chat_id: Чат MAX.
+
+        Returns:
+            online, seenMs, hidden для шапки.
+
+        Raises:
+            WebAppError: Не диалог или нет собеседника.
+        """
+        run = self._require(telegram_id)
+        async with run.lock:
+            peer = dialog_peer_id(run.client, chat_id)
+            if peer is None:
+                raise WebAppError(400, "not_dialog")
+            found = await fetch_contact_presence(run.client, [peer])
+            snapshot = found.get(peer)
+            if snapshot is None:
+                raise WebAppError(502, "presence_unavailable")
+            return present_presence(chat_id, snapshot)
 
     async def send(
         self,
@@ -661,6 +692,28 @@ class MiniAppService:
         """
         del client
         await self._profiles.ingest_frame(run, frame, self._repository)
+
+    async def on_presence(self, run: object, event: object) -> None:
+        """NOTIF_PRESENCE (132): онлайн или last seen собеседника.
+
+        Args:
+            run: Прогон.
+            event: PresenceEvent PyMax.
+        """
+        snapshot = presence_from_event(event)
+        if snapshot is None:
+            return
+        client = getattr(run, "client", None)
+        if client is None:
+            return
+        for chat in affected_dialogs(client, {snapshot.user_id}):
+            chat_id = getattr(chat, "id", None)
+            if chat_id is None:
+                continue
+            await self._hub.publish(
+                run.telegram_id,
+                {"type": "presence", **present_presence(int(chat_id), snapshot)},
+            )
 
     async def _loop(self) -> None:
         """Раз в несколько минут проходит по живым аккаунтам."""
