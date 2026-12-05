@@ -141,7 +141,7 @@ export const Composer = ({
    *
    * @param node - Кнопка микрофона или null, когда её уже нет.
    */
-  function bindMic(node: HTMLButtonElement | null): void {
+  const bindMic = (node: HTMLButtonElement | null): void => {
     micCleanup.current?.();
     micCleanup.current = null;
     if (!node) {
@@ -158,19 +158,19 @@ export const Composer = ({
       node.removeEventListener('touchstart', block);
       node.removeEventListener('touchmove', block);
     };
-  }
+  };
 
-  function flash(message: string, holdMs = 2500): void {
+  const flash = (message: string, holdMs = 2500): void => {
     setNotice(message);
     window.clearTimeout(noticeTimer.current);
     noticeTimer.current = window.setTimeout(() => setNotice(''), holdMs);
-  }
+  };
 
   const onFiles: AttachmentsProps['onChange'] = info => {
     setFiles(info.fileList);
   };
 
-  async function record(): Promise<boolean> {
+  const record = async (): Promise<boolean> => {
     haptic('medium');
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       flash(
@@ -187,7 +187,7 @@ export const Composer = ({
       );
     }
     return ok;
-  }
+  };
 
   /**
    * Короткое нажатие только показывает подсказку.
@@ -196,7 +196,7 @@ export const Composer = ({
    *
    * @param event - Нажатие на микрофон.
    */
-  function pressMic(event: PointerEvent<HTMLButtonElement>): void {
+  const pressMic = (event: PointerEvent<HTMLButtonElement>): void => {
     if (gesture.current) {
       return;
     }
@@ -358,9 +358,9 @@ export const Composer = ({
     window.addEventListener('pointerup', onUp, true);
     window.addEventListener('pointercancel', onCancel, true);
     window.addEventListener('touchmove', blockTouch, { capture: true, passive: false });
-  }
+  };
 
-  async function finishVoice(): Promise<void> {
+  const finishVoice = async (): Promise<void> => {
     const take = await voice.stop();
     setLocked(false);
     if (!take || take.durationMs < 1000) {
@@ -368,14 +368,14 @@ export const Composer = ({
       return;
     }
     onSend('', [], take);
-  }
+  };
 
-  function dropVoice(): void {
+  const dropVoice = (): void => {
     voice.cancel();
     setLocked(false);
-  }
+  };
 
-  function submit(): void {
+  const submit = (): void => {
     const trimmed = text.trim();
     const picked = files.flatMap(item =>
       item.originFileObj ? [item.originFileObj] : [],
@@ -388,7 +388,7 @@ export const Composer = ({
     setText('');
     setFiles([]);
     setEmoji(false);
-  }
+  };
 
   const ready =
     Boolean(text.trim()) || files.some(item => item.originFileObj);

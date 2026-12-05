@@ -60,7 +60,7 @@ declare global {
 }
 
 /** start_param из Telegram: initDataUnsafe, строка initData или query. */
-export function readStartParam(): string {
+export const readStartParam = (): string => {
   const app = telegramApp();
   const unsafe = app?.initDataUnsafe?.start_param;
   if (unsafe) {
@@ -71,12 +71,12 @@ export function readStartParam(): string {
     return fromData;
   }
   return new URLSearchParams(location.search).get('tgWebAppStartParam') || '';
-}
+};
 
 /** Возвращает WebApp, если страница открыта внутри Telegram. */
-export function telegramApp(): TelegramWebAppInterface | null {
+export const telegramApp = (): TelegramWebAppInterface | null => {
   return window.Telegram?.WebApp ?? null;
-}
+};
 
 let chromeBound = false;
 let swipeHoldLogged = false;
@@ -85,7 +85,7 @@ let swipeHoldLogged = false;
  * Разворачивает Mini App на весь экран и красит страницу в тему.
  * Возвращает initData, если он есть.
  */
-export function bootTelegram(): string {
+export const bootTelegram = (): string => {
   const app = telegramApp();
   if (!app) {
     return '';
@@ -104,14 +104,14 @@ export function bootTelegram(): string {
   paintHeader(app);
   applySafeAreas(app);
   return app.initData || '';
-}
+};
 
 /**
  * Отключает вертикальный свайп, которым окно закрывается.
  * До Bot API 7.7 вызов ничего не делает. После полного экрана его нужно повторить:
  * переход сбрасывает жест, и следующий свайп снова закрывает страницу.
  */
-export function holdVerticalSwipes(): void {
+export const holdVerticalSwipes = (): void => {
   const app = telegramApp();
   if (!app) {
     return;
@@ -128,23 +128,23 @@ export function holdVerticalSwipes(): void {
   } catch (error) {
     console.info('[voice] disableVerticalSwipes', error);
   }
-}
+};
 
 /** Не добавляет записей истории: жест с края не должен уводить со страницы. */
-function settleHistory(): void {
+const settleHistory = (): void => {
   try {
     history.replaceState(history.state, '', location.href);
   } catch {
     return;
   }
-}
+};
 
 /**
  * Просит подтверждение, пока идёт запись, чтобы жест не закрыл страницу.
  *
  * @param enabled - true на время записи.
  */
-export function setClosingConfirmation(enabled: boolean): void {
+export const setClosingConfirmation = (enabled: boolean): void => {
   const app = telegramApp();
   if (!app) {
     return;
@@ -155,14 +155,14 @@ export function setClosingConfirmation(enabled: boolean): void {
     return;
   }
   app.disableClosingConfirmation?.();
-}
+};
 
 /**
  * Полный экран с Bot API 8.0. На старом клиенте страница просто раскрывается.
  *
  * @param app - Объект WebApp.
  */
-function openFullscreen(app: TelegramWebAppInterface): void {
+const openFullscreen = (app: TelegramWebAppInterface): void => {
   const modern = app.isVersionAtLeast?.('8.0') === true;
   if (modern && app.requestFullscreen) {
     try {
@@ -177,14 +177,14 @@ function openFullscreen(app: TelegramWebAppInterface): void {
   }
   app.expand();
   holdVerticalSwipes();
-}
+};
 
 /**
  * Следит за полным экраном и отступами. Подписка одна на процесс.
  *
  * @param app - Объект WebApp.
  */
-function watchChrome(app: TelegramWebAppInterface): void {
+const watchChrome = (app: TelegramWebAppInterface): void => {
   const refresh = () => {
     applySafeAreas(app);
     paintHeader(app);
@@ -194,14 +194,14 @@ function watchChrome(app: TelegramWebAppInterface): void {
   app.onEvent?.('fullscreenFailed', refresh);
   app.onEvent?.('safeAreaChanged', refresh);
   app.onEvent?.('contentSafeAreaChanged', refresh);
-}
+};
 
 /**
  * Красит шапку, чтобы кнопки поверх полного экрана остались контрастными.
  *
  * @param app - Объект WebApp.
  */
-function paintHeader(app: TelegramWebAppInterface): void {
+const paintHeader = (app: TelegramWebAppInterface): void => {
   const color = app.themeParams.bg_color;
   if (!color || !app.setHeaderColor) {
     return;
@@ -211,7 +211,7 @@ function paintHeader(app: TelegramWebAppInterface): void {
   } catch {
     return;
   }
-}
+};
 
 const insetSides = ['top', 'bottom', 'left', 'right'] as const;
 
@@ -220,10 +220,10 @@ const insetSides = ['top', 'bottom', 'left', 'right'] as const;
  *
  * @param app - Объект WebApp.
  */
-function applySafeAreas(app: TelegramWebAppInterface): void {
+const applySafeAreas = (app: TelegramWebAppInterface): void => {
   writeInsets('safe-area-inset', app.safeAreaInset);
   writeInsets('content-safe-area-inset', app.contentSafeAreaInset);
-}
+};
 
 /**
  * Кладёт четыре стороны в CSS-переменные.
@@ -231,19 +231,19 @@ function applySafeAreas(app: TelegramWebAppInterface): void {
  * @param name - Середина имени переменной.
  * @param inset - Значения из WebApp или пусто.
  */
-function writeInsets(name: string, inset: InsetsInterface | undefined): void {
+const writeInsets = (name: string, inset: InsetsInterface | undefined): void => {
   const root = document.documentElement;
   for (const side of insetSides) {
     const value = inset?.[side];
     const pixels = typeof value === 'number' ? value : 0;
     root.style.setProperty(`--tg-${name}-${side}`, `${pixels}px`);
   }
-}
+};
 
 /** Короткий тактильный отклик. Вне Telegram ничего не делает. */
-export function haptic(
+export const haptic = (
   kind: 'light' | 'medium' | 'success' | 'selection' | 'error',
-): void {
+): void => {
   const feedback = telegramApp()?.HapticFeedback;
   if (!feedback) {
     return;
@@ -257,23 +257,23 @@ export function haptic(
   } else {
     feedback.impactOccurred(kind);
   }
-}
+};
 
 /** Есть ли у WebApp системная MainButton. */
-export function mainButtonAvailable(): boolean {
+export const mainButtonAvailable = (): boolean => {
   return Boolean(telegramApp()?.MainButton);
-}
+};
 
 /**
  * Показывает главную кнопку Telegram и вешает обработчик.
  * Возвращает функцию, которая кнопку прячет.
  */
-export function bindMainButton(
+export const bindMainButton = (
   text: string,
   handler: (() => void) | null,
   enabled: boolean,
   loading = false,
-): () => void {
+): () => void => {
   const button = telegramApp()?.MainButton;
   if (!button) {
     return () => undefined;
@@ -304,13 +304,13 @@ export function bindMainButton(
     button.hide();
     button.hideProgress();
   };
-}
+};
 
 /**
  * Показывает системную кнопку «назад» и вызывает handler.
  * Возвращает функцию, которая кнопку прячет.
  */
-export function bindBack(handler: (() => void) | null): () => void {
+export const bindBack = (handler: (() => void) | null): () => void => {
   const button = telegramApp()?.BackButton;
   if (!button || !handler) {
     return () => undefined;
@@ -321,7 +321,7 @@ export function bindBack(handler: (() => void) | null): () => void {
     button.offClick(handler);
     button.hide();
   };
-}
+};
 
 /** Цвета, которыми красится и страница, и Ant Design. */
 export interface TelegramColorsInterface {
@@ -335,7 +335,7 @@ export interface TelegramColorsInterface {
 }
 
 /** Читает уже применённую тему. До Telegram остаются тёмные цвета из CSS. */
-export function readTheme(): TelegramColorsInterface {
+export const readTheme = (): TelegramColorsInterface => {
   const root = document.documentElement;
   const scheme = root.dataset.theme === 'light' ? 'light' : 'dark';
   const style = getComputedStyle(root);
@@ -350,10 +350,10 @@ export function readTheme(): TelegramColorsInterface {
     button: pick('--button', '#3390ec'),
     buttonText: pick('--button-text', '#ffffff'),
   };
-}
+};
 
 /** Переносит цвета Telegram в CSS-переменные. */
-function applyTheme(scheme: string, params: Record<string, string>): void {
+const applyTheme = (scheme: string, params: Record<string, string>): void => {
   const root = document.documentElement;
   root.dataset.theme = scheme === 'light' ? 'light' : 'dark';
   const map: Record<string, string> = {
@@ -369,4 +369,4 @@ function applyTheme(scheme: string, params: Record<string, string>): void {
       root.style.setProperty(variable, params[key]);
     }
   }
-}
+};

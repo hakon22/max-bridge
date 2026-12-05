@@ -67,7 +67,12 @@ export default tseslint.config(
           filter: { regex: '^Window$', match: false },
         },
         { selector: 'enum', format: ['PascalCase'], suffix: ['Enum'] },
+        {
+          selector: 'enumMember',
+          format: ['UPPER_CASE'],
+        },
       ],
+      'func-style': ['error', 'expression', { allowArrowFunctions: true }],
       '@typescript-eslint/no-explicit-any': 'error',
       'no-restricted-syntax': [
         'error',

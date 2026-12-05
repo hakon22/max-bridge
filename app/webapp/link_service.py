@@ -3,6 +3,7 @@
 from app.max_runtime.manager import LinkFailure, MaxManager
 from app.phone import is_sms_code, mask_phone, normalize_phone
 from app.webapp.auth import account_is_linked
+from app.webapp.link_step import LinkAuthStep
 from app.webapp.link_tracker import LinkAuthTracker, SmsMetaInterface
 
 
@@ -55,11 +56,11 @@ class WebAppLinkService:
         if not linked:
             body.update(self._tracker.snapshot(telegram_id))
             run = self._manager.pending_link(telegram_id)
-            if run is not None and body["step"] == "idle":
+            if run is not None and body["step"] == LinkAuthStep.IDLE.value:
                 meta = run.sms_meta
                 if meta is not None and run.code_provider is not None:
                     if run.code_provider.code_requested.is_set():
-                        body["step"] = "code"
+                        body["step"] = LinkAuthStep.CODE.value
                         body["phoneMasked"] = mask_phone(run.phone)
                         body["codeLength"] = meta.code_length
         return body

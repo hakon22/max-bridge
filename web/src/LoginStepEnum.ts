@@ -1,6 +1,7 @@
-/** Шаг экрана входа в MAX. */
+/** Шаг экрана входа в MAX. Совпадает с полем step в /api/auth/max. */
 export enum LoginStepEnum {
-  Phone = 'phone',
-  Code = 'code',
-  Password = 'password',
+  PHONE = 'PHONE',
+  CODE = 'CODE',
+  PASSWORD = 'PASSWORD',
+  IDLE = 'IDLE',
 }
