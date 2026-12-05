@@ -184,6 +184,20 @@ class MaxManager:
             return None
         return run
 
+    def run_for_account(self, account_id: int) -> AccountRun | None:
+        """Живой клиент этого аккаунта MAX.
+
+        Args:
+            account_id: max_account.id.
+
+        Returns:
+            Прогон или None, если сессия не на связи.
+        """
+        run = self._runs.get(account_id)
+        if run is None or not run.alive or run.stopping:
+            return None
+        return run
+
     def alive_runs(self) -> list[AccountRun]:
         """Клиенты, которые сейчас на связи.
 

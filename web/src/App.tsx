@@ -2,14 +2,33 @@ import { ConfigProvider, theme } from 'antd';
 import ruRU from 'antd/locale/ru_RU';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
-import { ApiError, api, gateText, setInitData } from '@/api';
+import { ApiError, api, gateText, setInitData, toApiError } from '@/api';
 import { flushClientLog } from '@/clientLog';
 import { MediaViewer } from '@/components/MediaViewer';
 import { NewChat } from '@/components/NewChat';
 import { useSocket } from '@/hooks/useSocket';
-import { applyLiveEvent, mergePage, type LiveStateInterface } from '@/live';
 import { quoteFrom } from '@/replyGesture';
 import { chatIdFromStartParam } from '@/startChat';
+import { store } from '@/store';
+import { bridgeApi } from '@/store/api';
+import {
+  chatClosed,
+  chatOpened,
+  chatUpserted,
+  chatsLoaded,
+  messageAccepted,
+  messageDropped,
+  messageReconciled,
+  pageArrived,
+  pageFailed,
+  pageRequested,
+  selectChatRows,
+  selectFolders,
+  selectOpenChatId,
+  selectThread,
+  socketReceived,
+} from '@/store/deskSlice';
+import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import {
   bindBack,
   bootTelegram,
@@ -21,12 +40,9 @@ import {
 
 import type {
   AttachmentInterface,
-  ChatBundleInterface,
   ChatMessageInterface,
   ChatSummaryInterface,
-  HistoryPageInterface,
   LiveEvent,
-  ThreadInterface,
 } from '@/types';
 
 const ChatList = lazy(() =>
@@ -36,16 +52,9 @@ const ChatScreen = lazy(() =>
   import('@/components/ChatScreen').then(module => ({ default: module.ChatScreen })),
 );
 
-const emptyThread: ThreadInterface = {
-  items: [],
-  hasMore: true,
-  loading: false,
-};
-
-/** Результат одного входа: сессия и список чатов. */
+/** Результат одного входа: MAX уже привязан или ещё нет. */
 interface BootResultInterface {
   linked: boolean;
-  list: ChatBundleInterface | null;
 }
 
 let bootPromise: Promise<BootResultInterface> | null = null;
@@ -53,17 +62,16 @@ let bootToken = '';
 
 /**
  * Один заход на подпись. Повторный вызов при двойном монтировании не шлёт второй запрос.
- * Если подпись ещё не принята, читает её ещё раз.
  *
  * @param initData - Подпись из клиента.
- * @returns Сессия и список, если MAX уже привязан.
+ * @returns Сессия.
  */
-const loadDesk = (initData: string): Promise<BootResultInterface> => {
+const loadSession = (initData: string): Promise<BootResultInterface> => {
   if (bootPromise && bootToken === initData) {
     return bootPromise;
   }
   bootToken = initData;
-  bootPromise = openDesk(initData).catch(error => {
+  bootPromise = openSession(initData).catch(error => {
     bootPromise = null;
     bootToken = '';
     throw error;
@@ -72,12 +80,12 @@ const loadDesk = (initData: string): Promise<BootResultInterface> => {
 };
 
 /**
- * Проверяет подпись и забирает список чатов.
+ * Проверяет подпись Telegram.
  *
  * @param initData - Подпись из клиента.
- * @returns Сессия и список.
+ * @returns Признак привязки MAX.
  */
-const openDesk = async (initData: string): Promise<BootResultInterface> => {
+const openSession = async (initData: string): Promise<BootResultInterface> => {
   let data = initData;
   let session: { linked: boolean; };
   try {
@@ -94,11 +102,7 @@ const openDesk = async (initData: string): Promise<BootResultInterface> => {
     setInitData(fresh);
     session = await postSession(fresh);
   }
-  if (!session.linked) {
-    return { linked: false, list: null };
-  }
-  const list = await api<ChatBundleInterface>('/api/chats');
-  return { linked: true, list };
+  return { linked: session.linked };
 };
 
 /**
@@ -115,14 +119,13 @@ const postSession = (initData: string): Promise<{ linked: boolean; }> =>
 
 /** Mini App: список чатов и переписка своего MAX. */
 export const App = () => {
+  const dispatch = useAppDispatch();
+  const chats = useAppSelector(selectChatRows);
+  const folders = useAppSelector(selectFolders);
+  const openId = useAppSelector(selectOpenChatId);
+  const thread = useAppSelector(state => selectThread(state, openId));
   const [phase, setPhase] = useState<'boot' | 'gate' | 'ready'>('boot');
   const [gate, setGate] = useState('');
-  const [bundle, setBundle] = useState<ChatBundleInterface | null>(null);
-  const [desk, setDesk] = useState<LiveStateInterface>({
-    chats: [],
-    threads: {},
-  });
-  const [openId, setOpenId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [folder, setFolder] = useState('all');
   const [reply, setReply] = useState<ChatMessageInterface | null>(null);
@@ -134,10 +137,51 @@ export const App = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState(false);
-  const openRef = useRef<string | null>(null);
   const previewRef = useRef(false);
-  openRef.current = openId;
   previewRef.current = preview;
+
+  const loadOlder = useCallback(async (id: string, before: number | null) => {
+    if (import.meta.env.DEV && previewRef.current) {
+      if (new URLSearchParams(window.location.search).has('loading')) {
+        dispatch(pageRequested(id));
+        return;
+      }
+      const mod = await import('@/preview');
+      dispatch(pageArrived({
+        chatId: id,
+        messages: mod.previewMessages(id),
+        hasMore: false,
+      }));
+      return;
+    }
+    dispatch(pageRequested(id));
+    try {
+      const page = await take(
+        dispatch(
+          bridgeApi.endpoints.getMessages.initiate(
+            { chatId: id, before },
+            { forceRefetch: true },
+          ),
+        ),
+      );
+      dispatch(pageArrived({
+        chatId: id,
+        messages: page.messages,
+        hasMore: page.hasMore,
+      }));
+      if (before !== null && before !== undefined) {
+        return;
+      }
+      const items = selectThread(store.getState(), id)?.items ?? [];
+      const last = items.at(-1);
+      if (last && !last.id.startsWith('pending:')) {
+        rememberRead(dispatch, id, last.id);
+      }
+    } catch (reason) {
+      dispatch(pageFailed(id));
+      setError(gateText(reason));
+    }
+  }, [dispatch]);
 
   useEffect(() => {
     const initData = bootTelegram();
@@ -151,10 +195,8 @@ export const App = () => {
           if (cancel) {
             return;
           }
-          const demo = mod.previewBundle();
+          dispatch(chatsLoaded(mod.previewBundle()));
           setPreview(true);
-          setBundle(demo);
-          setDesk({ chats: demo.chats, threads: {} });
           setPhase('ready');
           return;
         }
@@ -167,42 +209,27 @@ export const App = () => {
       setInitData(initData);
       flushClientLog().catch(() => undefined);
       try {
-        const session = await loadDesk(initData);
+        const session = await loadSession(initData);
         if (cancel) {
           return;
         }
-        if (!session.linked || !session.list) {
+        if (!session.linked) {
           setGate('Привяжите MAX командой /link в боте.');
           setPhase('gate');
           return;
         }
-        setBundle(session.list);
-        setDesk({ chats: session.list.chats, threads: {} });
+        const list = await take(
+          dispatch(bridgeApi.endpoints.getChats.initiate({ fresh: false })),
+        );
+        if (cancel) {
+          return;
+        }
+        dispatch(chatsLoaded(list));
         setPhase('ready');
         const startId = chatIdFromStartParam(readStartParam());
-        if (startId && !cancel) {
-          setOpenId(startId);
-          setReply(null);
-          const page = await api<HistoryPageInterface>(
-            `/api/chats/${startId}/messages`,
-          );
-          if (cancel) {
-            return;
-          }
-          setDesk(current => ({
-            ...current,
-            chats: current.chats.map(chat =>
-              chat.id === startId ? { ...chat, unread: 0 } : chat,
-            ),
-            threads: {
-              ...current.threads,
-              [startId]: mergePage(undefined, page),
-            },
-          }));
-          const last = [...page.messages].sort((a, b) => a.time - b.time).at(-1);
-          if (last) {
-            await markRead(startId, last.id);
-          }
+        if (startId) {
+          dispatch(chatOpened(startId));
+          await loadOlder(startId, null);
         }
       } catch (reason) {
         if (cancel) {
@@ -215,7 +242,7 @@ export const App = () => {
     return () => {
       cancel = true;
     };
-  }, []);
+  }, [dispatch, loadOlder]);
 
   useEffect(() => {
     const fit = () => {
@@ -235,39 +262,48 @@ export const App = () => {
     if (previewRef.current) {
       return;
     }
-    const list = await api<ChatBundleInterface>(
-      force ? '/api/chats?fresh=1' : '/api/chats',
+    const list = await take(
+      dispatch(
+        bridgeApi.endpoints.getChats.initiate(
+          { fresh: force },
+          { forceRefetch: true },
+        ),
+      ),
     );
-    setBundle(list);
-    setDesk(current => ({ ...current, chats: list.chats }));
-  }, []);
+    dispatch(chatsLoaded(list));
+  }, [dispatch]);
 
   const onEvent = useCallback(
     (event: LiveEvent) => {
       if (event.type === 'ready') {
         return;
       }
-      if (
-        event.type === 'message' &&
-        event.message.chatId === openRef.current
-      ) {
-        markRead(event.message.chatId, event.message.id).catch(() => undefined);
-      }
-      setDesk(current => {
-        const chatId = event.type === 'message' ? event.message.chatId : null;
-        if (
-          chatId !== null &&
-          chatId !== undefined &&
-          !current.chats.some(chat => chat.id === chatId)
-        ) {
-          queueMicrotask(() => {
-            refreshList(false).catch(() => undefined);
-          });
+      if (event.type === 'message') {
+        const chatId = event.message.chatId;
+        if (chatId) {
+          const known = Boolean(store.getState().desk.chats.entities[chatId]);
+          if (!known) {
+            take(
+              dispatch(
+                bridgeApi.endpoints.getChats.initiate(
+                  { fresh: false },
+                  { forceRefetch: true },
+                ),
+              ),
+            )
+              .then(list => {
+                dispatch(chatsLoaded(list));
+              })
+              .catch(() => undefined);
+          }
+          if (chatId === store.getState().desk.openChatId) {
+            rememberRead(dispatch, chatId, event.message.id);
+          }
         }
-        return applyLiveEvent(current, event, openRef.current);
-      });
+      }
+      dispatch(socketReceived(event));
     },
-    [refreshList],
+    [dispatch],
   );
 
   useSocket(phase === 'ready' && !preview, onEvent);
@@ -285,91 +321,18 @@ export const App = () => {
         setDrafting(false);
         return;
       }
-      setOpenId(null);
+      dispatch(chatClosed());
       setReply(null);
     });
-  }, [openId, viewer, drafting]);
+  }, [dispatch, openId, viewer, drafting]);
 
-  /** Открывает чат и подгружает последнюю страницу, если её ещё нет. */
+  /** Открывает чат и забирает свежий хвост, даже если лента уже была на экране. */
   async function openChat(id: string): Promise<void> {
     haptic('light');
-    setOpenId(id);
+    dispatch(chatOpened(id));
     setReply(null);
     setError('');
-    setDesk(current => ({
-      ...current,
-      chats: current.chats.map(chat =>
-        chat.id === id ? { ...chat, unread: 0 } : chat,
-      ),
-    }));
-    if (!desk.threads[id]) {
-      await loadOlder(id, null);
-    }
-  }
-
-  /** Просит предыдущую страницу. before=null — самая свежая. */
-  async function loadOlder(id: string, before: number | null): Promise<void> {
-    if (import.meta.env.DEV && previewRef.current) {
-      if (new URLSearchParams(window.location.search).has('loading')) {
-        setDesk(current => ({
-          ...current,
-          threads: {
-            ...current.threads,
-            [id]: {
-              ...(current.threads[id] ?? emptyThread),
-              loading: true,
-            },
-          },
-        }));
-        return;
-      }
-      const mod = await import('@/preview');
-      setDesk(current => ({
-        ...current,
-        threads: {
-          ...current.threads,
-          [id]: mergePage(current.threads[id], {
-            messages: mod.previewMessages(id),
-            hasMore: false,
-          }),
-        },
-      }));
-      return;
-    }
-    setDesk(current => ({
-      ...current,
-      threads: {
-        ...current.threads,
-        [id]: { ...(current.threads[id] ?? emptyThread), loading: true },
-      },
-    }));
-    try {
-      const query =
-        before === null || before === undefined ? '' : `?before=${before}`;
-      const page = await api<HistoryPageInterface>(
-        `/api/chats/${id}/messages${query}`,
-      );
-      setDesk(current => ({
-        ...current,
-        threads: {
-          ...current.threads,
-          [id]: mergePage(current.threads[id], page),
-        },
-      }));
-      const last = [...page.messages].sort((a, b) => a.time - b.time).at(-1);
-      if ((before === null || before === undefined) && last) {
-        await markRead(id, last.id);
-      }
-    } catch (reason) {
-      setDesk(current => ({
-        ...current,
-        threads: {
-          ...current.threads,
-          [id]: { ...(current.threads[id] ?? emptyThread), loading: false },
-        },
-      }));
-      setError(gateText(reason));
-    }
+    await loadOlder(id, null);
   }
 
   /** Отправляет текст, файлы или голосовое и сразу показывает свой пузырь. */
@@ -383,28 +346,33 @@ export const App = () => {
     }
     if (import.meta.env.DEV && previewRef.current) {
       const local = localMessage(openId, text, reply);
-      setDesk(current =>
-        applyLiveEvent(current, { type: 'message', message: local }, openId),
-      );
+      dispatch(messageAccepted(local));
       setReply(null);
       return;
     }
+    const pendingId = nextPendingId();
+    const cleaned = text.trim();
+    dispatch(messageAccepted(pendingMessage(openId, pendingId, cleaned, reply)));
     setBusy(true);
     setError('');
     try {
-      const sent = await postMessage(
-        openId,
-        text,
-        reply?.id ?? null,
-        files,
-        voice,
+      const sent = await take(
+        dispatch(
+          bridgeApi.endpoints.sendMessage.initiate({
+            chatId: openId,
+            pendingId,
+            text: cleaned,
+            replyTo: reply?.id ?? null,
+            files,
+            voice,
+          }),
+        ),
       );
-      setDesk(current =>
-        applyLiveEvent(current, { type: 'message', message: sent }, openId),
-      );
+      dispatch(messageReconciled({ pendingId, message: sent }));
       setReply(null);
       haptic('success');
     } catch (reason) {
+      dispatch(messageDropped({ messageId: pendingId }));
       setError(gateText(reason));
     } finally {
       setBusy(false);
@@ -418,35 +386,29 @@ export const App = () => {
   ): Promise<void> {
     if (import.meta.env.DEV && previewRef.current) {
       const chat = previewChat(title);
-      setDesk(current => ({ ...current, chats: [chat, ...current.chats] }));
+      dispatch(chatUpserted(chat));
       setDrafting(false);
       await openChat(chat.id);
       return;
     }
-    const opened = await api<{ chat: ChatSummaryInterface; }>(
-      '/api/chats/open',
-      {
-        method: 'POST',
-        body: JSON.stringify(body),
-      },
-    );
-    setDesk(current => ({
-      ...current,
-      chats: [
-        opened.chat,
-        ...current.chats.filter(chat => chat.id !== opened.chat.id),
-      ],
-    }));
-    setDrafting(false);
-    await openChat(opened.chat.id);
+    try {
+      const opened = await take(
+        dispatch(bridgeApi.endpoints.openDialog.initiate(body)),
+      );
+      dispatch(chatUpserted(opened.chat));
+      setDrafting(false);
+      await openChat(opened.chat.id);
+    } catch (reason) {
+      throw toApiError(reason);
+    }
   }
 
-  const openChatRow = desk.chats.find(chat => chat.id === openId) ?? null;
+  const openChatRow = chats.find(chat => chat.id === openId) ?? null;
 
   if (phase === 'boot') {
     return <p className="gate">Открываю чаты…</p>;
   }
-  if (phase === 'gate' || !bundle) {
+  if (phase === 'gate') {
     return <p className="gate">{gate}</p>;
   }
 
@@ -456,9 +418,9 @@ export const App = () => {
         <div hidden={Boolean(openChatRow) || drafting}>
           <Suspense fallback={<p className="older">загрузка</p>}>
           <ChatList
-            folders={bundle.folders}
+            folders={folders}
             folderId={folder}
-            chats={desk.chats}
+            chats={chats}
             query={query}
             onQuery={setQuery}
             onFolder={setFolder}
@@ -476,15 +438,14 @@ export const App = () => {
           <Suspense fallback={<p className="gate">Открываю чат…</p>}>
           <ChatScreen
             chat={openChatRow}
-            thread={desk.threads[openChatRow.id]}
+            thread={thread}
             reply={reply}
             busy={busy}
             onBack={() => {
-              setOpenId(null);
+              dispatch(chatClosed());
               setReply(null);
             }}
             onLoadOlder={() => {
-              const thread = desk.threads[openChatRow.id];
               const oldest = thread?.items[0];
               if (!oldest?.time) {
                 return;
@@ -541,6 +502,45 @@ function antdTheme(colors: TelegramColorsInterface) {
   };
 }
 
+/** Разовый запрос RTK Query, который надо дождаться и отпустить. */
+interface TakenRequestInterface<T> {
+  unwrap: () => Promise<T>;
+  unsubscribe?: () => void;
+}
+
+/**
+ * Ждёт разовый запрос и сразу снимает подписку кэша, если она есть.
+ *
+ * @param request - Результат initiate.
+ * @returns Данные ответа.
+ */
+async function take<T>(request: TakenRequestInterface<T>): Promise<T> {
+  try {
+    return await request.unwrap();
+  } finally {
+    if (request.unsubscribe) {
+      request.unsubscribe();
+    }
+  }
+}
+
+/**
+ * Ставит отметку прочтения. Ошибка не мешает читать чат.
+ *
+ * @param dispatch - Диспетчер.
+ * @param chatId - Чат.
+ * @param messageId - До какого сообщения.
+ */
+function rememberRead(
+  dispatch: ReturnType<typeof useAppDispatch>,
+  chatId: string,
+  messageId: string,
+): void {
+  take(
+    dispatch(bridgeApi.endpoints.markRead.initiate({ chatId, messageId })),
+  ).catch(() => undefined);
+}
+
 /** Строка чата, которого ещё нет на сервере: только предпросмотр. */
 function previewChat(title: string): ChatSummaryInterface {
   return {
@@ -556,70 +556,34 @@ function previewChat(title: string): ChatSummaryInterface {
   };
 }
 
-/** Ставит отметку прочтения. Ошибка не мешает читать чат. */
-async function markRead(
-  chatId: string | null,
-  messageId: string,
-): Promise<void> {
-  if (chatId === null || chatId === undefined) {
-    return;
+/** Временный id оптимистичного пузыря. */
+function nextPendingId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `pending:${crypto.randomUUID()}`;
   }
-  try {
-    await api(`/api/chats/${chatId}/read`, {
-      method: 'POST',
-      body: JSON.stringify({ messageId }),
-    });
-  } catch {
-    return;
-  }
+  return `pending:${Date.now()}:${Math.random().toString(16).slice(2)}`;
 }
 
-/** Собирает JSON или форму и отдаёт сообщение, которое вернул сервер. */
-async function postMessage(
+/**
+ * Пузырь, который виден сразу. Серверный id потом занимает его место.
+ *
+ * @param chatId - Чат.
+ * @param pendingId - Временный id.
+ * @param text - Текст, тот же, что уйдёт на сервер.
+ * @param reply - Сообщение, на которое отвечают.
+ * @returns Сообщение для стора.
+ */
+function pendingMessage(
   chatId: string,
-  text: string,
-  replyTo: string | null,
-  files: File[],
-  voice: { blob: Blob; durationMs: number; } | null,
-): Promise<ChatMessageInterface> {
-  if (files.length === 0 && !voice) {
-    return api<ChatMessageInterface>(`/api/chats/${chatId}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({ text, replyTo }),
-    });
-  }
-  const form = new FormData();
-  form.set('text', text);
-  if (replyTo !== null && replyTo !== undefined) {
-    form.set('replyTo', String(replyTo));
-  }
-  for (const file of files) {
-    form.append('files', file);
-  }
-  if (voice) {
-    const named = new File([voice.blob], 'voice.webm', {
-      type: voice.blob.type || 'audio/webm',
-    });
-    form.set('voice', named);
-    form.set('voiceDuration', String(voice.durationMs));
-  }
-  return api<ChatMessageInterface>(`/api/chats/${chatId}/messages`, {
-    method: 'POST',
-    body: form,
-  });
-}
-
-/** Пузырь для режима предпросмотра, когда сервера нет. */
-function localMessage(
-  chatId: string,
+  pendingId: string,
   text: string,
   reply: ChatMessageInterface | null,
 ): ChatMessageInterface {
   return {
-    id: String(Date.now()),
+    id: pendingId,
     chatId,
-    senderId: '1',
-    senderName: 'Я',
+    senderId: null,
+    senderName: null,
     text,
     time: Date.now(),
     own: true,
@@ -636,4 +600,13 @@ function localMessage(
       : null,
     attachments: [],
   };
+}
+
+/** Пузырь для режима предпросмотра, когда сервера нет. */
+function localMessage(
+  chatId: string,
+  text: string,
+  reply: ChatMessageInterface | null,
+): ChatMessageInterface {
+  return pendingMessage(chatId, String(Date.now()), text, reply);
 }
