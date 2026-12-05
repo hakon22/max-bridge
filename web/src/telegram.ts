@@ -19,9 +19,13 @@ interface TelegramWebAppInterface {
   disableVerticalSwipes?: () => void;
   isVersionAtLeast?: (version: string) => boolean;
   requestFullscreen?: () => void;
+  isFullscreen?: boolean;
+  viewportHeight?: number;
+  viewportStableHeight?: number;
   enableClosingConfirmation?: () => void;
   disableClosingConfirmation?: () => void;
   setHeaderColor?: (color: string) => void;
+  setBackgroundColor?: (color: string) => void;
   onEvent?: (name: string, handler: () => void) => void;
   offEvent?: (name: string, handler: () => void) => void;
   safeAreaInset?: InsetsInterface;
@@ -203,14 +207,44 @@ const watchChrome = (app: TelegramWebAppInterface): void => {
  */
 const paintHeader = (app: TelegramWebAppInterface): void => {
   const color = app.themeParams.bg_color;
-  if (!color || !app.setHeaderColor) {
+  if (!color) {
     return;
   }
   try {
-    app.setHeaderColor(color);
+    app.setHeaderColor?.(color);
+    app.setBackgroundColor?.(color);
   } catch {
     return;
   }
+};
+
+/**
+ * Подгоняет высоту приложения под видимую область WebView.
+ * Берёт viewportHeight из Telegram и учитывает visualViewport при клавиатуре.
+ *
+ * @param write - Записывает высоту в пикселях.
+ * @returns Отписка от слушателей.
+ */
+export const bindViewportHeight = (write: (height: number) => void): (() => void) => {
+  const app = telegramApp();
+  const fit = (): void => {
+    const fromTelegram = app?.viewportHeight;
+    const fromView = window.visualViewport?.height ?? window.innerHeight;
+    let height = fromView;
+    if (typeof fromTelegram === 'number' && fromTelegram > 0) {
+      height = Math.min(fromTelegram, fromView);
+    }
+    write(height);
+  };
+  fit();
+  window.visualViewport?.addEventListener('resize', fit);
+  window.visualViewport?.addEventListener('scroll', fit);
+  app?.onEvent?.('viewportChanged', fit);
+  return () => {
+    window.visualViewport?.removeEventListener('resize', fit);
+    window.visualViewport?.removeEventListener('scroll', fit);
+    app?.offEvent?.('viewportChanged', fit);
+  };
 };
 
 const insetSides = ['top', 'bottom', 'left', 'right'] as const;

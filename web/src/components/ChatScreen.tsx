@@ -46,6 +46,8 @@ export const ChatScreen = ({
   ) => void;
 }) => {
   const items = thread?.items ?? [];
+  const screen = useRef<HTMLElement>(null);
+  const floatHead = useRef<HTMLElement>(null);
   const focusComposer = useRef<() => void>(() => undefined);
   const rememberFocus = useCallback((focus: () => void) => {
     focusComposer.current = focus;
@@ -79,9 +81,31 @@ export const ChatScreen = ({
     chat.type === 'DIALOG'
       ? dialogPresenceLabel(presence, Date.now())
       : chatHeaderStatus(chat);
+
+  useEffect(() => {
+    const root = screen.current;
+    const head = floatHead.current;
+    if (!root) {
+      return;
+    }
+    const syncHeadInset = (): void => {
+      const height = head?.offsetHeight ?? 0;
+      if (height > 0) {
+        root.style.setProperty('--chat-float-head-inset', `${height}px`);
+      }
+    };
+    syncHeadInset();
+    if (!head || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const observer = new ResizeObserver(syncHeadInset);
+    observer.observe(head);
+    return () => observer.disconnect();
+  }, [statusLine, chat.title]);
+
   return (
-    <section className="screen chat-screen">
-      <header className="chat-float-head">
+    <section ref={screen} className="screen chat-screen">
+      <header ref={floatHead} className="chat-float-head">
         <div className="chat-float-head-side" aria-hidden="true" />
         <div className="chat-float-head-pill">
           <h1>{chat.title}</h1>
