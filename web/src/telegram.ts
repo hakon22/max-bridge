@@ -264,6 +264,11 @@ export function mainButtonAvailable(): boolean {
   return Boolean(telegramApp()?.MainButton);
 }
 
+/** Есть ли у WebApp системная кнопка «назад» в шапке. */
+export const backButtonAvailable = (): boolean => {
+  return Boolean(telegramApp()?.BackButton);
+};
+
 /**
  * Показывает главную кнопку Telegram и вешает обработчик.
  * Возвращает функцию, которая кнопку прячет.

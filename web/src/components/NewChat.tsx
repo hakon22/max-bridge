@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import { ApiError } from '@/api';
 import { PhoneField } from '@/components/PhoneField';
+import { backButtonAvailable } from '@/telegram';
 
 /** Новый диалог по номеру. Адресную книгу Telegram отдать не может. */
 export const NewChat = ({
@@ -17,6 +18,7 @@ export const NewChat = ({
     title: string,
   ) => Promise<void>;
 }) => {
+  const devBack = import.meta.env.DEV && !backButtonAvailable();
   const [phone, setPhone] = useState<string | undefined>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -40,9 +42,11 @@ export const NewChat = ({
   return (
     <section className="screen">
       <header className="topbar">
-        <button type="button" className="back" onClick={onBack}>
-          ‹
-        </button>
+        {devBack ? (
+          <button type="button" className="back" onClick={onBack}>
+            ‹
+          </button>
+        ) : null}
         <h1>Новый чат</h1>
       </header>
       <div className="phone-row">

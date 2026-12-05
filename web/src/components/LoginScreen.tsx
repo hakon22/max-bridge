@@ -12,6 +12,7 @@ import {
   useSubmitMaxPasswordMutation,
 } from '@/store/api';
 import {
+  backButtonAvailable,
   bindBack,
   bindMainButton,
   haptic,
@@ -42,6 +43,7 @@ export const LoginScreen = ({
   const [error, setError] = useState('');
   const nativeMain = mainButtonAvailable();
   const devFallback = import.meta.env.DEV && !nativeMain;
+  const devBack = import.meta.env.DEV && !backButtonAvailable();
   const [fetchStatus] = useLazyGetMaxAuthStatusQuery();
   const [startAuth] = useStartMaxAuthMutation();
   const [submitCode] = useSubmitMaxCodeMutation();
@@ -303,9 +305,11 @@ export const LoginScreen = ({
         {step === LoginStepEnum.Phone ? <h1>Вход в MAX</h1> : null}
         {step === LoginStepEnum.Code ? (
           <>
-            <button type="button" className="back" onClick={() => backToPhone()}>
-              ‹
-            </button>
+            {devBack ? (
+              <button type="button" className="back" onClick={() => backToPhone()}>
+                ‹
+              </button>
+            ) : null}
             <div className="login-heading">
               <h1>Код из SMS</h1>
               <p className="login-sub">
@@ -316,9 +320,11 @@ export const LoginScreen = ({
         ) : null}
         {step === LoginStepEnum.Password ? (
           <>
-            <button type="button" className="back" onClick={() => backToPhone()}>
-              ‹
-            </button>
+            {devBack ? (
+              <button type="button" className="back" onClick={() => backToPhone()}>
+                ‹
+              </button>
+            ) : null}
             <div className="login-heading">
               <h1>Пароль MAX</h1>
               <p className="login-sub">Двухфакторная защита аккаунта</p>

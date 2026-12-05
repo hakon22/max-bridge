@@ -16,6 +16,7 @@ import {
   swipeShift,
 } from '@/replyGesture';
 import { haptic } from '@/telegram';
+import { countMessagesBelowSeen } from '@/threadBelowCount';
 
 import type { AttachmentInterface, ChatMessageInterface } from '@/types';
 
@@ -304,7 +305,7 @@ export const MessageList = ({
 }) => {
   const [away, setAway] = useState(false);
   const [below, setBelow] = useState(0);
-  const seen = useRef(items.length);
+  const seenNewestId = useRef<string | null>(null);
   const itemsRef = useRef(items);
   const drag = useRef<DragInterface | null>(null);
   const lastTap = useRef<{ id: string; at: number; } | null>(null);
@@ -330,16 +331,16 @@ export const MessageList = ({
   const jumpDownRef = useRef(jumpDown);
   jumpDownRef.current = jumpDown;
 
+  const tailId = items.length > 0 ? items[items.length - 1].id : null;
+
   useEffect(() => {
     if (stick.current) {
-      seen.current = items.length;
+      seenNewestId.current = tailId;
       setBelow(0);
       return;
     }
-    if (items.length > seen.current) {
-      setBelow(items.length - seen.current);
-    }
-  }, [items.length, stick]);
+    setBelow(countMessagesBelowSeen(items, seenNewestId.current));
+  }, [items, tailId]);
 
   revealRef.current = () => {
     const id = jumpId.current;
@@ -417,7 +418,9 @@ export const MessageList = ({
         const sitting = stick.current;
         setAway(!sitting);
         if (sitting) {
-          seen.current = items.length;
+          const list = itemsRef.current;
+          const newest = list.length > 0 ? list[list.length - 1].id : null;
+          seenNewestId.current = newest;
           setBelow(0);
         }
       }}
