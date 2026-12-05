@@ -1,10 +1,13 @@
 import { Spin } from 'antd';
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Avatar } from '@/components/Avatar';
 import { Composer } from '@/components/Composer';
 import { MessageList } from '@/components/MessageList';
-import { chatHeaderStatus } from '@/format';
+import { chatHeaderStatus, dialogPresenceLabel } from '@/format';
+import { bridgeApi } from '@/store/api';
+import { selectPeerPresence } from '@/store/deskSlice';
+import { useAppDispatch, useAppSelector } from '@/store/hooks';
 
 import type {
   AttachmentInterface,
@@ -14,6 +17,7 @@ import type {
 } from '@/types';
 
 const CHAT_FLOAT_AVATAR_PX = 40;
+const PRESENCE_TICK_MS = 45_000;
 
 /** Экран одного чата: плавающая шапка, лента и поле ввода. */
 export const ChatScreen = ({
@@ -46,7 +50,35 @@ export const ChatScreen = ({
   const rememberFocus = useCallback((focus: () => void) => {
     focusComposer.current = focus;
   }, []);
-  const statusLine = chatHeaderStatus(chat);
+  const dispatch = useAppDispatch();
+  const presence = useAppSelector(state => selectPeerPresence(state, chat.id));
+  const [, setPresenceTick] = useState(0);
+  useEffect(() => {
+    if (chat.type !== 'DIALOG') {
+      return;
+    }
+    dispatch(
+      bridgeApi.endpoints.getChatPresence.initiate(
+        { chatId: chat.id },
+        { forceRefetch: true },
+      ),
+    );
+  }, [chat.id, chat.type, dispatch]);
+  useEffect(() => {
+    if (chat.type !== 'DIALOG') {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setPresenceTick(value => value + 1);
+    }, PRESENCE_TICK_MS);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [chat.id, chat.type]);
+  const statusLine =
+    chat.type === 'DIALOG'
+      ? dialogPresenceLabel(presence, Date.now())
+      : chatHeaderStatus(chat);
   return (
     <section className="screen chat-screen">
       <header className="chat-float-head">

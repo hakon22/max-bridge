@@ -190,7 +190,7 @@ class MaxManager:
         """Подключает Mini App. События, которые уже слушаются, начнут туда дублироваться.
 
         Args:
-            webapp: Сервис с on_message, on_edit, on_delete, on_read, on_chat, on_raw.
+            webapp: Сервис с on_message, on_edit, on_delete, on_read, on_chat, on_presence, on_raw.
         """
         self._webapp = webapp
 
@@ -517,6 +517,10 @@ class MaxManager:
         async def on_chat(chat, started: Client) -> None:
             await self._guard(run, lambda: self._tell_webapp("on_chat", run, started, chat))
 
+        async def on_presence(event, started: Client) -> None:
+            del started
+            await self._guard(run, lambda: self._tell_webapp("on_presence", run, event))
+
         async def on_raw(frame, started: Client) -> None:
             log_inbound_reply(frame)
             notice = message_from_notice(frame)
@@ -541,6 +545,7 @@ class MaxManager:
         client.on_message_delete()(on_delete)
         client.on_message_read()(on_read)
         client.on_chat_update()(on_chat)
+        client.on_presence()(on_presence)
         client.on_raw()(on_raw)
 
     def _remember_live(self, message: object) -> None:

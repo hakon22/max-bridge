@@ -7,6 +7,7 @@ import type {
   ChatMessageInterface,
   ChatSummaryInterface,
   LiveEvent,
+  PeerPresenceInterface,
   ThreadInterface,
 } from '@/types';
 import type { EntityState, PayloadAction } from '@reduxjs/toolkit';
@@ -48,6 +49,8 @@ interface DeskStateInterface {
   listTime: Record<string, number | null>;
   /** id сообщения, из которого взято превью. null — превью пришло списком чатов. */
   listMessageId: Record<string, string | null>;
+  /** Присутствие собеседника по id чата (только DIALOG). */
+  peerPresence: Record<string, PeerPresenceInterface>;
 }
 
 const chatsAdapter = createEntityAdapter<ChatSummaryInterface, string>({
@@ -72,6 +75,7 @@ const initialState: DeskStateInterface = {
   listPreview: {},
   listTime: {},
   listMessageId: {},
+  peerPresence: {},
 };
 
 /**
@@ -95,6 +99,7 @@ const applyDeskCleared = (state: DeskStateInterface): void => {
   state.listPreview = {};
   state.listTime = {};
   state.listMessageId = {};
+  state.peerPresence = {};
 };
 
 const applyChatsLoaded = (
@@ -302,7 +307,29 @@ const applySocketReceived = (
         avatarVersion: event.avatarVersion,
       },
     });
+    return;
   }
+  if (event.type === 'presence') {
+    state.peerPresence[event.chatId] = {
+      userId: event.userId,
+      online: event.online,
+      seenMs: event.seenMs,
+      hidden: event.hidden,
+    };
+  }
+};
+
+/**
+ * Кладёт ответ GET /presence в стол.
+ *
+ * @param state - Стол.
+ * @param action - Данные с сервера и id чата.
+ */
+const applyPeerPresenceUpdated = (
+  state: DeskStateInterface,
+  action: PayloadAction<{ chatId: string; row: PeerPresenceInterface; }>,
+): void => {
+  state.peerPresence[action.payload.chatId] = action.payload.row;
 };
 
 const deskSlice = createSlice({
@@ -320,6 +347,7 @@ const deskSlice = createSlice({
     messageReconciled: applyMessageReconciled,
     messageDropped: applyMessageDropped,
     socketReceived: applySocketReceived,
+    peerPresenceUpdated: applyPeerPresenceUpdated,
     deskCleared: applyDeskCleared,
   },
 });
@@ -336,6 +364,7 @@ export const {
   messageReconciled,
   messageDropped,
   socketReceived,
+  peerPresenceUpdated,
   deskCleared,
 } = deskSlice.actions;
 
@@ -419,6 +448,12 @@ export const selectFolders = (state: { desk: DeskStateInterface; }): ChatBundleI
 export const selectOpenChatId = (state: {
   desk: DeskStateInterface;
 }): string | null => state.desk.openChatId;
+
+/** Присутствие собеседника для шапки диалога. */
+export const selectPeerPresence = (
+  state: { desk: DeskStateInterface; },
+  chatId: string,
+): PeerPresenceInterface | undefined => state.desk.peerPresence[chatId];
 
 /**
  * Кладёт новое сообщение или дописывает цитату к уже лежащему.

@@ -1,7 +1,12 @@
 import { createApi, fakeBaseQuery } from '@reduxjs/toolkit/query/react';
 
 import { ApiError, api } from '@/api';
-import { deskCleared, pageArrived, pageFailed } from '@/store/deskSlice';
+import {
+  deskCleared,
+  pageArrived,
+  pageFailed,
+  peerPresenceUpdated,
+} from '@/store/deskSlice';
 
 import type {
   ChatBundleInterface,
@@ -9,6 +14,7 @@ import type {
   ChatSummaryInterface,
   HistoryPageInterface,
   LinkStatusInterface,
+  PeerPresenceInterface,
 } from '@/types';
 
 /** Ошибка запроса в том виде, в каком её ждёт экран. */
@@ -123,6 +129,33 @@ export const bridgeApi = createApi({
           await queryFulfilled;
           dispatch(deskCleared());
           dispatch(bridgeApi.util.invalidateTags(['Chats', 'MaxAuth']));
+        } catch {
+          return;
+        }
+      },
+    }),
+    getChatPresence: build.query<
+      PeerPresenceInterface & { chatId: string; },
+      { chatId: string; }
+    >({
+      queryFn: ({ chatId }) =>
+        request<PeerPresenceInterface & { chatId: string; }>(
+          `/api/chats/${chatId}/presence`,
+        ),
+      async onQueryStarted(arg, { dispatch, queryFulfilled }) {
+        try {
+          const { data } = await queryFulfilled;
+          dispatch(
+            peerPresenceUpdated({
+              chatId: arg.chatId,
+              row: {
+                userId: data.userId,
+                online: data.online,
+                seenMs: data.seenMs,
+                hidden: data.hidden,
+              },
+            }),
+          );
         } catch {
           return;
         }
