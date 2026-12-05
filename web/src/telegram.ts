@@ -356,6 +356,7 @@ const applyTheme = (scheme: string, params: Record<string, string>): void => {
     text_color: '--text',
     hint_color: '--hint',
     secondary_bg_color: '--secondary',
+    header_bg_color: '--header-bg',
     button_color: '--button',
     button_text_color: '--button-text',
   };

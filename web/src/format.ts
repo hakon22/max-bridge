@@ -1,3 +1,21 @@
+import type { ChatSummaryInterface } from '@/types';
+
+/**
+ * Подзаголовок плавающей шапки чата по типу, если отдельного статуса нет.
+ *
+ * @param chat - Строка списка.
+ * @returns Текст под именем или null.
+ */
+export const chatHeaderStatus = (chat: ChatSummaryInterface): string | null => {
+  if (chat.type === 'CHANNEL') {
+    return 'канал';
+  }
+  if (chat.type === 'CHAT') {
+    return 'группа';
+  }
+  return null;
+};
+
 /** Сегодня, вчера или дата. Как в списке Telegram. */
 export const dayLabel = (time: number | null): string => {
   if (!time) {

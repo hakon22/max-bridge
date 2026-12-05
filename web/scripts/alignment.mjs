@@ -247,7 +247,9 @@ try {
     );
   }
   const safePad = await page.evaluate(() => {
-    const bar = document.querySelector('.topbar');
+    const bar =
+      document.querySelector('.chat-float-head') ||
+      document.querySelector('.topbar');
     const root = document.documentElement;
     root.style.setProperty('--tg-safe-area-inset-top', '10px');
     root.style.setProperty('--tg-content-safe-area-inset-top', '20px');
