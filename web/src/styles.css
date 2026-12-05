@@ -129,6 +129,35 @@ button {
   white-space: nowrap;
 }
 
+.chat-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0;
+}
+
+.chat-head-side {
+  min-width: 0;
+}
+
+.chat-head-trail {
+  justify-self: end;
+}
+
+.chat-head-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: min(72vw, 420px);
+  min-width: 0;
+}
+
+.chat-head-center h1 {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .search {
   display: block;
   padding: 8px 12px 0;
