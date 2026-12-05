@@ -12,13 +12,7 @@ import {
   useSubmitMaxCodeMutation,
   useSubmitMaxPasswordMutation,
 } from '@/store/api';
-import {
-  bindBack,
-  bindMainButton,
-  haptic,
-  hideSecondaryButton,
-  syncTelegramBottomChrome,
-} from '@/telegram';
+import { bindBack, haptic } from '@/telegram';
 
 import type { LinkStatusInterface } from '@/types';
 
@@ -107,11 +101,6 @@ export const LoginScreen = ({
   }, [onLinked, refreshStatus]);
 
   useEffect(() => {
-    hideSecondaryButton();
-    syncTelegramBottomChrome();
-  }, [step]);
-
-  useEffect(() => {
     if (step !== LoginStepEnum.CODE && step !== LoginStepEnum.PASSWORD) {
       return;
     }
@@ -137,38 +126,10 @@ export const LoginScreen = ({
     return undefined;
   }, [step]);
 
-  useEffect(() => {
-    if (step === LoginStepEnum.PHONE) {
-      const ready = Boolean(phone?.trim());
-      return bindMainButton(
-        'Продолжить',
-        () => {
-          sendPhone().catch(() => undefined);
-        },
-        ready && !busy,
-        busy,
-      );
-    }
-    if (step === LoginStepEnum.PASSWORD) {
-      const ready = password.trim().length > 0;
-      return bindMainButton(
-        'Войти',
-        () => {
-          sendPassword().catch(() => undefined);
-        },
-        ready && !busy,
-        busy,
-      );
-    }
-    return bindMainButton('', null, false);
-    // sendPhone и sendPassword стабильны по смыслу; в deps их нет, чтобы не мигала MainButton.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- намеренно step, phone, password, busy
-  }, [step, phone, password, busy]);
-
   /** Запрашивает SMS на введённый номер. */
   const sendPhone = async (): Promise<void> => {
     const value = phone?.trim() ?? '';
-    if (!value) {
+    if (!value || busy) {
       return;
     }
     setBusy(true);
@@ -215,7 +176,7 @@ export const LoginScreen = ({
   /** Отправляет пароль облачной 2FA. */
   const sendPassword = async (): Promise<void> => {
     const value = password.trim();
-    if (!value) {
+    if (!value || busy) {
       return;
     }
     setBusy(true);
@@ -301,11 +262,24 @@ export const LoginScreen = ({
     );
   }
 
+  const isPhoneStep = step === LoginStepEnum.PHONE;
+  const isPasswordStep = step === LoginStepEnum.PASSWORD;
+
   return (
-    <section className="screen login-screen">
+    <form
+      className="screen login-screen"
+      onSubmit={event => {
+        event.preventDefault();
+        if (isPhoneStep) {
+          sendPhone().catch(() => undefined);
+        } else if (isPasswordStep) {
+          sendPassword().catch(() => undefined);
+        }
+      }}
+    >
       <div className="login-frame">
         <div className="login-panel">
-          {step === LoginStepEnum.PHONE ? (
+          {isPhoneStep ? (
             <>
               <h1 className="login-title">Вход в MAX</h1>
               <p className="login-lead">
@@ -354,7 +328,7 @@ export const LoginScreen = ({
               </div>
             </>
           ) : null}
-          {step === LoginStepEnum.PASSWORD ? (
+          {isPasswordStep ? (
             <>
               <h1 className="login-title">Пароль MAX</h1>
               <p className="login-sub">Двухфакторная защита аккаунта</p>
@@ -368,16 +342,11 @@ export const LoginScreen = ({
                   disabled={busy}
                   value={password}
                   onChange={event => setPassword(event.target.value)}
-                  onKeyDown={event => {
-                    if (event.key === 'Enter' && password.trim()) {
-                      sendPassword().catch(() => undefined);
-                    }
-                  }}
                 />
               </div>
             </>
           ) : null}
-          {busy && !nativeBodySpinner(step) ? (
+          {busy && step === LoginStepEnum.CODE ? (
             <div className="login-spinner">
               <Spin />
             </div>
@@ -385,21 +354,20 @@ export const LoginScreen = ({
           {error ? <p className="toast login-error">{error}</p> : null}
         </div>
       </div>
-    </section>
+      {isPhoneStep || isPasswordStep ? (
+        <div className="login-actions">
+          <button
+            className="login-submit"
+            type="submit"
+            aria-busy={busy}
+            disabled={busy || !(isPhoneStep ? phone?.trim() : password.trim())}
+          >
+            {isPhoneStep ? 'Продолжить' : 'Войти'}
+          </button>
+        </div>
+      ) : null}
+    </form>
   );
-};
-
-/**
- * На шагах с MainButton индикатор в теле не дублирует showProgress.
- *
- * @param step - Текущий шаг.
- * @returns true, если спиннер в теле не нужен.
- */
-const nativeBodySpinner = (step: LoginStepEnum): boolean => {
-  if (step === LoginStepEnum.PHONE || step === LoginStepEnum.PASSWORD) {
-    return true;
-  }
-  return false;
 };
 
 /** Пауза для опроса статуса входа. */

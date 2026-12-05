@@ -42,27 +42,8 @@ interface TelegramWebAppInterface {
     onClick: (handler: () => void) => void;
     offClick: (handler: () => void) => void;
   };
-  MainButton: {
-    text: string;
-    isVisible: boolean;
-    isActive: boolean;
-    show: () => void;
-    hide: () => void;
-    enable: () => void;
-    disable: () => void;
-    setText: (text: string) => void;
-    onClick: (handler: () => void) => void;
-    offClick: (handler: () => void) => void;
-    showProgress: (leaveActive?: boolean) => void;
-    hideProgress: () => void;
-  };
-  SecondaryButton: {
-    isVisible: boolean;
-    show: () => void;
-    hide: () => void;
-    onClick: (handler: () => void) => void;
-    offClick: (handler: () => void) => void;
-  };
+  MainButton?: { hide: () => void; };
+  SecondaryButton?: { hide: () => void; };
 }
 
 declare global {
@@ -107,6 +88,8 @@ export const bootTelegram = (): string => {
     chromeBound = true;
     settleHistory();
     holdVerticalSwipes();
+    app.MainButton?.hide();
+    app.SecondaryButton?.hide();
     app.ready();
     watchChrome(app);
     openFullscreen(app);
@@ -229,13 +212,11 @@ const paintHeader = (app: TelegramWebAppInterface): void => {
 };
 
 /**
- * Прячет вторичную кнопку Telegram и красит нижнюю панель в фон приложения.
- * Иначе iOS рисует тёмную «пилюлю» над MainButton (SecondaryButton / bottom bar).
+ * Красит системную нижнюю панель в фон приложения.
  *
  * @param app - Объект WebApp.
  */
 const paintBottomChrome = (app: TelegramWebAppInterface): void => {
-  hideSecondaryButton();
   const color = app.themeParams.bg_color;
   if (!color || !app.setBottomBarColor) {
     return;
@@ -245,33 +226,6 @@ const paintBottomChrome = (app: TelegramWebAppInterface): void => {
   } catch {
     return;
   }
-};
-
-/**
- * Скрывает SecondaryButton Mini App. Мы используем только MainButton.
- */
-export const hideSecondaryButton = (): void => {
-  const secondary = telegramApp()?.SecondaryButton;
-  if (!secondary) {
-    return;
-  }
-  try {
-    secondary.hide();
-  } catch {
-    return;
-  }
-};
-
-/**
- * Синхронизирует нижний системный хром Telegram с темой приложения.
- * Вызывать при смене экрана входа и при показе MainButton.
- */
-export const syncTelegramBottomChrome = (): void => {
-  const app = telegramApp();
-  if (!app) {
-    return;
-  }
-  paintBottomChrome(app);
 };
 
 /**
@@ -347,55 +301,6 @@ export const haptic = (
   } else {
     feedback.impactOccurred(kind);
   }
-};
-
-/**
- * Показывает главную кнопку Telegram и вешает обработчик.
- * Возвращает функцию, которая кнопку прячет.
- */
-export const bindMainButton = (
-  text: string,
-  handler: (() => void) | null,
-  enabled: boolean,
-  loading = false,
-): () => void => {
-  const button = telegramApp()?.MainButton;
-  if (!button) {
-    return () => undefined;
-  }
-  hideSecondaryButton();
-  if (!handler || !text) {
-    button.hide();
-    button.hideProgress();
-    syncTelegramBottomChrome();
-    return () => {
-      button.hide();
-      button.hideProgress();
-      hideSecondaryButton();
-      syncTelegramBottomChrome();
-    };
-  }
-  button.setText(text);
-  button.onClick(handler);
-  if (loading) {
-    button.showProgress(true);
-  } else {
-    button.hideProgress();
-    if (enabled) {
-      button.enable();
-    } else {
-      button.disable();
-    }
-  }
-  button.show();
-  syncTelegramBottomChrome();
-  return () => {
-    button.offClick(handler);
-    button.hide();
-    button.hideProgress();
-    hideSecondaryButton();
-    syncTelegramBottomChrome();
-  };
 };
 
 /**
