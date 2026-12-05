@@ -1,4 +1,5 @@
-import { Spin } from 'antd';
+import { ArrowDownOutlined } from '@ant-design/icons';
+import { Badge, Spin } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Avatar } from '@/components/Avatar';
@@ -49,8 +50,18 @@ export const ChatScreen = ({
   const screen = useRef<HTMLElement>(null);
   const floatHead = useRef<HTMLElement>(null);
   const focusComposer = useRef<() => void>(() => undefined);
+  const jumpDown = useRef<() => void>(() => undefined);
+  const [jumpAway, setJumpAway] = useState(false);
+  const [jumpBelow, setJumpBelow] = useState(0);
   const rememberFocus = useCallback((focus: () => void) => {
     focusComposer.current = focus;
+  }, []);
+  const bindJumpDown = useCallback((jump: () => void) => {
+    jumpDown.current = jump;
+  }, []);
+  const onJumpVisibility = useCallback((away: boolean, below: number) => {
+    setJumpAway(away);
+    setJumpBelow(below);
   }, []);
   const dispatch = useAppDispatch();
   const presence = useAppSelector(state => selectPeerPresence(state, chat.id));
@@ -141,6 +152,8 @@ export const ChatScreen = ({
             loading={thread.loading}
             group={chat.type !== 'DIALOG'}
             onLoadOlder={onLoadOlder}
+            bindJumpDown={bindJumpDown}
+            onJumpVisibility={onJumpVisibility}
             onReply={message => {
               onReply(message);
               focusComposer.current();
@@ -149,6 +162,25 @@ export const ChatScreen = ({
           />
         ) : null}
       </div>
+      {jumpAway ? (
+        <Badge
+          count={jumpBelow}
+          size="small"
+          offset={[-4, 4]}
+          className="chat-jump-float"
+        >
+          <button
+            type="button"
+            className="jump"
+            aria-label="вниз"
+            onClick={() => {
+              jumpDown.current();
+            }}
+          >
+            <ArrowDownOutlined />
+          </button>
+        </Badge>
+      ) : null}
       <Composer
         reply={reply}
         busy={busy}

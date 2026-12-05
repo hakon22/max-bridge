@@ -37,6 +37,7 @@
   --header-bg: var(--secondary);
   --chat-float-head-inset: calc(58px + var(--safe-top));
   --chat-composer-inset: calc(56px + var(--safe-bottom));
+  --chat-jump-gap: 10px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -886,19 +887,23 @@ button {
   margin-bottom: 4px;
 }
 
-.jump-wrap {
-  position: sticky;
-  bottom: 12px;
-  align-self: flex-end;
-  margin-left: auto;
-  z-index: 2;
+.chat-jump-float {
+  position: absolute;
+  right: calc(8px + var(--safe-right));
+  bottom: calc(var(--chat-composer-inset) + var(--chat-jump-gap));
+  z-index: 5;
+  margin: 0;
+  pointer-events: auto;
 }
 
 .jump {
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: var(--secondary);
+  background: color-mix(in srgb, var(--secondary) 74%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
   color: var(--text);
   display: grid;
   place-items: center;
@@ -1183,6 +1188,23 @@ button {
   margin: 0;
   background: transparent;
   pointer-events: none;
+}
+
+.chat-screen .composer::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    color-mix(in srgb, var(--bg) 42%, transparent) 55%,
+    color-mix(in srgb, var(--bg) 94%, transparent) 100%
+  );
 }
 
 .chat-screen .composer > * {
