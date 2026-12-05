@@ -46,14 +46,18 @@ export const ChatScreen = ({
   return (
     <section className="screen chat-screen">
       <header className="topbar chat-head">
-        <Avatar
-          title={chat.title}
-          chatId={chat.id}
-          hasAvatar={chat.hasAvatar}
-          version={chat.avatarVersion}
-          size={36}
-        />
-        <h1>{chat.title}</h1>
+        <div className="chat-head-side" />
+        <div className="chat-head-center">
+          <Avatar
+            title={chat.title}
+            chatId={chat.id}
+            hasAvatar={chat.hasAvatar}
+            version={chat.avatarVersion}
+            size={32}
+          />
+          <h1>{chat.title}</h1>
+        </div>
+        <div className="chat-head-side chat-head-trail" />
       </header>
       {!thread || (thread.loading && items.length === 0) ? (
         <div className="thread thread-loading">
