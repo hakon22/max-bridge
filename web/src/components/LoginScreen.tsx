@@ -34,6 +34,7 @@ export const LoginScreen = ({
   const [booting, setBooting] = useState(true);
   const [error, setError] = useState('');
   const nativeMain = mainButtonAvailable();
+  const devFallback = import.meta.env.DEV && !nativeMain;
 
   const refreshStatus = useCallback(async (): Promise<LinkStatusInterface | null> => {
     const status = await api<LinkStatusInterface>('/api/auth/max/status');
@@ -377,7 +378,7 @@ export const LoginScreen = ({
         ) : null}
         {error ? <p className="toast login-error">{error}</p> : null}
       </div>
-      {!nativeMain && step === LoginStepEnum.Phone ? (
+      {devFallback && step === LoginStepEnum.Phone ? (
         <button
           type="button"
           className="login-fallback"
@@ -391,7 +392,7 @@ export const LoginScreen = ({
           Продолжить
         </button>
       ) : null}
-      {!nativeMain && step === LoginStepEnum.Password ? (
+      {devFallback && step === LoginStepEnum.Password ? (
         <button
           type="button"
           className="login-fallback"
