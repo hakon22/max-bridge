@@ -209,6 +209,34 @@ class LinkAuthTracker:
         self.clear(telegram_id)
 
 
+def resend_seconds_from_duration(raw: object) -> int:
+    """Переводит alt_action_duration MAX в секунды до повторной SMS.
+
+    MAX отдаёт паузу в миллисекундах (около 60000), Mini App ждёт секунды.
+
+    Args:
+        raw: alt_action_duration из ответа или None.
+
+    Returns:
+        Секунды от 1 до 600, по умолчанию 60.
+    """
+    if raw is None:
+        return 60
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 60
+    if value <= 0:
+        return 60
+    if value >= 1000:
+        value = int(round(value / 1000))
+    if value <= 0:
+        return 60
+    if value > 600:
+        return 600
+    return value
+
+
 def sms_meta_from_response(response: object) -> SmsMetaInterface:
     """Достаёт длину кода и паузу до повторной отправки.
 
@@ -219,5 +247,5 @@ def sms_meta_from_response(response: object) -> SmsMetaInterface:
         SmsMetaInterface.
     """
     length = int(getattr(response, "code_length", 6) or 6)
-    resend = int(getattr(response, "alt_action_duration", 60) or 60)
+    resend = resend_seconds_from_duration(getattr(response, "alt_action_duration", None))
     return SmsMetaInterface(code_length=length, resend_seconds=resend)
