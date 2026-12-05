@@ -3,7 +3,7 @@ import type { LoginStepEnum } from '@/LoginStepEnum';
 /** Статус привязки и шаг входа MAX. */
 export interface LinkStatusInterface {
   linked: boolean;
-  step: LoginStepEnum | 'idle' | 'verifying';
+  step: LoginStepEnum;
   phoneMasked: string | null;
   codeLength: number;
   resendIn: number;

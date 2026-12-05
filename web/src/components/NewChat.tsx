@@ -21,7 +21,7 @@ export const NewChat = ({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  async function start(): Promise<void> {
+  const start = async (): Promise<void> => {
     const value = phone?.trim() ?? '';
     if (!value) {
       return;
@@ -35,7 +35,7 @@ export const NewChat = ({
     } finally {
       setBusy(false);
     }
-  }
+  };
 
   return (
     <section className="screen">
@@ -64,7 +64,7 @@ export const NewChat = ({
 };
 
 /** Текст, если MAX не открыл диалог. */
-function openError(reason: unknown): string {
+const openError = (reason: unknown): string => {
   if (reason instanceof ApiError) {
     if (reason.detail === 'phone') {
       return 'Нужен номер в международном виде.';
@@ -80,4 +80,4 @@ function openError(reason: unknown): string {
     }
   }
   return 'Не получилось открыть чат.';
-}
+};

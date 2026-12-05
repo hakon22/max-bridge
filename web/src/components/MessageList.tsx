@@ -37,7 +37,7 @@ interface GestureBagInterface {
  * @param row - Строка пузыря.
  * @param bag - Лента и колбэк.
  */
-function replyFromRow(row: HTMLElement, bag: GestureBagInterface): void {
+const replyFromRow = (row: HTMLElement, bag: GestureBagInterface): void => {
   const raw = row.dataset.messageId;
   if (!raw) {
     return;
@@ -48,7 +48,7 @@ function replyFromRow(row: HTMLElement, bag: GestureBagInterface): void {
   }
   haptic('medium');
   bag.onReply(message);
-}
+};
 
 /**
  * Сдвигает пузырь и проявляет стрелку. Состояние React не трогает.
@@ -57,7 +57,7 @@ function replyFromRow(row: HTMLElement, bag: GestureBagInterface): void {
  * @param dx - Сдвиг пальца. Отрицательный — влево.
  * @returns Ограниченный сдвиг.
  */
-function paintRow(row: HTMLElement, dx: number): number {
+const paintRow = (row: HTMLElement, dx: number): number => {
   const shift = swipeShift(dx);
   const bubble = row.querySelector('.swipe-shift');
   const icon = row.querySelector('.swipe-icon');
@@ -71,14 +71,14 @@ function paintRow(row: HTMLElement, dx: number): number {
     icon.style.transform = `scale(${0.72 + 0.28 * progress})`;
   }
   return shift;
-}
+};
 
 /**
  * Возвращает пузырь на место после жеста.
  *
  * @param row - Строка пузыря.
  */
-function releaseRow(row: HTMLElement): void {
+const releaseRow = (row: HTMLElement): void => {
   const bubble = row.querySelector('.swipe-shift');
   const icon = row.querySelector('.swipe-icon');
   if (bubble instanceof HTMLElement) {
@@ -91,20 +91,20 @@ function releaseRow(row: HTMLElement): void {
   if (icon instanceof HTMLElement) {
     icon.style.opacity = '0';
   }
-}
+};
 
 /**
  * Глотает клик после свайпа, чтобы фото не открылось следом.
  *
  * @param row - Строка пузыря.
  */
-function swallowClick(row: HTMLElement): void {
+const swallowClick = (row: HTMLElement): void => {
   const swallow = (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
   };
   row.addEventListener('click', swallow, { capture: true, once: true });
-}
+};
 
 /**
  * Вешает один жест на ленту: свайп влево, долгое и двойное касание.
@@ -113,16 +113,16 @@ function swallowClick(row: HTMLElement): void {
  * @param bag - Сообщения и колбэк ответа.
  * @returns Снятие слушателей.
  */
-function attachReplyGesture(
+const attachReplyGesture = (
   node: HTMLElement,
   bag: GestureBagInterface,
-): () => void {
+): () => void => {
   /**
    * Запоминает палец, если это пузырь, а не кнопка и не край экрана.
    *
    * @param event - Нажатие.
    */
-  function begin(event: PointerEvent): void {
+  const begin = (event: PointerEvent): void => {
     if (event.button !== 0) {
       return;
     }
@@ -164,14 +164,14 @@ function attachReplyGesture(
       fired: false,
       timer,
     };
-  }
+  };
 
   /**
    * Отличает вертикальную прокрутку от свайпа и двигает пузырь.
    *
    * @param event - Движение пальца.
    */
-  function move(event: PointerEvent): void {
+  const move = (event: PointerEvent): void => {
     const current = bag.drag.current;
     if (!current || current.pointerId !== event.pointerId || current.fired) {
       return;
@@ -204,7 +204,7 @@ function attachReplyGesture(
       haptic('light');
     }
     current.armed = armed;
-  }
+  };
 
   /**
    * Отпускание: ответ, двойное касание или просто возврат пузыря.
@@ -212,7 +212,7 @@ function attachReplyGesture(
    * @param event - Отпускание или отмена.
    * @param commit - false, если жест отменила система.
    */
-  function finish(event: PointerEvent, commit: boolean): void {
+  const finish = (event: PointerEvent, commit: boolean): void => {
     const current = bag.drag.current;
     if (!current || current.pointerId !== event.pointerId) {
       return;
@@ -246,7 +246,7 @@ function attachReplyGesture(
       return;
     }
     bag.lastTap.current = { id, at: now };
-  }
+  };
 
   const end = (event: PointerEvent) => {
     finish(event, true);
@@ -266,7 +266,7 @@ function attachReplyGesture(
     window.clearTimeout(bag.drag.current?.timer);
     bag.drag.current = null;
   };
-}
+};
 
 /** Жест одного пальца. В React его нет: кадры пишутся в transform. */
 interface DragInterface {
@@ -398,7 +398,7 @@ export const MessageList = ({
    *
    * @param id - id исходного сообщения или null.
    */
-  function jumpTo(id: string | null): void {
+  const jumpTo = (id: string | null): void => {
     if (id === null || id === undefined) {
       return;
     }
@@ -406,7 +406,7 @@ export const MessageList = ({
     jumpGuard.current = 0;
     stick.current = false;
     revealRef.current();
-  }
+  };
 
   return (
     <div
@@ -736,11 +736,11 @@ const AttachmentView = ({
 };
 
 /** Скачивает файл с подписью. Картинкам это не нужно: они открываются тут же. */
-async function download(path: string, name: string | null): Promise<void> {
+const download = async (path: string, name: string | null): Promise<void> => {
   const url = await fetchAuthedBlob(path);
   const link = document.createElement('a');
   link.href = url;
   link.download = name || 'file';
   link.click();
   releaseBlobUrl(url);
-}
+};

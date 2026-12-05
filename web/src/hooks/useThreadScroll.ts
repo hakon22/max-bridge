@@ -4,11 +4,11 @@ import { useEffect, useRef } from 'react';
  * Держит ленту у низа и не прыгает, когда сверху подклеивается история.
  * onLoadOlder возвращает true, только если запрос старых сообщений реально ушёл.
  */
-export function useThreadScroll(
+export const useThreadScroll = (
   count: number,
   loading: boolean,
   onLoadOlder: () => boolean,
-) {
+) => {
   const box = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -20,13 +20,13 @@ export function useThreadScroll(
   askOlder.current = onLoadOlder;
 
   /** Ставит ленту в самый низ и не считает это жестом пользователя. */
-  function pin(node: HTMLDivElement): void {
+  const pin = (node: HTMLDivElement): void => {
     adjusting.current = true;
     node.scrollTop = node.scrollHeight;
     requestAnimationFrame(() => {
       adjusting.current = false;
     });
-  }
+  };
 
   useEffect(() => {
     const node = box.current;
@@ -70,7 +70,7 @@ export function useThreadScroll(
   }, []);
 
   /** Запоминает, сидим ли мы у низа, и просит старые сообщения у верхней кромки. */
-  function onScroll(): void {
+  const onScroll = (): void => {
     const node = box.current;
     if (!node) {
       return;
@@ -89,19 +89,19 @@ export function useThreadScroll(
     if (node.scrollTop < 64) {
       requestOlder(node);
     }
-  }
+  };
 
   /** Прыгает вниз и снова прилипает к новым сообщениям. */
-  function jumpDown(): void {
+  const jumpDown = (): void => {
     const node = box.current;
     if (!node) {
       return;
     }
     stick.current = true;
     pin(node);
-  }
+  };
 
-  function requestOlder(node: HTMLDivElement): void {
+  const requestOlder = (node: HTMLDivElement): void => {
     if (pendingOlder.current || loading) {
       return;
     }
@@ -109,7 +109,7 @@ export function useThreadScroll(
     if (askOlder.current()) {
       pendingOlder.current = true;
     }
-  }
+  };
 
   return { box, body, stick, onScroll, jumpDown };
-}
+};

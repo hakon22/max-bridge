@@ -4,6 +4,7 @@ import time
 from dataclasses import dataclass
 
 from app.phone import mask_phone
+from app.webapp.link_step import LinkAuthStep
 
 
 @dataclass
@@ -18,7 +19,7 @@ class SmsMetaInterface:
 class LinkAuthState:
     """Один незавершённый вход."""
 
-    step: str
+    step: LinkAuthStep
     phone: str | None = None
     phone_masked: str | None = None
     code_length: int = 6
@@ -47,7 +48,7 @@ class LinkAuthTracker:
         state = self._states.get(telegram_id)
         if state is None:
             return {
-                "step": "idle",
+                "step": LinkAuthStep.IDLE.value,
                 "phoneMasked": None,
                 "codeLength": 6,
                 "resendIn": 0,
@@ -59,7 +60,7 @@ class LinkAuthTracker:
         if state.resend_after is not None:
             resend_in = max(0, int(state.resend_after - time.time()))
         return {
-            "step": state.step,
+            "step": state.step.value,
             "phoneMasked": state.phone_masked,
             "codeLength": state.code_length,
             "resendIn": resend_in,
@@ -79,7 +80,7 @@ class LinkAuthTracker:
         length = meta.code_length if meta is not None else 6
         resend = meta.resend_seconds if meta is not None else 60
         self._states[telegram_id] = LinkAuthState(
-            step="code",
+            step=LinkAuthStep.CODE,
             phone=phone,
             phone_masked=mask_phone(phone),
             code_length=length,
@@ -115,18 +116,18 @@ class LinkAuthTracker:
         """
         state = self._states.get(telegram_id)
         if state is None:
-            self._states[telegram_id] = LinkAuthState(step="idle", error=detail)
+            self._states[telegram_id] = LinkAuthState(step=LinkAuthStep.IDLE, error=detail)
             return
         state.verifying = False
         state.error = detail
         if detail in {"expired_code", "auth_failed", "need_2fa_app", "flood_wait"}:
-            state.step = "idle"
+            state.step = LinkAuthStep.IDLE
             state.phone = None
             state.phone_masked = None
         elif detail == "wrong_code":
-            state.step = "code"
+            state.step = LinkAuthStep.CODE
         elif detail in {"wrong_password", "too_many_attempts"}:
-            state.step = "password"
+            state.step = LinkAuthStep.PASSWORD
 
     async def password_required(self, telegram_id: int, hint: str | None) -> None:
         """MAX попросил пароль 2FA.
@@ -137,9 +138,9 @@ class LinkAuthTracker:
         """
         state = self._states.get(telegram_id)
         if state is None:
-            state = LinkAuthState(step="password")
+            state = LinkAuthState(step=LinkAuthStep.PASSWORD)
             self._states[telegram_id] = state
-        state.step = "password"
+        state.step = LinkAuthStep.PASSWORD
         state.password_hint = hint
         state.verifying = False
         state.error = None

@@ -13,7 +13,7 @@ export interface VoiceTakeInterface {
  * Если браузер не даёт микрофон, record() возвращает false.
  * Уровень рисуется на canvas, без перерисовки React на каждый кадр.
  */
-export function useVoiceRecorder() {
+export const useVoiceRecorder = () => {
   const [recording, setRecording] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const recorder = useRef<MediaRecorder | null>(null);
@@ -50,7 +50,7 @@ export function useVoiceRecorder() {
   }, []);
 
   /** Просит микрофон и начинает запись. Повторный вызов не создаёт второй рекордер. */
-  async function start(): Promise<boolean> {
+  const start = async (): Promise<boolean> => {
     if (recorder.current) {
       return true;
     }
@@ -93,10 +93,10 @@ export function useVoiceRecorder() {
       releaseMicrophone(stream);
       return false;
     }
-  }
+  };
 
   /** Рисует уровень на canvas, пока идёт запись. */
-  function listen(stream: MediaStream): void {
+  const listen = (stream: MediaStream): void => {
     const context = sharedAudioContext();
     if (!context) {
       return;
@@ -124,14 +124,14 @@ export function useVoiceRecorder() {
       levels.current = [...levels.current, level].slice(-48);
       paint(levels.current);
     }, 80);
-  }
+  };
 
   /**
    * Столбики уровня справа налево. Пустой ряд рисует одну точку.
    *
    * @param bars - Уровни от 0 до 1.
    */
-  function paint(bars: number[]): void {
+  const paint = (bars: number[]): void => {
     const canvas = wave.current;
     if (!canvas) {
       return;
@@ -164,17 +164,17 @@ export function useVoiceRecorder() {
       ctx.fillRect(x, (height - bar) / 2, barWidth, bar);
       x += barWidth + gap;
     }
-  }
+  };
 
-  function releaseMeter(): void {
+  const releaseMeter = (): void => {
     window.clearInterval(meter.current);
     sourceNode.current?.disconnect();
     sourceNode.current = null;
     suspendAudio();
-  }
+  };
 
   /** Останавливает запись и собирает blob. null, если писать было нечего. */
-  function stop(): Promise<VoiceTakeInterface | null> {
+  const stop = (): Promise<VoiceTakeInterface | null> => {
     const media = recorder.current;
     window.clearInterval(timer.current);
     releaseMeter();
@@ -206,10 +206,10 @@ export function useVoiceRecorder() {
         resolve(null);
       }
     });
-  }
+  };
 
   /** Выбрасывает запись и отпускает микрофон. */
-  function cancel(): void {
+  const cancel = (): void => {
     const media = recorder.current;
     window.clearInterval(timer.current);
     releaseMeter();
@@ -232,7 +232,7 @@ export function useVoiceRecorder() {
       releaseMicrophone(media.stream);
     }
     recorder.current = null;
-  }
+  };
 
   return { recording, elapsed, bindWave, start, stop, cancel };
-}
+};

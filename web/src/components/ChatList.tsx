@@ -33,17 +33,17 @@ export const ChatList = ({
   const visible = filterChats(chats, folders, folderId, query);
 
   /** Тянем список вниз, чтобы запросить свежие имена и аватарки. */
-  function onTouchStart(event: TouchEvent<HTMLDivElement>): void {
+  const onTouchStart = (event: TouchEvent<HTMLDivElement>): void => {
     startY.current = event.touches[0]?.clientY ?? 0;
-  }
+  };
 
-  function onTouchEnd(event: TouchEvent<HTMLDivElement>): void {
+  const onTouchEnd = (event: TouchEvent<HTMLDivElement>): void => {
     const box = event.currentTarget;
     const end = event.changedTouches[0]?.clientY ?? 0;
     if (box.scrollTop <= 0 && end - startY.current > 70) {
       onRefresh();
     }
-  }
+  };
 
   return (
     <section className="screen">
@@ -119,12 +119,12 @@ export const ChatList = ({
 };
 
 /** Оставляет чаты выбранной папки и строки поиска. */
-function filterChats(
+const filterChats = (
   chats: ChatSummaryInterface[],
   folders: FolderInterface[],
   folderId: string,
   query: string,
-): ChatSummaryInterface[] {
+): ChatSummaryInterface[] => {
   const folder = folders.find(item => item.id === folderId);
   const allowed = folder?.chatIds ? new Set(folder.chatIds) : null;
   const needle = query.trim().toLowerCase();
@@ -140,4 +140,4 @@ function filterChats(
       chat.preview.toLowerCase().includes(needle)
     );
   });
-}
+};

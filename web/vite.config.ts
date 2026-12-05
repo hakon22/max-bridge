@@ -12,11 +12,11 @@ const root = path.dirname(fileURLToPath(import.meta.url));
  * @param mode - development у dev-сервера, production у preview.
  * @returns Переменные окружения.
  */
-function readEnv(mode: string): Record<string, string> {
+const readEnv = (mode: string): Record<string, string> => {
   const webEnv = loadEnv(mode, process.cwd(), '');
   const rootEnv = loadEnv(mode, '..', '');
   return { ...rootEnv, ...webEnv };
-}
+};
 
 /**
  * Хосты, которым Vite разрешает открыть dev-сервер и preview.
@@ -25,7 +25,7 @@ function readEnv(mode: string): Record<string, string> {
  * @param env - Уже прочитанные переменные.
  * @returns Имена хостов.
  */
-function allowedHosts(env: Record<string, string>): string[] {
+const allowedHosts = (env: Record<string, string>): string[] => {
   const hosts = new Set<string>(['localhost', '127.0.0.1']);
   for (const raw of (env.VITE_ALLOWED_HOSTS || '').split(',')) {
     const host = raw.trim();
@@ -49,7 +49,7 @@ function allowedHosts(env: Record<string, string>): string[] {
     }
   }
   return [...hosts];
-}
+};
 
 /** Настройки сокета обновлений. undefined оставляет поведение Vite. */
 interface HmrChoiceInterface {
@@ -66,9 +66,9 @@ interface HmrChoiceInterface {
  * @param env - Уже прочитанные переменные.
  * @returns false, объект настроек или undefined, если оставить поведение Vite.
  */
-function hmrOption(
+const hmrOption = (
   env: Record<string, string>,
-): false | HmrChoiceInterface | undefined {
+): false | HmrChoiceInterface | undefined => {
   const flag = (env.VITE_HMR || '').trim().toLowerCase();
   if (flag === 'false' || flag === '0' || flag === 'off') {
     return false;
@@ -84,7 +84,7 @@ function hmrOption(
     ...(protocol === 'ws' || protocol === 'wss' ? { protocol } : {}),
     ...(clientPort === null ? {} : { clientPort }),
   };
-}
+};
 
 /**
  * Имя хоста без схемы и порта.
@@ -92,7 +92,7 @@ function hmrOption(
  * @param raw - Хост или URL из окружения.
  * @returns Имя или пустая строка.
  */
-function publicHost(raw: string): string {
+const publicHost = (raw: string): string => {
   const value = raw.trim();
   if (!value) {
     return '';
@@ -102,7 +102,7 @@ function publicHost(raw: string): string {
   } catch {
     return '';
   }
-}
+};
 
 /**
  * Порт клиента сокета. Мусор не подставляется.
@@ -110,13 +110,13 @@ function publicHost(raw: string): string {
  * @param raw - Строка из окружения.
  * @returns Порт или null.
  */
-function portNumber(raw: string): number | null {
+const portNumber = (raw: string): number | null => {
   const value = Number(raw.trim());
   if (!Number.isInteger(value) || value < 1 || value > 65535) {
     return null;
   }
   return value;
-}
+};
 
 const apiProxy = {
   '/api': {

@@ -95,7 +95,7 @@ def test_auth_status_unlinked(link_client) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["linked"] is False
-    assert body["step"] == "idle"
+    assert body["step"] == "IDLE"
 
 
 def test_start_and_submit_code(link_client) -> None:
@@ -108,7 +108,7 @@ def test_start_and_submit_code(link_client) -> None:
             json={"phone": "+7 999 123-45-67"},
         )
         assert start.status_code == 200
-        assert start.json()["step"] == "code"
+        assert start.json()["step"] == "CODE"
         assert manager.phones == ["+79991234567"]
         code = client.post(
             "/api/auth/max/code",

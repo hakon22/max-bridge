@@ -22,7 +22,7 @@ const sticker =
   );
 
 /** Демо-список для ?preview=1, без Telegram и без бэкенда. */
-export function previewBundle(): ChatBundleInterface {
+export const previewBundle = (): ChatBundleInterface => {
   const now = Date.now();
   return {
     me: { id: '1', name: 'Я' },
@@ -52,10 +52,10 @@ export function previewBundle(): ChatBundleInterface {
       },
     ],
   };
-}
+};
 
 /** Контакты для экрана нового чата в предпросмотре. */
-export function previewContacts(query: string): ContactInterface[] {
+export const previewContacts = (query: string): ContactInterface[] => {
   const needle = query.trim().toLowerCase();
   const people: ContactInterface[] = [
     {
@@ -81,7 +81,7 @@ export function previewContacts(query: string): ContactInterface[] {
       person.name.toLowerCase().includes(needle) ||
       person.phone.includes(needle),
   );
-}
+};
 
 /** Вложение превью. Картинка общая, голос и файл — заглушки. */
 const previewAttachment = (
@@ -128,7 +128,7 @@ const previewLine = (
 });
 
 /** Лента всех видов сообщений, входящие и исходящие, для проверки вёрстки. */
-export function previewMessages(chatId: string): ChatMessageInterface[] {
+export const previewMessages = (chatId: string): ChatMessageInterface[] => {
   const now = Date.now();
   if (chatId !== '2' && chatId !== '3') {
     return [];
@@ -181,4 +181,4 @@ export function previewMessages(chatId: string): ChatMessageInterface[] {
     ...line,
     time: now - (lines.length - index) * 60_000,
   }));
-}
+};

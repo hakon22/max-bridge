@@ -45,7 +45,7 @@ export const VoiceNote = ({
     };
   }, [levels, src]);
 
-  function toggle(): void {
+  const toggle = (): void => {
     const node = audio.current;
     if (!node) {
       return;
@@ -56,15 +56,15 @@ export const VoiceNote = ({
     } else {
       node.pause();
     }
-  }
+  };
 
-  function cycleSpeed(): void {
+  const cycleSpeed = (): void => {
     const next = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length] ?? 1;
     setSpeed(next);
     if (audio.current) {
       audio.current.playbackRate = next;
     }
-  }
+  };
 
   const shown =
     levels.length > 0 ? levels : Array.from({ length: 28 }, () => 0.25);
@@ -147,7 +147,7 @@ const waveHasShape = (levels: number[]): boolean => {
 };
 
 /** Делит строку wave на столбики от 0 до 1. */
-function levelsFromWave(wave: string | null | undefined): number[] {
+const levelsFromWave = (wave: string | null | undefined): number[] => {
   if (!wave) {
     return [];
   }
@@ -165,10 +165,10 @@ function levelsFromWave(wave: string | null | undefined): number[] {
   } catch {
     return [];
   }
-}
+};
 
 /** Считает амплитуду по файлу, если MAX волну не прислал. */
-async function decodeLevels(src: string): Promise<number[]> {
+const decodeLevels = async (src: string): Promise<number[]> => {
   try {
     const response = await fetch(src);
     const bytes = await response.arrayBuffer();
@@ -200,7 +200,7 @@ async function decodeLevels(src: string): Promise<number[]> {
   } catch {
     return [];
   }
-}
+};
 
 /** Треугольник. Сдвиг вправо в стилях совмещает оптический центр с кругом. */
 const PlayGlyph = () => (
@@ -217,7 +217,7 @@ const PauseGlyph = () => (
 );
 
 /** Сжимает ряд чисел до нужного числа столбиков. */
-function resample(values: number[], count: number): number[] {
+const resample = (values: number[], count: number): number[] => {
   if (values.length === 0) {
     return [];
   }
@@ -228,4 +228,4 @@ function resample(values: number[], count: number): number[] {
     result.push(Math.min(1, Math.abs(values[at] ?? 0) / top));
   }
   return result;
-}
+};

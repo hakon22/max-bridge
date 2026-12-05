@@ -5,7 +5,7 @@
  * @param raw - start_param Telegram или пусто.
  * @returns Десятичный id или null.
  */
-export function chatIdFromStartParam(raw: string | null | undefined): string | null {
+export const chatIdFromStartParam = (raw: string | null | undefined): string | null => {
   if (!raw) {
     return null;
   }
@@ -14,4 +14,4 @@ export function chatIdFromStartParam(raw: string | null | undefined): string | n
     return null;
   }
   return match[1];
-}
+};
