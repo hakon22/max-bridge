@@ -11,10 +11,12 @@ import {
   lazy,
   Suspense,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentRef,
   type PointerEvent,
+  type ReactNode,
 } from 'react';
 
 import { warmAudio } from '@/audio';
@@ -29,6 +31,7 @@ import type { AttachmentsProps } from '@ant-design/x';
 import type { UploadFile } from 'antd';
 
 const EmojiPicker = lazy(() => import('emoji-picker-react'));
+const REPLY_EXIT_MS = 180;
 
 /** Жест микрофона. Живёт в ref, чтобы перерисовка не сбрасывала запись. */
 interface GestureInterface {
@@ -56,11 +59,13 @@ export const Composer = ({
   onCancelReply,
   onSend,
   bindFocus,
+  jumpControl,
 }: {
   reply: ChatMessageInterface | null;
   busy: boolean;
   onCancelReply: () => void;
   bindFocus?: (focus: () => void) => void;
+  jumpControl: ReactNode;
   onSend: (
     text: string,
     files: File[],
@@ -71,6 +76,7 @@ export const Composer = ({
   const [files, setFiles] = useState<UploadFile[]>([]);
   const [emoji, setEmoji] = useState(false);
   const [notice, setNotice] = useState('');
+  const [lastReply, setLastReply] = useState(reply);
   const voice = useVoiceRecorder();
   const [locked, setLocked] = useState(false);
   const [finger, setFinger] = useState(false);
@@ -81,28 +87,45 @@ export const Composer = ({
   const gesture = useRef<GestureInterface | null>(null);
   const micCleanup = useRef<(() => void) | null>(null);
 
-  useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
+  if (reply && reply !== lastReply) {
+    setLastReply(reply);
+  }
 
   useEffect(() => {
-    const node = root.current;
-    if (!node || typeof ResizeObserver === 'undefined') {
+    if (reply || !lastReply) {
       return;
     }
+    // Убираем текст закрытой цитаты после сворачивания панели.
+    const timeout = window.setTimeout(() => setLastReply(null), REPLY_EXIT_MS);
+    return () => window.clearTimeout(timeout);
+  }, [reply, lastReply]);
+
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
+
+  useLayoutEffect(() => {
+    const node = root.current;
+    const screen = node?.closest<HTMLElement>('.chat-screen');
+    if (!node || !screen) {
+      return;
+    }
+
+    let inset = 0;
+    /** Синхронизирует отступ ленты с фактической высотой панели ввода. */
     const syncInset = (): void => {
-      const screen = node.closest('.chat-screen');
-      if (!(screen instanceof HTMLElement)) {
-        return;
-      }
       const height = node.offsetHeight;
-      if (height > 0) {
+      if (height > 0 && height !== inset) {
+        inset = height;
         screen.style.setProperty('--chat-composer-inset', `${height}px`);
       }
     };
     syncInset();
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
     const observer = new ResizeObserver(syncInset);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [reply, voice.recording, emoji, notice, files.length]);
+  }, []);
 
   useEffect(() => {
     if (!bindFocus) {
@@ -414,32 +437,40 @@ export const Composer = ({
 
   const ready =
     Boolean(text.trim()) || files.some(item => item.originFileObj);
+  const visibleReply = reply ?? lastReply;
 
   return (
     <footer ref={root} className="composer">
-      {reply ? (
-        <div className="reply-bar">
-          <span className="reply-copy">
-            <span className="reply-author">
-              {replyAuthor(reply.own, reply.senderName)}
-            </span>
-            <span className="reply-snippet">
-              {snippetOf(
-                reply.text,
-                reply.attachments[0] ? reply.attachments[0].kind : null,
-              )}
-            </span>
-          </span>
-          <button
-            type="button"
-            className="reply-close"
-            aria-label="закрыть"
-            onClick={onCancelReply}
-          >
-            <CloseOutlined />
-          </button>
+      {jumpControl}
+      <div className="reply-preview" data-open={Boolean(reply)} inert={!reply}>
+        <div className="reply-clip">
+          {visibleReply ? (
+            <div className="reply-bar">
+              <span className="reply-copy">
+                <span className="reply-author">
+                  {replyAuthor(visibleReply.own, visibleReply.senderName)}
+                </span>
+                <span className="reply-snippet">
+                  {snippetOf(visibleReply.text, visibleReply.attachments[0]?.kind ?? null)}
+                </span>
+              </span>
+              <button
+                type="button"
+                className="reply-close"
+                aria-label="закрыть"
+                onMouseDown={event => {
+                  if (document.activeElement === sender.current?.inputElement) {
+                    event.preventDefault();
+                  }
+                }}
+                onClick={onCancelReply}
+              >
+                <CloseOutlined />
+              </button>
+            </div>
+          ) : null}
         </div>
-      ) : null}
+      </div>
       {voice.recording ? (
         <div className="rec-bar">
           <Button

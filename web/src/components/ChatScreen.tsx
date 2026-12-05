@@ -162,31 +162,31 @@ export const ChatScreen = ({
           />
         ) : null}
       </div>
-      {jumpAway ? (
-        <Badge
-          count={jumpBelow}
-          size="small"
-          offset={[-4, 4]}
-          className="chat-jump-float"
-        >
-          <button
-            type="button"
-            className="jump"
-            aria-label="вниз"
-            onClick={() => {
-              jumpDown.current();
-            }}
-          >
-            <ArrowDownOutlined />
-          </button>
-        </Badge>
-      ) : null}
       <Composer
         reply={reply}
         busy={busy}
         bindFocus={rememberFocus}
         onCancelReply={onCancelReply}
         onSend={onSend}
+        jumpControl={jumpAway ? (
+          <Badge
+            count={jumpBelow}
+            size="small"
+            offset={[-4, 4]}
+            className="chat-jump-float"
+          >
+            <button
+              type="button"
+              className="jump"
+              aria-label="вниз"
+              onClick={() => {
+                jumpDown.current();
+              }}
+            >
+              <ArrowDownOutlined />
+            </button>
+          </Badge>
+        ) : null}
       />
     </section>
   );

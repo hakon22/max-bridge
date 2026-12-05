@@ -15,15 +15,21 @@ export const useThreadScroll = (
   const height = useRef(0);
   const pendingOlder = useRef(false);
   const adjusting = useRef(false);
+  const pinFrame = useRef(0);
   const lastHeight = useRef(0);
   const askOlder = useRef(onLoadOlder);
   askOlder.current = onLoadOlder;
 
   /** Ставит ленту в самый низ и не считает это жестом пользователя. */
   const pin = (node: HTMLDivElement): void => {
+    const bottom = Math.max(0, node.scrollHeight - node.clientHeight);
+    if (Math.abs(node.scrollTop - bottom) < 1) {
+      return;
+    }
     adjusting.current = true;
-    node.scrollTop = node.scrollHeight;
-    requestAnimationFrame(() => {
+    node.scrollTop = bottom;
+    cancelAnimationFrame(pinFrame.current);
+    pinFrame.current = requestAnimationFrame(() => {
       adjusting.current = false;
     });
   };
@@ -63,11 +69,14 @@ export const useThreadScroll = (
       }
     });
     observer.observe(inner);
+    observer.observe(node);
     if (stick.current) {
       pin(node);
     }
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => () => cancelAnimationFrame(pinFrame.current), []);
 
   /** Запоминает, сидим ли мы у низа, и просит старые сообщения у верхней кромки. */
   const onScroll = (): void => {

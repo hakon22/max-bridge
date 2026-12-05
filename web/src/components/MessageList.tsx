@@ -402,8 +402,6 @@ export const MessageList = ({
       onReply: message => {
         onReplyRef.current(message);
         jumpDownRef.current();
-        window.requestAnimationFrame(() => jumpDownRef.current());
-        window.setTimeout(() => jumpDownRef.current(), 350);
       },
       drag,
       lastTap,

@@ -1,5 +1,6 @@
 import { watchPageLife } from '@/clientLog';
 import { bindEdgeBack } from '@/edgeBack';
+import { fitViewport, type ViewportFitInterface } from '@/viewport';
 
 /** Отступы безопасной зоны в пикселях. */
 interface InsetsInterface {
@@ -230,31 +231,66 @@ const paintBottomChrome = (app: TelegramWebAppInterface): void => {
 };
 
 /**
- * Подгоняет высоту приложения под видимую область WebView.
- * Берёт viewportHeight из Telegram и учитывает visualViewport при клавиатуре.
+ * Подгоняет высоту приложения под видимую область WebView раз за кадр.
+ * При закрытии клавиатуры берёт первый подтверждённый рост видимой области.
  *
  * @param write - Записывает высоту в пикселях.
  * @returns Отписка от слушателей.
  */
 export const bindViewportHeight = (write: (height: number) => void): (() => void) => {
   const app = telegramApp();
+  const visual = window.visualViewport;
+  let frame: number | null = null;
+  let previous: ViewportFitInterface | null = null;
+
+  /** Измеряет область после обновления метрик браузера. */
   const fit = (): void => {
-    const fromTelegram = app?.viewportHeight;
-    const fromView = window.visualViewport?.height ?? window.innerHeight;
-    let height = fromView;
-    if (typeof fromTelegram === 'number' && fromTelegram > 0) {
-      height = Math.min(fromTelegram, fromView);
+    frame = null;
+    const visualHeight = visual?.height || window.innerHeight;
+    const layoutHeight = window.innerHeight || visualHeight;
+    const fullscreen = app?.isFullscreen === true;
+    const telegramHeight = fullscreen
+      ? app?.viewportHeight || app?.viewportStableHeight || 0
+      : app?.viewportStableHeight || app?.viewportHeight || 0;
+    const next = fitViewport({
+      width: window.innerWidth,
+      fullscreen,
+      layoutHeight,
+      visualHeight,
+      telegramHeight,
+    }, previous);
+    if (next.height > 0 && next.height !== previous?.height) {
+      write(next.height);
     }
-    write(height);
+    previous = next;
   };
+
+  /** Собирает события Telegram и браузера в один замер на кадр. */
+  const schedule = (): void => {
+    if (frame === null) {
+      frame = window.requestAnimationFrame(fit);
+    }
+  };
+
   fit();
-  window.visualViewport?.addEventListener('resize', fit);
-  window.visualViewport?.addEventListener('scroll', fit);
-  app?.onEvent?.('viewportChanged', fit);
+  window.addEventListener('resize', schedule);
+  document.addEventListener('focusin', schedule);
+  document.addEventListener('focusout', schedule);
+  visual?.addEventListener('resize', schedule);
+  visual?.addEventListener('scroll', schedule);
+  app?.onEvent?.('viewportChanged', schedule);
+  app?.onEvent?.('fullscreenChanged', schedule);
   return () => {
-    window.visualViewport?.removeEventListener('resize', fit);
-    window.visualViewport?.removeEventListener('scroll', fit);
-    app?.offEvent?.('viewportChanged', fit);
+    if (frame !== null) {
+      window.cancelAnimationFrame(frame);
+    }
+    window.removeEventListener('resize', schedule);
+    document.removeEventListener('focusin', schedule);
+    document.removeEventListener('focusout', schedule);
+    visual?.removeEventListener('resize', schedule);
+    visual?.removeEventListener('scroll', schedule);
+    app?.offEvent?.('viewportChanged', schedule);
+    app?.offEvent?.('fullscreenChanged', schedule);
   };
 };
 
