@@ -244,10 +244,11 @@ export function haptic(
   }
 }
 
-/**
- * Показывает системную кнопку «назад» и вызывает handler.
- * Возвращает функцию, которая кнопку прячет.
- */
+/** Есть ли у WebApp системная MainButton. */
+export function mainButtonAvailable(): boolean {
+  return Boolean(telegramApp()?.MainButton);
+}
+
 /**
  * Показывает главную кнопку Telegram и вешает обработчик.
  * Возвращает функцию, которая кнопку прячет.
@@ -255,18 +256,32 @@ export function haptic(
 export function bindMainButton(
   text: string,
   handler: (() => void) | null,
-  active: boolean,
+  enabled: boolean,
+  loading = false,
 ): () => void {
   const button = telegramApp()?.MainButton;
-  if (!button || !handler || !text) {
+  if (!button) {
     return () => undefined;
+  }
+  if (!handler || !text) {
+    button.hide();
+    button.hideProgress();
+    return () => {
+      button.hide();
+      button.hideProgress();
+    };
   }
   button.setText(text);
   button.onClick(handler);
-  if (active) {
-    button.enable();
+  if (loading) {
+    button.showProgress(true);
   } else {
-    button.disable();
+    button.hideProgress();
+    if (enabled) {
+      button.enable();
+    } else {
+      button.disable();
+    }
   }
   button.show();
   return () => {
@@ -276,6 +291,10 @@ export function bindMainButton(
   };
 }
 
+/**
+ * Показывает системную кнопку «назад» и вызывает handler.
+ * Возвращает функцию, которая кнопку прячет.
+ */
 export function bindBack(handler: (() => void) | null): () => void {
   const button = telegramApp()?.BackButton;
   if (!button || !handler) {

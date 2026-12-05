@@ -8,6 +8,7 @@ import {
   bindBack,
   bindMainButton,
   haptic,
+  mainButtonAvailable,
   type TelegramColorsInterface,
 } from '@/telegram';
 
@@ -32,6 +33,7 @@ export const LoginScreen = ({
   const [busy, setBusy] = useState(false);
   const [booting, setBooting] = useState(true);
   const [error, setError] = useState('');
+  const nativeMain = mainButtonAvailable();
 
   const refreshStatus = useCallback(async (): Promise<LinkStatusInterface | null> => {
     const status = await api<LinkStatusInterface>('/api/auth/max/status');
@@ -112,19 +114,31 @@ export const LoginScreen = ({
 
   useEffect(() => {
     if (step === LoginStepEnum.Phone) {
-      return bindMainButton('Продолжить', () => {
-        sendPhone().catch(() => undefined);
-      }, Boolean(phone?.trim()));
+      const ready = Boolean(phone?.trim());
+      return bindMainButton(
+        'Продолжить',
+        () => {
+          sendPhone().catch(() => undefined);
+        },
+        ready && !busy,
+        busy,
+      );
     }
     if (step === LoginStepEnum.Password) {
-      return bindMainButton('Войти', () => {
-        sendPassword().catch(() => undefined);
-      }, password.trim().length > 0);
+      const ready = password.trim().length > 0;
+      return bindMainButton(
+        'Войти',
+        () => {
+          sendPassword().catch(() => undefined);
+        },
+        ready && !busy,
+        busy,
+      );
     }
-    return bindMainButton('', () => undefined, false);
+    return bindMainButton('', null, false);
     // sendPhone и sendPassword стабильны по смыслу; в deps их нет, чтобы не мигала MainButton.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- намеренно только step, phone, password
-  }, [step, phone, password]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- намеренно step, phone, password, busy
+  }, [step, phone, password, busy]);
 
   /** Запрашивает SMS на введённый номер. */
   async function sendPhone(): Promise<void> {
@@ -356,14 +370,14 @@ export const LoginScreen = ({
             />
           </div>
         ) : null}
-        {busy ? (
+        {busy && !nativeBodySpinner(step, nativeMain) ? (
           <div className="login-spinner">
             <Spin />
           </div>
         ) : null}
         {error ? <p className="toast login-error">{error}</p> : null}
       </div>
-      {step === LoginStepEnum.Phone ? (
+      {!nativeMain && step === LoginStepEnum.Phone ? (
         <button
           type="button"
           className="login-fallback"
@@ -377,9 +391,40 @@ export const LoginScreen = ({
           Продолжить
         </button>
       ) : null}
+      {!nativeMain && step === LoginStepEnum.Password ? (
+        <button
+          type="button"
+          className="login-fallback"
+          style={{
+            background: colors.button,
+            color: colors.buttonText,
+          }}
+          disabled={busy || !password.trim()}
+          onClick={() => sendPassword()}
+        >
+          Войти
+        </button>
+      ) : null}
     </section>
   );
 };
+
+/**
+ * На шагах с MainButton индикатор в теле не дублирует showProgress.
+ *
+ * @param step - Текущий шаг.
+ * @param nativeMain - Доступна ли MainButton.
+ * @returns Показывать ли Spin в разметке.
+ */
+function nativeBodySpinner(step: LoginStepEnum, nativeMain: boolean): boolean {
+  if (!nativeMain) {
+    return false;
+  }
+  if (step === LoginStepEnum.Phone || step === LoginStepEnum.Password) {
+    return true;
+  }
+  return false;
+}
 
 /** Пауза для опроса статуса входа. */
 function sleep(ms: number): Promise<void> {
