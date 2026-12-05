@@ -4,6 +4,7 @@ import { useCallback, useRef } from 'react';
 import { Avatar } from '@/components/Avatar';
 import { Composer } from '@/components/Composer';
 import { MessageList } from '@/components/MessageList';
+import { chatHeaderStatus } from '@/format';
 
 import type {
   AttachmentInterface,
@@ -12,7 +13,9 @@ import type {
   ThreadInterface,
 } from '@/types';
 
-/** Экран одного чата: шапка, лента и поле ввода. */
+const CHAT_FLOAT_AVATAR_PX = 40;
+
+/** Экран одного чата: плавающая шапка, лента и поле ввода. */
 export const ChatScreen = ({
   chat,
   thread,
@@ -43,44 +46,53 @@ export const ChatScreen = ({
   const rememberFocus = useCallback((focus: () => void) => {
     focusComposer.current = focus;
   }, []);
+  const statusLine = chatHeaderStatus(chat);
   return (
     <section className="screen chat-screen">
-      <header className="topbar chat-head">
-        <div className="chat-head-side" />
-        <div className="chat-head-center">
-          <Avatar
-            title={chat.title}
-            chatId={chat.id}
-            hasAvatar={chat.hasAvatar}
-            version={chat.avatarVersion}
-            size={32}
-          />
+      <header className="chat-float-head">
+        <div className="chat-float-head-side" aria-hidden="true" />
+        <div className="chat-float-head-pill">
           <h1>{chat.title}</h1>
+          {statusLine ? (
+            <p className="chat-float-head-status">{statusLine}</p>
+          ) : null}
         </div>
-        <div className="chat-head-side chat-head-trail" />
+        <div className="chat-float-head-trail">
+          <div className="chat-float-head-avatar">
+            <Avatar
+              title={chat.title}
+              chatId={chat.id}
+              hasAvatar={chat.hasAvatar}
+              version={chat.avatarVersion}
+              size={CHAT_FLOAT_AVATAR_PX}
+            />
+          </div>
+        </div>
       </header>
-      {!thread || (thread.loading && items.length === 0) ? (
-        <div className="thread thread-loading">
-          <Spin />
-        </div>
-      ) : null}
-      {thread && !thread.loading && items.length === 0 ? (
-        <p className="empty">Пока пусто</p>
-      ) : null}
-      {thread && items.length > 0 ? (
-        <MessageList
-          items={items}
-          hasMore={thread.hasMore}
-          loading={thread.loading}
-          group={chat.type !== 'DIALOG'}
-          onLoadOlder={onLoadOlder}
-          onReply={message => {
-            onReply(message);
-            focusComposer.current();
-          }}
-          onOpenMedia={(_message, attachment) => onOpenMedia(attachment)}
-        />
-      ) : null}
+      <div className="chat-feed">
+        {!thread || (thread.loading && items.length === 0) ? (
+          <div className="thread thread-loading">
+            <Spin />
+          </div>
+        ) : null}
+        {thread && !thread.loading && items.length === 0 ? (
+          <p className="empty">Пока пусто</p>
+        ) : null}
+        {thread && items.length > 0 ? (
+          <MessageList
+            items={items}
+            hasMore={thread.hasMore}
+            loading={thread.loading}
+            group={chat.type !== 'DIALOG'}
+            onLoadOlder={onLoadOlder}
+            onReply={message => {
+              onReply(message);
+              focusComposer.current();
+            }}
+            onOpenMedia={(_message, attachment) => onOpenMedia(attachment)}
+          />
+        ) : null}
+      </div>
       <Composer
         reply={reply}
         busy={busy}
