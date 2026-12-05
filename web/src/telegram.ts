@@ -18,6 +18,8 @@ interface TelegramWebAppInterface {
   expand: () => void;
   disableVerticalSwipes?: () => void;
   isVersionAtLeast?: (version: string) => boolean;
+  version?: string;
+  platform?: string;
   requestFullscreen?: () => void;
   isFullscreen?: boolean;
   viewportHeight?: number;
@@ -60,6 +62,7 @@ interface TelegramWebAppInterface {
     isVisible: boolean;
     show: () => void;
     hide: () => void;
+    setParams?: (params: { is_visible?: boolean; text?: string; }) => void;
     onClick: (handler: () => void) => void;
     offClick: (handler: () => void) => void;
   };
@@ -237,7 +240,13 @@ const paintHeader = (app: TelegramWebAppInterface): void => {
 const paintBottomChrome = (app: TelegramWebAppInterface): void => {
   hideSecondaryButton();
   const color = app.themeParams.bg_color;
-  if (!color || !app.setBottomBarColor) {
+  if (!color) {
+    return;
+  }
+  if (!app.setBottomBarColor) {
+    return;
+  }
+  if (app.isVersionAtLeast && !app.isVersionAtLeast('7.10')) {
     return;
   }
   try {
@@ -256,6 +265,7 @@ export const hideSecondaryButton = (): void => {
     return;
   }
   try {
+    secondary.setParams?.({ is_visible: false, text: '' });
     secondary.hide();
   } catch {
     return;

@@ -98,6 +98,28 @@ def test_webapp_session_accepts_a_whitelisted_user(monkeypatch: pytest.MonkeyPat
     assert admin.json()["role"] == "ADMIN"
 
 
+def test_client_log_bottom_probe_is_info(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr("app.webapp.auth.validate_init_data", _validate_at_fixed_time)
+    app = create_app(_settings(), start_runtime=False)
+    app.state.repository = Members({77})
+    with TestClient(app) as client:
+        with caplog.at_level("INFO", logger="max_bridge"):
+            accepted = client.post(
+                "/api/client-log",
+                json={"lines": ["bottom-probe meta step=PASSWORD sec=0 main=1"]},
+                headers={"X-Telegram-Init-Data": _signed(77)},
+            )
+    assert accepted.status_code == 204
+    assert any(
+        "[MiniApp] bottom-probe" in record.message and "user=77" in record.message
+        for record in caplog.records
+    )
+    assert not any("сбой страницы" in record.message for record in caplog.records)
+
+
 def test_client_log_is_a_warning_and_rejects_a_bad_signature(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,

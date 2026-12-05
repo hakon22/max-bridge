@@ -82,9 +82,19 @@ body,
   width: 100%;
   height: var(--app-height);
   overflow: hidden;
-  background: #070b10;
+  background: var(--bg);
   color: var(--text);
   overscroll-behavior: none;
+}
+
+#root > .ant-config-provider,
+#root .ant-config-provider {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
 }
 
 .app {
@@ -1209,13 +1219,9 @@ button {
   border-left: 3px solid var(--button);
 }
 
-.composer {
+.chat-screen .composer {
   padding: 8px calc(8px + var(--safe-right)) calc(8px + var(--safe-bottom))
     calc(8px + var(--safe-left));
-  background: var(--secondary);
-}
-
-.chat-screen .composer {
   position: absolute;
   bottom: 0;
   left: 0;
