@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { backSwipeDirection, completesBackSwipe, isBackEdge } from '../src/edgeBack.ts';
 import { hideAfterHeartbeat } from '../src/pageLife.ts';
 import { chatIdFromStartParam } from '../src/startChat.ts';
 import {
@@ -9,11 +10,9 @@ import {
   quoteFrom,
   replyAuthor,
   snippetOf,
-  SWIPE_EDGE_PX,
   SWIPE_MAX_PX,
   SWIPE_REPLY_PX,
   swipeArmed,
-  swipeBlockedByEdge,
   swipeLock,
   swipeShift,
 } from '../src/replyGesture.ts';
@@ -40,9 +39,21 @@ test('закрытие после пульса не считается обры�
   assert.equal(hideAfterHeartbeat(1000, ''), false);
 });
 
-test('левый край оставлен системному жесту', () => {
-  assert.equal(swipeBlockedByEdge(SWIPE_EDGE_PX - 1), true);
-  assert.equal(swipeBlockedByEdge(SWIPE_EDGE_PX), false);
+test('свайп назад начинается только у левого края', () => {
+  assert.equal(isBackEdge(-1), false);
+  assert.equal(isBackEdge(0), true);
+  assert.equal(isBackEdge(31), true);
+  assert.equal(isBackEdge(32), false);
+});
+
+test('назад срабатывает после явного свайпа вправо, если палец остался за порогом', () => {
+  assert.equal(backSwipeDirection(7, 2), 'wait');
+  assert.equal(backSwipeDirection(8, 8), 'other');
+  assert.equal(backSwipeDirection(-20, 2), 'other');
+  assert.equal(backSwipeDirection(18, 8), 'back');
+  assert.equal(completesBackSwipe(71, 2), false);
+  assert.equal(completesBackSwipe(72, 15), true);
+  assert.equal(completesBackSwipe(90, 75), false);
 });
 
 test('двойное касание только того же пузыря и только сразу', () => {

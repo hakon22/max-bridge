@@ -112,20 +112,6 @@ export const LoginScreen = ({
     };
   }, [step]);
 
-  useEffect(() => {
-    if (step === LoginStepEnum.CODE) {
-      return bindBack(() => {
-        backToPhone().catch(() => undefined);
-      });
-    }
-    if (step === LoginStepEnum.PASSWORD) {
-      return bindBack(() => {
-        backToPhone().catch(() => undefined);
-      });
-    }
-    return undefined;
-  }, [step]);
-
   /** Запрашивает SMS на введённый номер. */
   const sendPhone = async (): Promise<void> => {
     const value = phone?.trim() ?? '';
@@ -228,7 +214,7 @@ export const LoginScreen = ({
   };
 
   /** Сбрасывает вход и возвращает поле номера. */
-  const backToPhone = async (): Promise<void> => {
+  const backToPhone = useCallback(async (): Promise<void> => {
     setBusy(true);
     setError('');
     try {
@@ -242,7 +228,15 @@ export const LoginScreen = ({
     setOtp('');
     setPassword('');
     setPasswordHint(null);
-  };
+  }, [cancelAuth]);
+
+  useEffect(() => {
+    if (step === LoginStepEnum.CODE || step === LoginStepEnum.PASSWORD) {
+      return bindBack(() => {
+        backToPhone().catch(() => undefined);
+      });
+    }
+  }, [backToPhone, step]);
 
   /** Повторно запрашивает SMS на тот же номер. */
   const resendCode = async (): Promise<void> => {

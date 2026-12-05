@@ -7,9 +7,6 @@ export const SWIPE_MAX_PX = 84;
 /** Короче этого сдвига ещё не ясно, вертикаль это или ответ. */
 export const SWIPE_SLOP_PX = 8;
 
-/** Левый край экрана оставлен системному жесту назад. */
-export const SWIPE_EDGE_PX = 24;
-
 /** Два касания ближе этого интервала — тоже ответ. */
 export const DOUBLE_TAP_MS = 280;
 
@@ -72,14 +69,6 @@ export const swipeShift = (dx: number): number => {
  * @returns true, если палец уехал достаточно далеко.
  */
 export const swipeArmed = (shift: number): boolean => -shift >= SWIPE_REPLY_PX;
-
-/**
- * Касание у левого края не начинает ответ: там системный жест.
- *
- * @param x - clientX в начале жеста.
- * @returns true, если жест надо отдать системе.
- */
-export const swipeBlockedByEdge = (x: number): boolean => x < SWIPE_EDGE_PX;
 
 /**
  * Второе касание того же пузыря без долгой паузы.

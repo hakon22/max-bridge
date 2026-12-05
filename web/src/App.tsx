@@ -358,7 +358,7 @@ export const App = () => {
   }, [phase, dispatch]);
 
   useEffect(() => {
-    if ((openId === null || openId === undefined) && !viewer && !drafting) {
+    if (phase !== 'ready' || (openId === null && !viewer && !drafting)) {
       return;
     }
     return bindBack(() => {
@@ -373,7 +373,7 @@ export const App = () => {
       dispatch(chatClosed());
       setReply(null);
     });
-  }, [dispatch, openId, viewer, drafting]);
+  }, [dispatch, openId, viewer, drafting, phase]);
 
   /** Открывает чат и забирает свежий хвост, даже если лента уже была на экране. */
   const openChat = async (id: string): Promise<void> => {

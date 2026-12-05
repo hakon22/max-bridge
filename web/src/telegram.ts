@@ -1,4 +1,5 @@
 import { watchPageLife } from '@/clientLog';
+import { bindEdgeBack } from '@/edgeBack';
 
 /** Отступы безопасной зоны в пикселях. */
 interface InsetsInterface {
@@ -304,19 +305,23 @@ export const haptic = (
 };
 
 /**
- * Показывает системную кнопку «назад» и вызывает handler.
- * Возвращает функцию, которая кнопку прячет.
+ * Привязывает системную кнопку и свайп к действию «Назад».
+ *
+ * @param handler - Действие на текущем экране.
+ * @returns Отписка от кнопки и свайпа.
  */
-export const bindBack = (handler: (() => void) | null): () => void => {
+export const bindBack = (handler: () => void): () => void => {
+  const unbindSwipe = bindEdgeBack(() => {
+    haptic('light');
+    handler();
+  });
   const button = telegramApp()?.BackButton;
-  if (!button || !handler) {
-    return () => undefined;
-  }
-  button.onClick(handler);
-  button.show();
+  button?.onClick(handler);
+  button?.show();
   return () => {
-    button.offClick(handler);
-    button.hide();
+    unbindSwipe();
+    button?.offClick(handler);
+    button?.hide();
   };
 };
 

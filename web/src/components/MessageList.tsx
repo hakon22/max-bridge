@@ -5,13 +5,13 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 
 import { fetchAuthedBlob, releaseBlobUrl } from '@/api';
 import { AuthedMedia } from '@/components/AuthedMedia';
+import { isBackEdge } from '@/edgeBack';
 import { clockTime, dayLabel } from '@/format';
 import { useThreadScroll } from '@/hooks/useThreadScroll';
 import {
   isDoubleTap,
   SWIPE_REPLY_PX,
   swipeArmed,
-  swipeBlockedByEdge,
   swipeLock,
   swipeShift,
 } from '@/replyGesture';
@@ -136,7 +136,7 @@ const attachReplyGesture = (
     if (document.body.classList.contains('voice-hold')) {
       return;
     }
-    if (swipeBlockedByEdge(event.clientX)) {
+    if (isBackEdge(event.clientX)) {
       return;
     }
     const row = event.target.closest('.swipe-row');
