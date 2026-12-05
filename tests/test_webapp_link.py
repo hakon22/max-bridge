@@ -117,7 +117,8 @@ def test_auth_status_unlinked(link_client) -> None:
 
 
 async def test_chat_list_reports_startup_while_history_is_imported(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     monkeypatch.setattr("app.webapp.auth.validate_init_data", _validate_at_fixed_time)
     settings = _settings()
