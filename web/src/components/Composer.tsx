@@ -74,6 +74,7 @@ export const Composer = ({
   const voice = useVoiceRecorder();
   const [locked, setLocked] = useState(false);
   const [finger, setFinger] = useState(false);
+  const root = useRef<HTMLElement>(null);
   const attach = useRef<ComponentRef<typeof Attachments>>(null);
   const sender = useRef<ComponentRef<typeof Sender>>(null);
   const noticeTimer = useRef(0);
@@ -81,6 +82,27 @@ export const Composer = ({
   const micCleanup = useRef<(() => void) | null>(null);
 
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
+
+  useEffect(() => {
+    const node = root.current;
+    if (!node || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const syncInset = (): void => {
+      const screen = node.closest('.chat-screen');
+      if (!(screen instanceof HTMLElement)) {
+        return;
+      }
+      const height = node.offsetHeight;
+      if (height > 0) {
+        screen.style.setProperty('--chat-composer-inset', `${height}px`);
+      }
+    };
+    syncInset();
+    const observer = new ResizeObserver(syncInset);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [reply, voice.recording, emoji, notice, files.length]);
 
   useEffect(() => {
     if (!bindFocus) {
@@ -394,7 +416,7 @@ export const Composer = ({
     Boolean(text.trim()) || files.some(item => item.originFileObj);
 
   return (
-    <footer className="composer">
+    <footer ref={root} className="composer">
       {reply ? (
         <div className="reply-bar">
           <span className="reply-copy">

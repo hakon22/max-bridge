@@ -32,6 +32,7 @@ import {
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import {
   bindBack,
+  bindViewportHeight,
   bootTelegram,
   haptic,
   readStartParam,
@@ -244,19 +245,13 @@ export const App = () => {
     };
   }, [dispatch, loadOlder]);
 
-  useEffect(() => {
-    const fit = () => {
-      const next = window.visualViewport?.height ?? window.innerHeight;
-      document.documentElement.style.setProperty('--app-height', `${next}px`);
-    };
-    fit();
-    window.visualViewport?.addEventListener('resize', fit);
-    window.visualViewport?.addEventListener('scroll', fit);
-    return () => {
-      window.visualViewport?.removeEventListener('resize', fit);
-      window.visualViewport?.removeEventListener('scroll', fit);
-    };
-  }, []);
+  useEffect(
+    () =>
+      bindViewportHeight(height => {
+        document.documentElement.style.setProperty('--app-height', `${height}px`);
+      }),
+    [],
+  );
 
   /** После входа в MAX подтягивает список чатов в store. */
   const finishLogin = useCallback(async () => {
