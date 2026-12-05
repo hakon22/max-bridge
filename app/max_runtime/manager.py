@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+from collections import deque
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
@@ -16,6 +17,7 @@ from app.delivery import Bridge
 from app.logging import log
 from app.max_runtime.login_flow import auth_request_details, login_failure_kind
 from app.max_runtime.providers import BotPasswordProvider, BotSmsCodeProvider, RefusingCodeProvider
+from app.max_runtime.reply_wire import install_reply_wire, log_inbound_reply, message_from_notice
 from app.max_runtime.store import DatabaseSessionStore, RepositorySessionBlob
 from app.models import MaxAccount
 from app.phone import mask_phone
@@ -156,7 +158,9 @@ class MaxManager:
         self._events = events
         self._runs: dict[int, AccountRun] = {}
         self._webapp = None
+        self._live_seen: deque[tuple[int, int]] = deque(maxlen=200)
         self._tag = "MaxManager"
+        install_reply_wire()
 
     def attach_webapp(self, webapp: object) -> None:
         """Подключает Mini App. События, которые уже слушаются, начнут туда дублироваться.
@@ -444,6 +448,7 @@ class MaxManager:
             await self._on_started(run, started)
 
         async def on_message(message, started: Client) -> None:
+            self._remember_live(message)
             await self._guard(run, lambda: self._forward_message(run, started, message))
 
         async def on_edit(message, started: Client) -> None:
@@ -461,6 +466,21 @@ class MaxManager:
             await self._guard(run, lambda: self._tell_webapp("on_chat", run, started, chat))
 
         async def on_raw(frame, started: Client) -> None:
+            log_inbound_reply(frame)
+            notice = message_from_notice(frame)
+            if notice is not None and not self._remembered_live(notice):
+                self._remember_live(notice)
+                log.info(
+                    self._tag,
+                    "событие",
+                    "path=raw",
+                    f"chat={getattr(notice, 'chat_id', None)}",
+                    f"max_message={getattr(notice, 'id', None)}",
+                )
+                await self._guard(run, lambda: self._forward_message(run, started, notice))
+                return
+            if notice is None and _opcode(frame) == 128:
+                log.info(self._tag, "событие", "decision=skipped", "reason=unparsed", "opcode=128")
             await self._guard(run, lambda: self._tell_webapp("on_raw", run, started, frame))
 
         client.on_start()(on_start)
@@ -470,6 +490,29 @@ class MaxManager:
         client.on_message_read()(on_read)
         client.on_chat_update()(on_chat)
         client.on_raw()(on_raw)
+
+    def _remember_live(self, message: object) -> None:
+        """Помечает id, который уже отдан в форум типизированным событием.
+
+        Args:
+            message: Сообщение MAX.
+        """
+        key = _live_key(message)
+        if key is None or key in self._live_seen:
+            return
+        self._live_seen.append(key)
+
+    def _remembered_live(self, message: object) -> bool:
+        """Этот id уже обработан в текущем кадре.
+
+        Args:
+            message: Сообщение из сырого кадра.
+
+        Returns:
+            True, если ``on_message`` его уже взял.
+        """
+        key = _live_key(message)
+        return key is not None and key in self._live_seen
 
     async def _forward_message(self, run: AccountRun, client: Client, message: object) -> None:
         """Сначала форум, потом Mini App. Сбой одного не глушит второй.
@@ -707,6 +750,40 @@ class MaxManager:
             await self._events.two_factor_required(run.telegram_id)
             return
         await self._events.session_lost(run.telegram_id)
+
+
+def _live_key(message: object) -> tuple[int, int] | None:
+    """Пара чат и сообщение, чтобы сырой кадр не продублировал типизированное событие.
+
+    Args:
+        message: Сообщение MAX.
+
+    Returns:
+        Пара id или None.
+    """
+    chat_id = getattr(message, "chat_id", None)
+    message_id = getattr(message, "id", None)
+    try:
+        if chat_id is None or message_id is None:
+            return None
+        return int(chat_id), int(message_id)
+    except (TypeError, ValueError):
+        return None
+
+
+def _opcode(frame: object) -> int | None:
+    """Код кадра или None.
+
+    Args:
+        frame: Кадр PyMax.
+
+    Returns:
+        Целое или None.
+    """
+    try:
+        return int(getattr(frame, "opcode", -1))
+    except (TypeError, ValueError):
+        return None
 
 
 class LoggingSmsAuthFlow(SmsAuthFlow):

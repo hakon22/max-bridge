@@ -18,15 +18,16 @@ from app.constants import (
     MEDIA_SIZE_LIMIT_BYTES,
     PROFILE_REFRESH_INTERVAL_SECONDS,
 )
-from app.delivery.bridge import DialogFailure, _find_chat, _own_id, _person_name
+from app.delivery.bridge import DialogFailure, _find_chat, _own_id, _person_name, _reply_snippet
 from app.logging import log
 from app.max_chats import load_account_chats
+from app.max_runtime.reply_wire import fallback_quote, send_message_keeping_text
 from app.media_cache import MediaCache, read_prefix
 from app.phone import normalize_phone
 from app.voice import looks_like_ogg
 from app.webapp.cache import cached_download, sniff_media_type
 from app.webapp.media import attachment_source, avatar_source
-from app.webapp.present import _version, present_chat, present_message, user_avatar_url
+from app.webapp.present import _version, json_id, present_chat, present_message, user_avatar_url
 from app.webapp.profiles import ProfileRefresher, replace_chat
 
 
@@ -67,6 +68,7 @@ class MiniAppService:
         """
         self._repository = repository
         self._manager = manager
+        self._bridge = bridge
         self._hub = hub
         self._cache = cache
         self._profiles = ProfileRefresher(bridge, hub)
@@ -165,11 +167,11 @@ class MiniAppService:
                 raise WebAppError(404, "not_in_max")
             raise WebAppError(502, "max_unavailable")
         for chat in payload["chats"]:
-            if chat["id"] == chat_id:
+            if str(chat["id"]) == str(chat_id):
                 return {"chat": chat}
         return {
             "chat": {
-                "id": chat_id,
+                "id": json_id(chat_id) or "0",
                 "title": opened.title or "Диалог",
                 "type": "DIALOG",
                 "preview": "",
@@ -205,7 +207,7 @@ class MiniAppService:
                     except Exception:
                         pass
                 items.append(present_message(message, run.client, chat))
-        items.sort(key=lambda item: (item["time"], item["id"]))
+        items.sort(key=lambda item: (item["time"], int(item["id"])))
         return {"messages": items, "hasMore": len(items) >= HISTORY_UI_PAGE_SIZE}
 
     async def send(
@@ -219,6 +221,9 @@ class MiniAppService:
         voice_duration: int | None,
     ) -> dict:
         """Отправляет текст, файлы или голосовое в чат MAX.
+
+        Когда MAX вернул сообщение, копия кладётся в тему форума тем же
+        путём, что и своё из официального клиента. Сбой темы не отменяет ответ.
 
         Args:
             telegram_id: Кто пишет.
@@ -242,22 +247,55 @@ class MiniAppService:
         try:
             attachments = await self._attachments(files, voice, voice_duration, paths)
             async with run.lock:
-                sent = await run.client.send_message(
-                    chat_id,
+                sent = await send_message_keeping_text(
+                    run.client,
+                    chat_id=chat_id,
                     text=cleaned or None,
                     reply_to=reply_to,
                     attachments=attachments or None,
+                    quote_for=(
+                        None
+                        if reply_to is None
+                        else lambda: self._fallback_quote(run.client, chat_id, reply_to)
+                    ),
                 )
                 if getattr(sent, "chat_id", None) is None:
                     try:
                         sent.chat_id = chat_id
                     except Exception:
                         pass
+                await self._publish_own(run, sent)
                 chat = _find_chat(run.client, chat_id)
                 return present_message(sent, run.client, chat)
         finally:
             for path in paths:
                 self._cache.remove(path)
+
+    async def _publish_own(self, run: object, message: object) -> None:
+        """Кладёт своё сообщение из Mini App в тему. Ошибка темы остаётся в логе.
+
+        MAX не присылает opcode 128 той сессии, которая отправила сообщение,
+        поэтому живой мост его не видит. Пара id пишется здесь же: позднее эхо,
+        живая синхронизация и догон при старте не кладут копию второй раз.
+        Сообщение из самой темы сюда не попадает.
+
+        Args:
+            run: Прогон с аккаунтом и клиентом.
+            message: То, что вернул MAX.
+        """
+        bridge = self._bridge
+        if bridge is None:
+            return
+        account_id = getattr(run, "account_id", None)
+        if not isinstance(account_id, int):
+            return
+        publish = getattr(bridge, "forward_max_message", None)
+        if publish is None:
+            return
+        try:
+            await publish(account_id, run.client, message, origin="webapp")
+        except Exception as error:
+            log.error(self._tag, "своё сообщение не легло в тему", error)
 
     async def mark_read(self, telegram_id: int, chat_id: int, message_id: int) -> dict:
         """Ставит отметку прочтения, если клиент это умеет.
@@ -371,15 +409,14 @@ class MiniAppService:
         """
         ids = []
         for item in getattr(event, "message_ids", None) or []:
-            try:
-                ids.append(int(item))
-            except (TypeError, ValueError):
-                continue
+            text = json_id(item)
+            if text is not None:
+                ids.append(text)
         await self._hub.publish(
             run.telegram_id,
             {
                 "type": "delete",
-                "chatId": _safe_int(getattr(event, "chat_id", None)),
+                "chatId": json_id(getattr(event, "chat_id", None)),
                 "messageIds": ids,
             },
         )
@@ -395,8 +432,8 @@ class MiniAppService:
             run.telegram_id,
             {
                 "type": "read",
-                "chatId": _safe_int(getattr(event, "chat_id", None)),
-                "userId": _safe_int(getattr(event, "user_id", None)),
+                "chatId": json_id(getattr(event, "chat_id", None)),
+                "userId": json_id(getattr(event, "user_id", None)),
                 "mark": _safe_int(getattr(event, "mark", None)),
                 "unread": bool(getattr(event, "set_as_unread", False)),
             },
@@ -483,7 +520,10 @@ class MiniAppService:
         from app.delivery.bridge import _person_name
 
         return {
-            "me": {"id": me or 0, "name": _person_name(contact) if contact is not None else ""},
+            "me": {
+                "id": json_id(me) or "0",
+                "name": _person_name(contact) if contact is not None else "",
+            },
             "folders": await _folders(run.client),
             "chats": chats,
         }
@@ -546,6 +586,47 @@ class MiniAppService:
             log.error(self._tag, "история не прочиталась", f"chat={chat_id}", error)
             raise WebAppError(502, "max_unavailable") from error
         return list(page or [])
+
+    async def _fallback_quote(self, client: object, chat_id: int, message_id: int) -> str:
+        """Цитата исходного сообщения, если связь ответа MAX не принял.
+
+        Args:
+            client: Клиент.
+            chat_id: Чат.
+            message_id: На что отвечали.
+
+        Returns:
+            Строка «↩ автор: фрагмент».
+        """
+        message = await self._one_message(client, chat_id, message_id)
+        if message is None:
+            return fallback_quote(None, None)
+        return fallback_quote(self._author(message, client), _reply_snippet(message))
+
+    def _author(self, message: object, client: object) -> str:
+        """Имя автора сообщения. Своё подписывается «Вы».
+
+        Args:
+            message: Сообщение MAX.
+            client: Клиент с контактами.
+
+        Returns:
+            Имя или пустая строка.
+        """
+        raw = getattr(message, "sender", None)
+        try:
+            sender = int(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            sender = None
+        me = _own_id(client)
+        if me is not None and sender == me:
+            return "Вы"
+        for user in getattr(client, "contacts", None) or []:
+            if user is not None and getattr(user, "id", None) == sender:
+                name = _person_name(user)
+                if name:
+                    return name
+        return ""
 
     async def _one_message(self, client: object, chat_id: int, message_id: int):
         """Одно сообщение для прокси файла.
@@ -656,7 +737,7 @@ def _contact_row(user: object) -> dict | None:
     phone = str(getattr(user, "phone", None) or "")
     avatar = user_avatar_url(user)
     return {
-        "id": numeric,
+        "id": json_id(numeric) or "0",
         "name": name,
         "phone": phone,
         "hasAvatar": avatar is not None,
@@ -742,12 +823,11 @@ async def _folders(client: object) -> list[dict]:
         log.warning("MiniApp", "папки не прочитались", error)
         return tabs
     for folder in getattr(listing, "folders", None) or []:
-        include: list[int] = []
+        include: list[str] = []
         for raw in getattr(folder, "include", None) or []:
-            try:
-                include.append(int(raw))
-            except (TypeError, ValueError):
-                continue
+            text = json_id(raw)
+            if text is not None:
+                include.append(text)
         title = getattr(folder, "title", None) or getattr(folder, "name", None)
         if not title or not include:
             continue

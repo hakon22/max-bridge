@@ -174,6 +174,52 @@ async def test_video_url_is_asked_once_within_the_ttl() -> None:
     assert calls == [(1, 2, 3)]
 
 
+async def test_missing_file_is_not_asked_again_within_the_miss_ttl() -> None:
+    media_module._resolved_urls.clear()
+    media_module._inflight.clear()
+    calls: list[int] = []
+
+    async def get_file_by_id(chat_id: int, message_id: int, file_id: int):
+        del chat_id, message_id, file_id
+        calls.append(1)
+        return None
+
+    client = SimpleNamespace(get_file_by_id=get_file_by_id)
+    message = SimpleNamespace(
+        chat_id=672229340,
+        id=117728851642120423,
+        attaches=[SimpleNamespace(type="FILE", file_id=9, video_id=None, audio_id=None)],
+    )
+    assert await attachment_source(client, message, 0, "file") is None
+    assert await attachment_source(client, message, 0, "file") is None
+    assert calls == [1]
+
+
+async def test_file_miss_falls_back_to_video_id() -> None:
+    media_module._resolved_urls.clear()
+    media_module._inflight.clear()
+    seen: list[str] = []
+
+    async def get_file_by_id(chat_id: int, message_id: int, file_id: int):
+        del chat_id, message_id, file_id
+        seen.append("file")
+        return None
+
+    async def get_video_by_id(chat_id: int, message_id: int, video_id: int):
+        del chat_id, message_id
+        seen.append(f"video:{video_id}")
+        return SimpleNamespace(url="https://cdn.example/v.mp4")
+
+    client = SimpleNamespace(get_file_by_id=get_file_by_id, get_video_by_id=get_video_by_id)
+    message = SimpleNamespace(
+        chat_id=1,
+        id=2,
+        attaches=[SimpleNamespace(type="FILE", file_id=9, video_id=4, audio_id=None)],
+    )
+    assert await attachment_source(client, message, 0, "file") == "https://cdn.example/v.mp4"
+    assert seen == ["file", "video:4"]
+
+
 def test_best_video_url_ignores_a_null_url() -> None:
     info = SimpleNamespace(
         url=None,

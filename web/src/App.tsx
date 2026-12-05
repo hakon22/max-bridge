@@ -8,10 +8,13 @@ import { MediaViewer } from '@/components/MediaViewer';
 import { NewChat } from '@/components/NewChat';
 import { useSocket } from '@/hooks/useSocket';
 import { applyLiveEvent, mergePage, type LiveStateInterface } from '@/live';
+import { quoteFrom } from '@/replyGesture';
+import { chatIdFromStartParam } from '@/startChat';
 import {
   bindBack,
   bootTelegram,
   haptic,
+  readStartParam,
   readTheme,
   type TelegramColorsInterface,
 } from '@/telegram';
@@ -119,7 +122,7 @@ export const App = () => {
     chats: [],
     threads: {},
   });
-  const [openId, setOpenId] = useState<number | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [folder, setFolder] = useState('all');
   const [reply, setReply] = useState<ChatMessageInterface | null>(null);
@@ -131,7 +134,7 @@ export const App = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState(false);
-  const openRef = useRef<number | null>(null);
+  const openRef = useRef<string | null>(null);
   const previewRef = useRef(false);
   openRef.current = openId;
   previewRef.current = preview;
@@ -176,6 +179,31 @@ export const App = () => {
         setBundle(session.list);
         setDesk({ chats: session.list.chats, threads: {} });
         setPhase('ready');
+        const startId = chatIdFromStartParam(readStartParam());
+        if (startId && !cancel) {
+          setOpenId(startId);
+          setReply(null);
+          const page = await api<HistoryPageInterface>(
+            `/api/chats/${startId}/messages`,
+          );
+          if (cancel) {
+            return;
+          }
+          setDesk(current => ({
+            ...current,
+            chats: current.chats.map(chat =>
+              chat.id === startId ? { ...chat, unread: 0 } : chat,
+            ),
+            threads: {
+              ...current.threads,
+              [startId]: mergePage(undefined, page),
+            },
+          }));
+          const last = [...page.messages].sort((a, b) => a.time - b.time).at(-1);
+          if (last) {
+            await markRead(startId, last.id);
+          }
+        }
       } catch (reason) {
         if (cancel) {
           return;
@@ -263,7 +291,7 @@ export const App = () => {
   }, [openId, viewer, drafting]);
 
   /** Открывает чат и подгружает последнюю страницу, если её ещё нет. */
-  async function openChat(id: number): Promise<void> {
+  async function openChat(id: string): Promise<void> {
     haptic('light');
     setOpenId(id);
     setReply(null);
@@ -280,7 +308,7 @@ export const App = () => {
   }
 
   /** Просит предыдущую страницу. before=null — самая свежая. */
-  async function loadOlder(id: number, before: number | null): Promise<void> {
+  async function loadOlder(id: string, before: number | null): Promise<void> {
     if (import.meta.env.DEV && previewRef.current) {
       if (new URLSearchParams(window.location.search).has('loading')) {
         setDesk(current => ({
@@ -364,7 +392,7 @@ export const App = () => {
     setBusy(true);
     setError('');
     try {
-      const message = await postMessage(
+      const sent = await postMessage(
         openId,
         text,
         reply?.id ?? null,
@@ -372,7 +400,7 @@ export const App = () => {
         voice,
       );
       setDesk(current =>
-        applyLiveEvent(current, { type: 'message', message }, openId),
+        applyLiveEvent(current, { type: 'message', message: sent }, openId),
       );
       setReply(null);
       haptic('success');
@@ -385,7 +413,7 @@ export const App = () => {
 
   /** Открывает диалог по номеру или контакту и сразу показывает его. */
   async function beginChat(
-    body: { phone?: string; userId?: number; },
+    body: { phone?: string; userId?: string; },
     title: string,
   ): Promise<void> {
     if (import.meta.env.DEV && previewRef.current) {
@@ -516,7 +544,7 @@ function antdTheme(colors: TelegramColorsInterface) {
 /** Строка чата, которого ещё нет на сервере: только предпросмотр. */
 function previewChat(title: string): ChatSummaryInterface {
   return {
-    id: Date.now(),
+    id: String(Date.now()),
     title,
     type: 'DIALOG',
     preview: '',
@@ -530,8 +558,8 @@ function previewChat(title: string): ChatSummaryInterface {
 
 /** Ставит отметку прочтения. Ошибка не мешает читать чат. */
 async function markRead(
-  chatId: number | null,
-  messageId: number,
+  chatId: string | null,
+  messageId: string,
 ): Promise<void> {
   if (chatId === null || chatId === undefined) {
     return;
@@ -548,9 +576,9 @@ async function markRead(
 
 /** Собирает JSON или форму и отдаёт сообщение, которое вернул сервер. */
 async function postMessage(
-  chatId: number,
+  chatId: string,
   text: string,
-  replyTo: number | null,
+  replyTo: string | null,
   files: File[],
   voice: { blob: Blob; durationMs: number; } | null,
 ): Promise<ChatMessageInterface> {
@@ -583,14 +611,14 @@ async function postMessage(
 
 /** Пузырь для режима предпросмотра, когда сервера нет. */
 function localMessage(
-  chatId: number,
+  chatId: string,
   text: string,
   reply: ChatMessageInterface | null,
 ): ChatMessageInterface {
   return {
-    id: Date.now(),
+    id: String(Date.now()),
     chatId,
-    senderId: 1,
+    senderId: '1',
     senderName: 'Я',
     text,
     time: Date.now(),
@@ -598,11 +626,13 @@ function localMessage(
     read: false,
     edited: false,
     reply: reply
-      ? {
-          messageId: reply.id,
-          text: reply.text || 'вложение',
-          senderName: reply.senderName,
-        }
+      ? quoteFrom(
+          reply.id,
+          reply.text,
+          reply.own,
+          reply.senderName,
+          reply.attachments[0] ? reply.attachments[0].kind : null,
+        )
       : null,
     attachments: [],
   };

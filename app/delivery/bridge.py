@@ -9,7 +9,12 @@ from typing import Protocol
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import FSInputFile
+from aiogram.types import (
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    ReplyParameters,
+)
 from aiogram.types import Message as TelegramMessage
 from pymax import Client
 from pymax import Message as MaxMessage
@@ -28,6 +33,7 @@ from pymax.types.domain import (
 )
 from pymax.types.domain.enums import LinkType
 
+from app.bot.links import chat_app_link
 from app.catch_up import (
     SyncItem,
     advanced_cursor,
@@ -51,6 +57,7 @@ from app.constants import (
 )
 from app.logging import log
 from app.max_chats import chat_for_incoming, load_account_chats
+from app.max_runtime.reply_wire import fallback_quote, send_message_keeping_text
 from app.media_cache import (
     MediaCache,
     MediaDownloadError,
@@ -126,6 +133,8 @@ class Bridge:
         self._echo_ids: set[tuple[int, int]] = set()
         self._pending_refill: set[int] = set()
         self._importing = 0
+        self._cached_username: str | None = None
+        self._bot_username_loaded = False
 
     async def catch_up(
         self,
@@ -330,6 +339,9 @@ class Bridge:
         loaded = 0
         delivered = 0
         target = "-"
+        if forum_id is None:
+            await self._sync_without_forum(account_id, client, chat, row, me, cursor)
+            return
         try:
             if cursor is None:
                 decision = "import"
@@ -412,10 +424,10 @@ class Bridge:
         Returns:
             True, если будет импорт последних сообщений, а не только догон.
         """
-        if getattr(row, "last_sync_message_id", None) is None:
-            return True
         if forum_id is None:
             return False
+        if getattr(row, "last_sync_message_id", None) is None:
+            return True
         floor = await self._backfill_floor(
             chat,
             row,
@@ -754,71 +766,113 @@ class Bridge:
         advance_cursor: bool = True,
         history_import: bool = False,
         force_silent: bool = False,
+        origin: str | None = None,
     ) -> bool:
         """Кладёт входящее сообщение MAX в тему форума.
 
         Args:
             account_id: max_account.id.
             client: Клиент, из которого пришло событие.
-            message: Сообщение PyMax.
+            message: Сообщение PyMax. id чата, сообщения и отправителя
+                могут прийти числом или десятичной строкой.
             advance_cursor: False на догоне: курсор двигает вызывающий код,
                 чтобы не перескочить ещё не отправленное.
             history_import: Это хвост истории. Свои сообщения не выбрасываются,
                 а помечаются префиксом. Повторно в тот же чат Telegram не шлётся.
             force_silent: Без звука, даже если у темы звук включён.
+            origin: ``webapp``, если сообщение только что ушло из Mini App.
+                Успешная доставка в тему пишется как reason=webapp_own.
+                Без привязанной группы своё сообщение не уведомляет.
 
         Returns:
             True, если сообщение закрыто: ушло в Telegram, уже было там,
             своё или пустое. False — отправка не удалась, курсор трогать нельзя.
         """
         self._last_target = "skip:no_chat_id"
-        if message.chat_id is None:
-            log.warning(self._tag, "у сообщения нет чата", f"max_message={message.id}")
+        live = not history_import
+        max_chat_id = _stick_int(message, "chat_id")
+        max_id = _stick_int(message, "id")
+        _stick_int(message, "sender")
+        if max_chat_id is None:
+            log.warning(self._tag, "у сообщения нет чата", f"max_message={max_id}")
+            self._log_live(message, "skipped", "no_chat", live=live)
             return True
-        chat = await chat_for_incoming(client, message.chat_id)
+        if max_id is None:
+            log.warning(self._tag, "у сообщения нет id", f"chat={max_chat_id}")
+            self._log_live(message, "skipped", "no_id", live=live)
+            return True
+        chat = await chat_for_incoming(client, max_chat_id)
         title = (
             await self._titled(client, chat)
             if chat is not None
-            else resolve_chat_title(None, None, message.chat_id)
+            else resolve_chat_title(None, None, max_chat_id)
         )
         chat_type = _chat_type(chat) if chat is not None else None
         row = await self._repository.get_or_create_chat(
             account_id,
-            message.chat_id,
+            max_chat_id,
             title,
             chat_type,
         )
         user = await self._owner(account_id)
         if user is None:
+            self._log_live(message, "skipped", "no_user", live=live)
             return False
         destination = user.forum_chat_id if user.forum_chat_id is not None else user.telegram_id
-        own = message.sender is not None and message.sender == _own_id(client)
+        sender_id = _max_int(getattr(message, "sender", None))
+        me = _max_int(_own_id(client))
+        own = sender_id is not None and sender_id == me
+        if origin == "webapp":
+            own = True
         if history_import:
             if await self._repository.has_message_link_in_telegram(
                 row.id,
-                int(message.id),
+                max_id,
                 destination,
             ):
-                await self._note_seen(row.id, message.id, advance_cursor)
+                await self._note_seen(row.id, max_id, advance_cursor)
                 self._last_target = "skip:linked"
                 return True
         else:
-            if row.last_sync_message_id is not None and message.id <= row.last_sync_message_id:
-                return True
-            if await self._repository.has_message_link(row.id, message.id):
-                await self._note_seen(row.id, message.id, advance_cursor)
+            # Курсор не заменяет пару id: сообщение новее курсора и сообщение,
+            # которое курсор уже перескочил, но в тему не клал, оба идут в Telegram.
+            if await self._repository.has_message_link(row.id, max_id):
+                await self._note_seen(row.id, max_id, advance_cursor)
+                self._last_target = "skip:linked"
+                self._log_live(message, "skipped", "linked", live=live)
                 return True
             if own and self._is_echo(message):
-                await self._note_seen(row.id, message.id, advance_cursor)
+                await self._note_seen(row.id, max_id, advance_cursor)
+                self._last_target = "skip:echo"
+                self._log_live(message, "skipped", "echo", live=live)
                 return True
 
         body = _compose_body(message, client, chat_type, as_own=own)
+        reply_to = await self._reply_target(row.id, message, destination)
+        quote = _reply_quote_line(message, client)
+        if reply_to is None and quote:
+            body = _prepend_quote(body, quote)
+            quote = None
+        if user.forum_chat_id is None:
+            delivered = await self._notify_incoming(
+                client,
+                message,
+                row,
+                user,
+                chat,
+                own,
+                advance_cursor,
+                history_import=history_import,
+            )
+            reason = self._last_target.removeprefix("skip:")
+            decision = "skipped" if self._last_target.startswith("skip:") else "delivered"
+            self._log_live(message, decision, reason, live=live)
+            return delivered
         if not body and not _file_attaches(message):
-            await self._note_seen(row.id, message.id, advance_cursor)
+            await self._note_seen(row.id, max_id, advance_cursor)
             self._last_target = "skip:empty"
+            self._log_live(message, "skipped", "empty", live=live)
             return True
-
-        reply_to = await self._reply_target(row.id, message)
         silent = True if force_silent else row.notifications_muted
         try:
             sent = await self._deliver(
@@ -829,11 +883,16 @@ class Bridge:
                 body,
                 reply_to,
                 silent,
+                quote=quote,
             )
         except Exception as error:
-            log.error(self._tag, "не ушло в Telegram", f"max_message={message.id}", error)
+            log.error(self._tag, "не ушло в Telegram", f"max_message={max_id}", error)
+            self._last_target = "skip:telegram"
+            self._log_live(message, "skipped", "telegram", live=live)
             return False
         if not sent:
+            self._last_target = "skip:not_sent"
+            self._log_live(message, "skipped", "not_sent", live=live)
             return False
         chat_id, message_ids = sent
         in_forum = user.forum_chat_id is not None and chat_id == user.forum_chat_id
@@ -844,13 +903,20 @@ class Bridge:
         )
         await self._repository.add_message_links(
             row.id,
-            message.id,
+            max_id,
             chat_id,
             message_ids,
             MessageDirection.INCOMING,
         )
-        await self._note_seen(row.id, message.id, advance_cursor)
+        await self._note_seen(row.id, max_id, advance_cursor)
         await self._refill_new_topic(account_id, client, row, _own_id(client))
+        if origin == "webapp" and in_forum:
+            delivered_reason = "webapp_own"
+        elif in_forum:
+            delivered_reason = "forum"
+        else:
+            delivered_reason = "dm"
+        self._log_live(message, "delivered", delivered_reason, live=live)
         return True
 
     async def _note_seen(self, chat_row_id: int, message_id: int, advance_cursor: bool) -> None:
@@ -861,8 +927,33 @@ class Bridge:
             message_id: id сообщения MAX.
             advance_cursor: False, пока догон сам собирает непрерывную цепочку.
         """
-        if advance_cursor:
-            await self._repository.mark_seen(chat_row_id, message_id)
+        if not advance_cursor:
+            return
+        number = _max_int(message_id)
+        if number is None:
+            return
+        await self._repository.mark_seen(chat_row_id, number)
+
+    def _log_live(self, message: object, decision: str, reason: str, *, live: bool) -> None:
+        """Пишет решение по живому событию. Импорт истории сюда не входит.
+
+        Args:
+            message: Сообщение MAX.
+            decision: delivered или skipped.
+            reason: Почему так, без текста переписки.
+            live: False, пока это шаг догона или импорта.
+        """
+        if not live:
+            return
+        log.info(
+            self._tag,
+            "событие",
+            f"decision={decision}",
+            f"reason={reason}",
+            f"chat={getattr(message, 'chat_id', None)}",
+            f"max_message={getattr(message, 'id', None)}",
+            f"target={self._last_target}",
+        )
 
     async def forward_max_edit(self, account_id: int, client: Client, message: MaxMessage) -> None:
         """Правит уже пересланный текст, если пара id сохранилась.
@@ -873,6 +964,9 @@ class Bridge:
             message: Новая версия сообщения.
         """
         if message.chat_id is None or not message.text:
+            return
+        user = await self._owner(account_id)
+        if user is None or user.forum_chat_id is None:
             return
         row = await self._repository.get_or_create_chat(
             account_id,
@@ -918,6 +1012,9 @@ class Bridge:
             chat_id: Чат MAX.
             message_ids: Какие сообщения удалили.
         """
+        user = await self._owner(account_id)
+        if user is None or user.forum_chat_id is None:
+            return
         row = await self._repository.get_or_create_chat(account_id, chat_id, None, None)
         for message_id in message_ids:
             links = await self._repository.list_links_for_max_message(row.id, message_id)
@@ -983,13 +1080,16 @@ class Bridge:
             if text is None and attachment is None:
                 await message.answer("Такое сообщение в MAX не отправить. Нужен текст или файл.")
                 return
-            sent = await client.send_message(
-                max_chat_id,
+            sent = await send_message_keeping_text(
+                client,
+                chat_id=max_chat_id,
                 text=text,
                 reply_to=reply_to,
                 attachments=[attachment] if attachment is not None else None,
+                quote=_telegram_reply_quote(message) if reply_to is not None else None,
             )
-            self.remember_outgoing(max_chat_id, int(sent.id))
+            sent_id = int(sent.id)
+            self.remember_outgoing(max_chat_id, sent_id)
         except Exception as error:
             log.error(self._tag, "не ушло в MAX", f"telegram_message={message.message_id}", error)
             await message.answer("Не получилось отправить в MAX. Попробуйте ещё раз.")
@@ -999,12 +1099,12 @@ class Bridge:
                 self._cache.remove(path)
         await self._repository.add_message_links(
             row.id,
-            sent.id,
+            sent_id,
             message.chat.id,
             [message.message_id],
             MessageDirection.OUTGOING,
         )
-        await self._repository.mark_seen(row.id, sent.id)
+        await self._repository.mark_seen(row.id, sent_id)
 
     async def forward_telegram_edit(
         self,
@@ -1050,6 +1150,147 @@ class Bridge:
         await self._repository.set_muted(row.id, muted)
         return True
 
+    async def _sync_without_forum(
+        self,
+        account_id: int,
+        client: Client,
+        chat: object,
+        row: object,
+        me: int | None,
+        cursor: int | None,
+    ) -> None:
+        """Без группы историю не копирует. Курсор прыгает в хвост, дырку догоняет коротко.
+
+        Args:
+            account_id: max_account.id.
+            client: Клиент MAX.
+            chat: Чат.
+            row: Строка max_chat.
+            me: Свой id.
+            cursor: Уже закрытый id или None.
+        """
+        last_id = _last_message_id(chat)
+        if cursor is None:
+            if last_id is not None:
+                await self._repository.mark_seen(row.id, last_id)
+            _log_import(chat, "skip", "notify_only", 0, 0, target="dm")
+            return
+        if last_id is not None and last_id > cursor:
+            await self._catch_up_chat(account_id, client, chat, row.id, cursor, me)
+        _log_import(chat, "skip", "notify_only", 0, 0, target="-")
+
+    async def _notify_incoming(
+        self,
+        client: Client,
+        message: MaxMessage,
+        row: MaxChat,
+        user: TelegramUser,
+        chat: object | None,
+        own: bool,
+        advance_cursor: bool,
+        *,
+        history_import: bool,
+    ) -> bool:
+        """Одно короткое уведомление в личку. Файлы не скачивает.
+
+        Свои сообщения, уже прочитанные на другом устройстве и хвост истории
+        молчат. Звук темы, если он выключен, остаётся выключенным.
+
+        Args:
+            client: Клиент MAX.
+            message: Входящее сообщение.
+            row: Строка чата.
+            user: Владелец.
+            chat: Чат или None.
+            own: Сообщение наше.
+            advance_cursor: Двигать курсор.
+            history_import: Это перенос хвоста, его в личку не шлём.
+
+        Returns:
+            True, если событие закрыто.
+        """
+        if own:
+            quiet = "own"
+        elif history_import:
+            quiet = "history"
+        elif _read_by_owner(chat, message, _own_id(client)):
+            quiet = "read"
+        else:
+            quiet = ""
+        if quiet:
+            await self._note_seen(row.id, message.id, advance_cursor)
+            self._last_target = f"skip:{quiet}"
+            return True
+        text = _notification_text(message, client, chat)
+        if not text:
+            await self._note_seen(row.id, message.id, advance_cursor)
+            self._last_target = "skip:empty"
+            return True
+        markup = await self._open_chat_markup(message.chat_id)
+        silent = bool(getattr(row, "notifications_muted", False))
+        try:
+            sent = await self._call(
+                lambda: self._bot.send_message(
+                    chat_id=user.telegram_id,
+                    text=text,
+                    disable_notification=silent,
+                    reply_markup=markup,
+                )
+            )
+        except Exception as error:
+            log.error(self._tag, "уведомление не ушло", f"max_message={message.id}", error)
+            self._last_target = "skip:telegram"
+            return False
+        self._last_target = f"dm:{user.telegram_id}"
+        linked = _max_int(getattr(message, "id", None))
+        await self._repository.add_message_links(
+            row.id,
+            linked if linked is not None else message.id,
+            user.telegram_id,
+            [sent.message_id],
+            MessageDirection.INCOMING,
+        )
+        await self._note_seen(row.id, message.id, advance_cursor)
+        return True
+
+    async def _open_chat_markup(self, chat_id: int | None) -> InlineKeyboardMarkup | None:
+        """Кнопка «Открыть» на этот чат в Mini App.
+
+        Args:
+            chat_id: Чат MAX.
+
+        Returns:
+            Клавиатура или None, если имени бота нет.
+        """
+        if chat_id is None:
+            return None
+        link = chat_app_link(await self._bot_username(), chat_id)
+        if link is None:
+            return None
+        button = InlineKeyboardButton(text="Открыть", url=link)
+        return InlineKeyboardMarkup(inline_keyboard=[[button]])
+
+    async def _bot_username(self) -> str | None:
+        """username бота без собаки. Спрашивает Telegram один раз.
+
+        Returns:
+            Имя или None.
+        """
+        if self._bot_username_loaded:
+            return self._cached_username
+        self._bot_username_loaded = True
+        getter = getattr(self._bot, "get_me", None)
+        if getter is None:
+            return None
+        try:
+            me = await getter()
+        except Exception as error:
+            log.warning(self._tag, "имя бота не прочиталось", type(error).__name__)
+            return None
+        name = getattr(me, "username", None)
+        self._cached_username = str(name).lstrip("@") if name else None
+        return self._cached_username
+
     async def _deliver(
         self,
         user: TelegramUser,
@@ -1059,6 +1300,7 @@ class Bridge:
         body: str,
         reply_to: int | None,
         silent: bool,
+        quote: str | None = None,
     ) -> tuple[int, list[int]] | None:
         """Пишет в тему, а если форума нет или он не пустил — в личку.
 
@@ -1070,13 +1312,16 @@ class Bridge:
             body: Уже собранный текст.
             reply_to: Telegram id, на которое ответить.
             silent: Без звука.
+            quote: Цитата, если связь ответа Telegram не примет.
 
         Returns:
             Чат Telegram и id отправленных сообщений.
         """
         if user.forum_chat_id is not None:
             try:
-                return await self._post_in_forum(user, row, title, message, body, reply_to, silent)
+                return await self._post_in_forum(
+                    user, row, title, message, body, reply_to, silent, quote
+                )
             except TelegramBadRequest as error:
                 if _topic_missing(error):
                     log.warning(
@@ -1088,15 +1333,17 @@ class Bridge:
                     await self._forget_topic(user.forum_chat_id, row)
                     try:
                         return await self._post_in_forum(
-                            user, row, title, message, body, reply_to, silent
+                            user, row, title, message, body, reply_to, silent, quote
                         )
                     except (TelegramBadRequest, TelegramForbiddenError) as again:
                         log.warning(self._tag, "новую тему не создал", str(again))
                         return None
                 log.warning(self._tag, "форум не принял сообщение, пишу в личку", error)
+                body = _prepend_quote(body, quote)
                 body = f"Не смог написать в тему «{title}».\n{body}".strip()
             except TelegramForbiddenError as error:
                 log.warning(self._tag, "форум не принял сообщение, пишу в личку", error)
+                body = _prepend_quote(body, quote)
                 body = f"Не смог написать в тему «{title}».\n{body}".strip()
         ids = await self._send_content(user.telegram_id, None, message, body, None, silent)
         return user.telegram_id, ids
@@ -1110,6 +1357,7 @@ class Bridge:
         body: str,
         reply_to: int | None,
         silent: bool,
+        quote: str | None = None,
     ) -> tuple[int, list[int]]:
         """Пишет в тему. Если тема только что создана, потом в неё дольётся хвост.
 
@@ -1121,6 +1369,7 @@ class Bridge:
             body: Уже собранный текст.
             reply_to: Telegram id, на которое ответить.
             silent: Без звука.
+            quote: Цитата, если связь ответа Telegram не примет.
 
         Returns:
             Чат форума и id отправленных сообщений.
@@ -1134,6 +1383,7 @@ class Bridge:
             body,
             reply_to,
             silent,
+            quote,
         )
         if before != topic_id and getattr(row, "id", None) is not None:
             self._pending_refill.add(int(row.id))
@@ -1331,6 +1581,7 @@ class Bridge:
         body: str,
         reply_to: int | None,
         silent: bool,
+        quote: str | None = None,
     ) -> list[int]:
         """Отправляет текст и вложения по порядку.
 
@@ -1341,6 +1592,7 @@ class Bridge:
             body: Текст.
             reply_to: На что ответить.
             silent: Без звука.
+            quote: Цитата для первого куска, если ответ не примут.
 
         Returns:
             id сообщений Telegram.
@@ -1350,11 +1602,12 @@ class Bridge:
         caption_budget = body if len(body) <= TELEGRAM_CAPTION_LIMIT else ""
         leading = body if files and not caption_budget else ""
         if leading:
-            ids.extend(await self._send_text(chat_id, topic_id, leading, reply_to, silent))
+            ids.extend(await self._send_text(chat_id, topic_id, leading, reply_to, silent, quote))
             reply_to = None
+            quote = None
         if not files:
             if body:
-                ids.extend(await self._send_text(chat_id, topic_id, body, reply_to, silent))
+                ids.extend(await self._send_text(chat_id, topic_id, body, reply_to, silent, quote))
             return ids
 
         caption_used = False
@@ -1368,14 +1621,16 @@ class Bridge:
                 caption,
                 reply_to if not ids else None,
                 silent,
+                quote if not ids else None,
             )
             reply_to = None
+            quote = None
             if sent is not None:
                 ids.append(sent)
                 if caption:
                     caption_used = True
         if body and not caption_used and not leading:
-            ids.extend(await self._send_text(chat_id, topic_id, body, reply_to, silent))
+            ids.extend(await self._send_text(chat_id, topic_id, body, reply_to, silent, quote))
         return ids
 
     async def _send_text(
@@ -1385,6 +1640,7 @@ class Bridge:
         text: str,
         reply_to: int | None,
         silent: bool,
+        quote: str | None = None,
     ) -> list[int]:
         """Шлёт текст кусками по лимиту Telegram.
 
@@ -1394,25 +1650,58 @@ class Bridge:
             text: Текст.
             reply_to: Ответ только у первого куска.
             silent: Без звука.
+            quote: Цитата, если первый ответ Telegram не примет.
 
         Returns:
             id сообщений.
         """
         ids: list[int] = []
         for index, chunk in enumerate(split_text(text, TELEGRAM_TEXT_LIMIT)):
-            sent = await self._call(
-                lambda chunk=chunk, index=index: self._bot.send_message(
-                    **_target(
-                        chat_id,
-                        topic_id,
-                        reply_to if index == 0 else None,
-                        silent,
-                        text=chunk,
+            reply = reply_to if index == 0 else None
+            piece_quote = quote if index == 0 else None
+            sent = await self._deliver_payload(
+                lambda reply_id, body, chat_id=chat_id, topic_id=topic_id, silent=silent: (
+                    self._bot.send_message(
+                        **_target(chat_id, topic_id, reply_id, silent, text=body or "")
                     )
-                )
+                ),
+                reply,
+                chunk,
+                piece_quote,
             )
             ids.append(sent.message_id)
         return ids
+
+    async def _deliver_payload(
+        self,
+        sender,
+        reply_to: int | None,
+        text: str | None,
+        quote: str | None,
+    ):
+        """Отправляет кусок. Если оригинал в Telegram не найден, повторяет с цитатой.
+
+        Args:
+            sender: Функция (reply_to, text), которая возвращает корутину Bot API.
+            reply_to: Сообщение Telegram или None.
+            text: Текст или подпись.
+            quote: Короткая цитата. В лог текст переписки не пишется.
+
+        Returns:
+            Ответ Bot API.
+        """
+        try:
+            return await self._call(lambda: sender(reply_to, text))
+        except TelegramBadRequest as error:
+            if reply_to is None or not _reply_rejected(error):
+                raise
+            log.warning(
+                self._tag,
+                "Telegram не принял ответ, шлю с цитатой",
+                f"reply={reply_to}",
+            )
+            fallback = _prepend_quote(text, quote) if quote else text
+            return await self._call(lambda: sender(None, fallback))
 
     async def _send_attach(
         self,
@@ -1423,6 +1712,7 @@ class Bridge:
         caption: str | None,
         reply_to: int | None,
         silent: bool,
+        quote: str | None = None,
     ) -> int | None:
         """Скачивает одно вложение и отправляет его в Telegram.
 
@@ -1434,6 +1724,7 @@ class Bridge:
             caption: Подпись или None.
             reply_to: Ответ.
             silent: Без звука.
+            quote: Цитата, если ответ Telegram не примет.
 
         Returns:
             id сообщения или None, если файл не скачался.
@@ -1443,20 +1734,23 @@ class Bridge:
             kind, path = await self._download_attach(message, attach)
             if path is None or kind is None:
                 note = "Вложение из MAX не скачалось."
-                sent = await self._send_text(chat_id, topic_id, note, reply_to, silent)
+                sent = await self._send_text(chat_id, topic_id, note, reply_to, silent, quote)
                 return sent[0] if sent else None
             file = FSInputFile(path)
-            target = _target(chat_id, topic_id, reply_to, silent, caption=caption)
-            if kind == "photo":
-                sent = await self._call(lambda: self._bot.send_photo(photo=file, **target))
-            elif kind == "video":
-                sent = await self._call(lambda: self._bot.send_video(video=file, **target))
-            elif kind == "voice":
-                sent = await self._call(lambda: self._bot.send_voice(voice=file, **target))
-            elif kind == "audio":
-                sent = await self._call(lambda: self._bot.send_audio(audio=file, **target))
-            else:
-                sent = await self._call(lambda: self._bot.send_document(document=file, **target))
+
+            def post(reply_id: int | None, body: str | None):
+                target = _target(chat_id, topic_id, reply_id, silent, caption=body)
+                if kind == "photo":
+                    return self._bot.send_photo(photo=file, **target)
+                if kind == "video":
+                    return self._bot.send_video(video=file, **target)
+                if kind == "voice":
+                    return self._bot.send_voice(voice=file, **target)
+                if kind == "audio":
+                    return self._bot.send_audio(audio=file, **target)
+                return self._bot.send_document(document=file, **target)
+
+            sent = await self._deliver_payload(post, reply_to, caption, quote)
             return sent.message_id
         except MediaTooLargeError:
             sent = await self._send_text(
@@ -1465,6 +1759,7 @@ class Bridge:
                 "Файл из MAX больше 48 МБ, бот его не перешлёт.",
                 reply_to,
                 silent,
+                quote,
             )
             return sent[0] if sent else None
         except (MediaDownloadError, TelegramBadRequest) as error:
@@ -1664,24 +1959,42 @@ class Bridge:
             raise
         return path
 
-    async def _reply_target(self, chat_row_id: int, message: MaxMessage) -> int | None:
-        """Ищет Telegram-сообщение, на которое MAX ответил.
+    async def _reply_target(
+        self,
+        chat_row_id: int,
+        message: MaxMessage,
+        telegram_chat_id: int,
+    ) -> int | None:
+        """Ищет Telegram-сообщение в этом чате, на которое MAX ответил.
+
+        Свои сообщения из темы и из Mini App тоже находятся: пара id пишется
+        и для исходящих, и для эха, которое легло в тему.
 
         Args:
             chat_row_id: max_chat.id.
             message: Сообщение с link.
+            telegram_chat_id: Форум или личка, куда сейчас пишем.
 
         Returns:
             telegram message id или None.
         """
         link = message.link
-        if link is None or link.type != LinkType.REPLY:
+        if not _is_reply_link(link):
             return None
-        ids = await self._repository.list_telegram_message_ids(chat_row_id, link.message.id)
-        return ids[0] if ids else None
+        message_id = _linked_message_id(link)
+        if message_id is None:
+            return None
+        finder = getattr(self._repository, "find_telegram_message_id", None)
+        if finder is None:
+            ids = await self._repository.list_telegram_message_ids(chat_row_id, message_id)
+            return ids[0] if ids else None
+        found = await finder(chat_row_id, message_id, telegram_chat_id)
+        return int(found) if found is not None else None
 
     async def _max_reply_target(self, message: TelegramMessage) -> int | None:
         """Ищет сообщение MAX, на которое ответили в теме.
+
+        Служебный ответ на шапку темы не считается ответом на сообщение MAX.
 
         Args:
             message: Сообщение Telegram.
@@ -1691,6 +2004,9 @@ class Bridge:
         """
         replied = message.reply_to_message
         if replied is None:
+            return None
+        thread_id = message.message_thread_id
+        if thread_id is not None and replied.message_id == thread_id:
             return None
         link = await self._repository.find_link_by_telegram(message.chat.id, replied.message_id)
         if link is None:
@@ -1816,12 +2132,56 @@ def _target(
     if topic_id is not None:
         payload["message_thread_id"] = topic_id
     if reply_to is not None:
-        payload["reply_to_message_id"] = reply_to
+        payload["reply_parameters"] = ReplyParameters(
+            message_id=reply_to,
+            allow_sending_without_reply=True,
+        )
     if text is not None:
         payload["text"] = text
     if caption:
         payload["caption"] = caption
     return payload
+
+
+def _max_int(value: object) -> int | None:
+    """Целое id MAX. Строка и int — одно значение, в том числе длиннее 2^53.
+
+    Args:
+        value: id из кадра, ответа отправки или события.
+
+    Returns:
+        Точный int или None.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
+            return int(text)
+    return None
+
+
+def _stick_int(message: object, field: str) -> int | None:
+    """Кладёт int в поле сообщения, если там была десятичная строка.
+
+    Args:
+        message: Сообщение MAX.
+        field: id, chat_id или sender.
+
+    Returns:
+        int или None, если поля нет или это не число.
+    """
+    number = _max_int(getattr(message, field, None))
+    if number is None:
+        return None
+    if getattr(message, field, None) is not number:
+        try:
+            setattr(message, field, number)
+        except Exception:
+            return number
+    return number
 
 
 def _own_id(client: Client) -> int | None:
@@ -2164,6 +2524,324 @@ def _person_name(user) -> str | None:
     return None
 
 
+def _is_reply_link(link: object) -> bool:
+    """Это ответ MAX, а не пересылка и не пустая связь.
+
+    Args:
+        link: Поле message.link или None.
+
+    Returns:
+        True только для типа REPLY.
+    """
+    if link is None:
+        return False
+    raw = getattr(link, "type", None)
+    if raw == LinkType.REPLY or raw == LinkType.REPLY.value:
+        return True
+    value = getattr(raw, "value", None)
+    return value == LinkType.REPLY.value
+
+
+def _linked_message_id(link: object) -> int | None:
+    """id исходного сообщения внутри связи.
+
+    Args:
+        link: Связь с вложенным сообщением или с message_id.
+
+    Returns:
+        id или None.
+    """
+    nested = getattr(link, "message", None)
+    raw = getattr(nested, "id", None)
+    if raw is None:
+        raw = getattr(link, "message_id", None)
+    try:
+        return int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _reply_quote_line(message: MaxMessage, client: Client) -> str | None:
+    """Короткая строка «автор: фрагмент», если сообщение — ответ.
+
+    Текст переписки дальше этой строки не логируется.
+
+    Args:
+        message: Сообщение MAX.
+        client: Клиент, чтобы назвать отправителя.
+
+    Returns:
+        Одна строка или None, если это не ответ.
+    """
+    link = message.link
+    if not _is_reply_link(link):
+        return None
+    nested = getattr(link, "message", None)
+    author = _reply_author(link, nested, client)
+    snippet = _reply_snippet(nested)
+    if author and snippet:
+        return f"↩ {author}: {snippet}"
+    if snippet:
+        return f"↩ {snippet}"
+    if author:
+        return f"↩ {author}"
+    return "↩ сообщение"
+
+
+def _reply_author(link: object, nested: object, client: Client) -> str:
+    """Имя автора цитаты. Своё сообщение подписывается «Вы».
+
+    Args:
+        link: Связь. У пересылки здесь бывает имя чата, у ответа обычно нет.
+        nested: Исходное сообщение или None.
+        client: Клиент с контактами.
+
+    Returns:
+        Имя или пустая строка.
+    """
+    named = getattr(link, "chat_name", None)
+    if isinstance(named, str) and named.strip():
+        return named.strip()
+    sender = getattr(nested, "sender", None)
+    try:
+        sender_id = int(sender) if sender is not None else None
+    except (TypeError, ValueError):
+        sender_id = None
+    me = _own_id(client)
+    if me is not None and sender_id == me:
+        return "Вы"
+    if sender_id is None:
+        return ""
+    for user in client.contacts or []:
+        if user is not None and getattr(user, "id", None) == sender_id:
+            name = _person_name(user)
+            if name:
+                return name
+    return f"id {sender_id}"
+
+
+def _reply_snippet(nested: object) -> str:
+    """Фрагмент исходного сообщения: текст или вид вложения.
+
+    Args:
+        nested: Исходное сообщение или None.
+
+    Returns:
+        Короткая строка без переводов строк. Пустая, если взять нечего.
+    """
+    if nested is None:
+        return ""
+    text = " ".join(str(getattr(nested, "text", "") or "").split())
+    if text:
+        if len(text) > 80:
+            return f"{text[:80]}…"
+        return text
+    for attach in getattr(nested, "attaches", None) or []:
+        label = _short_attach(attach)
+        if label:
+            return label
+    return ""
+
+
+def _short_attach(attach: object) -> str | None:
+    """Короткий вид вложения для цитаты.
+
+    Args:
+        attach: Вложение PyMax.
+
+    Returns:
+        Слово или None.
+    """
+    if isinstance(attach, PhotoAttachment):
+        return "фото"
+    if isinstance(attach, VideoAttachment):
+        return "видео"
+    if isinstance(attach, AudioAttachment):
+        return "голосовое"
+    if isinstance(attach, StickerAttachment):
+        return "стикер"
+    if isinstance(attach, FileAttachment):
+        name = getattr(attach, "name", None)
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+        return "файл"
+    note = _attach_note(attach)
+    return note
+
+
+def _prepend_quote(body: str | None, quote: str | None) -> str:
+    """Ставит цитату первой строкой, не повторяя её.
+
+    Args:
+        body: Уже собранный текст.
+        quote: Строка цитаты или None.
+
+    Returns:
+        Текст для Telegram.
+    """
+    text = body or ""
+    if not quote:
+        return text
+    if text == quote or text.startswith(f"{quote}\n"):
+        return text
+    if not text:
+        return quote
+    return f"{quote}\n{text}"
+
+
+def _reply_rejected(error: TelegramBadRequest) -> bool:
+    """Telegram не нашёл сообщение, на которое мы ответили.
+
+    В теме форума флаг allow_sending_without_reply не спасает: ответ
+    в другую тему отклоняется, и сообщение надо послать ещё раз.
+
+    Args:
+        error: Ответ Bot API.
+
+    Returns:
+        True, если причина именно в reply.
+    """
+    text = str(error).lower()
+    return any(
+        needle in text
+        for needle in (
+            "message to be replied not found",
+            "replied message not found",
+            "reply message not found",
+            "message_id_invalid",
+        )
+    )
+
+
+def _read_by_owner(chat: object | None, message: object, me: int | None) -> bool:
+    """Сообщение уже прочитано нашим аккаунтом на другом устройстве.
+
+    Args:
+        chat: Чат с отметками участников.
+        message: Сообщение.
+        me: Наш id.
+
+    Returns:
+        True, если наша отметка не старше сообщения.
+    """
+    if chat is None or me is None:
+        return False
+    raw = getattr(chat, "participants", None)
+    if not isinstance(raw, dict):
+        return False
+    mark = raw.get(me)
+    if mark is None:
+        mark = raw.get(str(me))
+    try:
+        value = int(mark)
+    except (TypeError, ValueError):
+        return False
+    if value > 10_000_000_000:
+        try:
+            moment = int(getattr(message, "time", 0) or 0)
+        except (TypeError, ValueError):
+            return False
+        return value >= moment
+    try:
+        return value >= int(getattr(message, "id", 0))
+    except (TypeError, ValueError):
+        return False
+
+
+def _notification_text(message: object, client: object, chat: object | None) -> str:
+    """Короткая строка уведомления. Текст обрезается, файл не описывается целиком.
+
+    Args:
+        message: Сообщение MAX.
+        client: Клиент, чтобы найти имя.
+        chat: Чат. В группе в строку входит его название.
+
+    Returns:
+        Строка или пусто, если писать нечего.
+    """
+    preview = _notify_preview(message)
+    if not preview:
+        return ""
+    author = _notify_author(message, client)
+    chat_type = _chat_type(chat)
+    if chat_type in {"CHAT", "CHANNEL"}:
+        title = _chat_title(client, chat) if chat is not None else "Чат"
+        return f"{title} · {author}: {preview}"
+    return f"{author}: {preview}"
+
+
+def _notify_preview(message: object) -> str:
+    """Текст до 100 символов или метка вложения.
+
+    Args:
+        message: Сообщение.
+
+    Returns:
+        Фрагмент или пустая строка.
+    """
+    text = " ".join(str(getattr(message, "text", "") or "").split())
+    if text:
+        if len(text) > 100:
+            return f"{text[:99]}…"
+        return text
+    for attach in getattr(message, "attaches", None) or []:
+        label = _notify_media_label(attach)
+        if label:
+            return label
+    return ""
+
+
+def _notify_media_label(attach: object) -> str | None:
+    """Метка вложения для уведомления.
+
+    Args:
+        attach: Вложение PyMax.
+
+    Returns:
+        Скобка или None.
+    """
+    if isinstance(attach, PhotoAttachment):
+        return "[Фото]"
+    if isinstance(attach, VideoAttachment):
+        return "[Видео]"
+    if isinstance(attach, StickerAttachment):
+        return "[Стикер]"
+    if isinstance(attach, AudioAttachment):
+        return "[Голосовое]"
+    if isinstance(attach, FileAttachment):
+        return "[Файл]"
+    if isinstance(attach, ContactAttachment):
+        return "[Контакт]"
+    if isinstance(attach, ShareAttachment):
+        return "[Ссылка]"
+    if isinstance(attach, PollAttachment):
+        return "[Опрос]"
+    if isinstance(attach, CallAttachment):
+        return "[Звонок]"
+    return None
+
+
+def _notify_author(message: object, client: object) -> str:
+    """Имя отправителя для уведомления.
+
+    Args:
+        message: Сообщение.
+        client: Клиент с контактами.
+
+    Returns:
+        Имя или id.
+    """
+    sender = getattr(message, "sender", None)
+    if sender is None:
+        return "Сообщение"
+    for user in getattr(client, "contacts", None) or []:
+        if user is not None and getattr(user, "id", None) == sender:
+            name = _person_name(user)
+            if name:
+                return name
+    return f"id {sender}"
+
+
 def _compose_body(
     message: MaxMessage,
     client: Client,
@@ -2256,6 +2934,58 @@ def _file_attaches(message: MaxMessage) -> list[object]:
         if isinstance(attach, downloadable):
             result.append(attach)
     return result
+
+
+def _telegram_reply_quote(message: TelegramMessage) -> str:
+    """Цитата сообщения темы, если MAX не примет reply.
+
+    Args:
+        message: Сообщение из темы. Берётся то, на которое ответили.
+
+    Returns:
+        Строка «↩ автор: фрагмент».
+    """
+    replied = getattr(message, "reply_to_message", None)
+    if replied is None:
+        return fallback_quote(None, None)
+    user = getattr(replied, "from_user", None)
+    author = ""
+    if user is not None:
+        author = getattr(user, "full_name", None) or getattr(user, "first_name", None) or ""
+    text = (getattr(replied, "text", None) or getattr(replied, "caption", None) or "").strip()
+    if not text:
+        text = _telegram_kind(replied)
+    return fallback_quote(author, text)
+
+
+def _telegram_kind(message: object) -> str:
+    """Вид вложения, если у сообщения темы нет текста.
+
+    Args:
+        message: Сообщение, на которое ответили.
+
+    Returns:
+        Короткое слово или пустая строка.
+    """
+    if (
+        getattr(message, "voice", None)
+        or getattr(message, "video_note", None)
+        or getattr(message, "audio", None)
+    ):
+        return "голосовое"
+    if getattr(message, "photo", None):
+        return "фото"
+    if getattr(message, "video", None) or getattr(message, "animation", None):
+        return "видео"
+    sticker = getattr(message, "sticker", None)
+    if sticker is not None:
+        return getattr(sticker, "emoji", None) or "стикер"
+    document = getattr(message, "document", None)
+    if document is not None:
+        return getattr(document, "file_name", None) or "файл"
+    if getattr(message, "contact", None):
+        return "контакт"
+    return ""
 
 
 def _telegram_text(message: TelegramMessage) -> str | None:

@@ -1,5 +1,6 @@
 import {
   AudioOutlined,
+  CloseOutlined,
   DeleteOutlined,
   PaperClipOutlined,
   SendOutlined,
@@ -19,6 +20,7 @@ import {
 import { warmAudio } from '@/audio';
 import { durationLabel } from '@/format';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
+import { replyAuthor, snippetOf } from '@/replyGesture';
 import { haptic, holdVerticalSwipes, setClosingConfirmation } from '@/telegram';
 import { interruptedGesture, logGesture } from '@/voiceLog';
 
@@ -53,10 +55,12 @@ export const Composer = ({
   busy,
   onCancelReply,
   onSend,
+  bindFocus,
 }: {
   reply: ChatMessageInterface | null;
   busy: boolean;
   onCancelReply: () => void;
+  bindFocus?: (focus: () => void) => void;
   onSend: (
     text: string,
     files: File[],
@@ -71,11 +75,21 @@ export const Composer = ({
   const [locked, setLocked] = useState(false);
   const [finger, setFinger] = useState(false);
   const attach = useRef<ComponentRef<typeof Attachments>>(null);
+  const sender = useRef<ComponentRef<typeof Sender>>(null);
   const noticeTimer = useRef(0);
   const gesture = useRef<GestureInterface | null>(null);
   const micCleanup = useRef<(() => void) | null>(null);
 
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
+
+  useEffect(() => {
+    if (!bindFocus) {
+      return;
+    }
+    bindFocus(() => {
+      sender.current?.focus();
+    });
+  }, [bindFocus]);
 
   useEffect(() => {
     const rows = interruptedGesture();
@@ -381,6 +395,29 @@ export const Composer = ({
 
   return (
     <footer className="composer">
+      {reply ? (
+        <div className="reply-bar">
+          <span className="reply-copy">
+            <span className="reply-author">
+              {replyAuthor(reply.own, reply.senderName)}
+            </span>
+            <span className="reply-snippet">
+              {snippetOf(
+                reply.text,
+                reply.attachments[0] ? reply.attachments[0].kind : null,
+              )}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="reply-close"
+            aria-label="закрыть"
+            onClick={onCancelReply}
+          >
+            <CloseOutlined />
+          </button>
+        </div>
+      ) : null}
       {voice.recording ? (
         <div className="rec-bar">
           <Button
@@ -409,16 +446,9 @@ export const Composer = ({
           )}
         </div>
       ) : null}
-      {reply ? (
-        <p className="reply-bar">
-          <span>ответ: {reply.text || 'вложение'}</span>
-          <button type="button" onClick={onCancelReply}>
-            закрыть
-          </button>
-        </p>
-      ) : null}
       {notice ? <p className="notice">{notice}</p> : null}
       <Sender
+        ref={sender}
         value={text}
         loading={busy}
         disabled={busy}

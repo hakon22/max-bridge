@@ -76,10 +76,9 @@ async def open_chat(request: Request) -> dict:
     service = _service(request)
     body = await request.json()
     phone = body.get("phone")
-    raw_user = body.get("userId")
     try:
-        user_id = int(raw_user) if raw_user not in (None, "") else None
-    except (TypeError, ValueError) as error:
+        user_id = parse_max_id(body.get("userId"))
+    except ValueError as error:
         raise HTTPException(status_code=400, detail="contact") from error
     try:
         return await service.start_chat(
@@ -155,8 +154,8 @@ async def mark_read(chat_id: int, request: Request) -> dict:
     service = _service(request)
     body = await request.json()
     try:
-        message_id = int(body.get("messageId"))
-    except (TypeError, ValueError, AttributeError) as error:
+        message_id = parse_max_id(body.get("messageId"), required=True)
+    except ValueError as error:
         raise HTTPException(status_code=400, detail="message_id") from error
     try:
         return await service.mark_read(viewer.telegram_id, chat_id, message_id)
@@ -274,6 +273,34 @@ def _service(request: Request):
     return service
 
 
+def parse_max_id(raw: object, *, required: bool = False) -> int | None:
+    """Читает id MAX из строки или целого. Дробь не принимается.
+
+    Args:
+        raw: Поле JSON или формы.
+        required: Пустое значение — ошибка.
+
+    Returns:
+        Точный int или None.
+
+    Raises:
+        ValueError: Это не целое id.
+    """
+    if raw is None or raw == "":
+        if required:
+            raise ValueError
+        return None
+    if isinstance(raw, bool) or isinstance(raw, float):
+        raise ValueError
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
+            return int(text)
+    raise ValueError
+
+
 def _http(error: WebAppError) -> HTTPException:
     """Переводит ошибку сервиса в ответ FastAPI.
 
@@ -298,17 +325,15 @@ async def _outgoing(request: Request):
     content_type = request.headers.get("content-type", "")
     if "application/json" in content_type:
         body = await request.json()
-        reply = body.get("replyTo")
         try:
-            reply_to = int(reply) if reply not in (None, "") else None
-        except (TypeError, ValueError) as error:
+            reply_to = parse_max_id(body.get("replyTo"))
+        except ValueError as error:
             raise HTTPException(status_code=400, detail="reply") from error
         return str(body.get("text") or ""), reply_to, [], None, None
     form = await request.form()
-    reply = form.get("replyTo")
     try:
-        reply_to = int(reply) if reply not in (None, "") else None
-    except (TypeError, ValueError) as error:
+        reply_to = parse_max_id(form.get("replyTo"))
+    except ValueError as error:
         raise HTTPException(status_code=400, detail="reply") from error
     files = [item for item in form.getlist("files") if hasattr(item, "read")]
     voice = form.get("voice")

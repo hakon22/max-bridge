@@ -11,6 +11,7 @@ interface InsetsInterface {
 /** Кусок Telegram WebApp, который нам нужен. Остальное не трогаем. */
 interface TelegramWebAppInterface {
   initData: string;
+  initDataUnsafe?: { start_param?: string; };
   colorScheme: 'light' | 'dark';
   themeParams: Record<string, string>;
   ready: () => void;
@@ -42,6 +43,20 @@ declare global {
   interface Window {
     Telegram?: { WebApp?: TelegramWebAppInterface; };
   }
+}
+
+/** start_param из Telegram: initDataUnsafe, строка initData или query. */
+export function readStartParam(): string {
+  const app = telegramApp();
+  const unsafe = app?.initDataUnsafe?.start_param;
+  if (unsafe) {
+    return unsafe;
+  }
+  const fromData = new URLSearchParams(app?.initData || '').get('start_param');
+  if (fromData) {
+    return fromData;
+  }
+  return new URLSearchParams(location.search).get('tgWebAppStartParam') || '';
 }
 
 /** Возвращает WebApp, если страница открыта внутри Telegram. */

@@ -32,6 +32,22 @@ def fullscreen_direct_link(username: str | None) -> str | None:
     return f"https://t.me/{name}?startapp=chats&mode=fullscreen"
 
 
+def chat_app_link(username: str | None, chat_id: int) -> str | None:
+    """Ссылка t.me, которая открывает один чат Mini App на весь экран.
+
+    Args:
+        username: username бота без собаки.
+        chat_id: id чата MAX. В ссылку попадает десятичная строка.
+
+    Returns:
+        Ссылка или None, если username нет.
+    """
+    name = (username or "").strip().lstrip("@")
+    if not name:
+        return None
+    return f"https://t.me/{name}?startapp=chat_{int(chat_id)}&mode=fullscreen"
+
+
 def forum_topic_link(forum_chat_id: int, topic_id: int) -> str:
     """Ссылка на тему супергруппы.
 

@@ -25,7 +25,7 @@ export const ChatList = ({
   query: string;
   onQuery: (value: string) => void;
   onFolder: (id: string) => void;
-  onOpen: (id: number) => void;
+  onOpen: (id: string) => void;
   onRefresh: () => void;
   onNew: () => void;
 }) => {
@@ -108,7 +108,7 @@ export const ChatList = ({
               </span>
             ),
           }))}
-          onActiveChange={key => onOpen(Number(key))}
+          onActiveChange={key => onOpen(key)}
         />
         {visible.length === 0 ? (
           <p className="empty">{query ? 'Ничего не нашлось' : 'Нет чатов'}</p>

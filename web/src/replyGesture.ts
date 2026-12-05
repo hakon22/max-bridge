@@ -1,0 +1,185 @@
+/** Порог, после которого жест считается ответом, в пикселях. */
+export const SWIPE_REPLY_PX = 56;
+
+/** Дальше пузырь не уезжает, чтобы не уходить за край. */
+export const SWIPE_MAX_PX = 84;
+
+/** Короче этого сдвига ещё не ясно, вертикаль это или ответ. */
+export const SWIPE_SLOP_PX = 8;
+
+/** Левый край экрана оставлен системному жесту назад. */
+export const SWIPE_EDGE_PX = 24;
+
+/** Два касания ближе этого интервала — тоже ответ. */
+export const DOUBLE_TAP_MS = 280;
+
+/** Цитата, которую Mini App показывает над полем и в пузыре. */
+export interface QuoteInterface {
+  messageId: string | null;
+  text: string;
+  senderName: string | null;
+}
+
+const mediaLabels: Record<string, string> = {
+  photo: 'Фото',
+  video: 'Видео',
+  file: 'Файл',
+  voice: 'Голосовое',
+  audio: 'Аудио',
+  sticker: 'Стикер',
+};
+
+/**
+ * Решает, прокрутка это или ответ.
+ * Влево и сильнее вертикали — ответ, как свайп в Telegram: пузырь едет влево.
+ * Вправо не перехватываем. Жест отмены голосового живёт только на микрофоне.
+ *
+ * @param dx - Сдвиг пальца по горизонтали.
+ * @param dy - Сдвиг пальца по вертикали.
+ * @returns wait, пока сдвиг маленький; reply или scroll.
+ */
+export const swipeLock = (
+  dx: number,
+  dy: number,
+): 'wait' | 'scroll' | 'reply' => {
+  if (Math.abs(dx) < SWIPE_SLOP_PX && Math.abs(dy) < SWIPE_SLOP_PX) {
+    return 'wait';
+  }
+  if (dx < -SWIPE_SLOP_PX && Math.abs(dx) > Math.abs(dy)) {
+    return 'reply';
+  }
+  return 'scroll';
+};
+
+/**
+ * Насколько сдвинуть пузырь влево. Вправо и за потолок не едем.
+ *
+ * @param dx - Сдвиг пальца. Отрицательный — влево.
+ * @returns Отрицательные пиксели для transform.
+ */
+export const swipeShift = (dx: number): number => {
+  if (dx >= 0) {
+    return 0;
+  }
+  const left = Math.min(-dx, SWIPE_MAX_PX);
+  return -left;
+};
+
+/**
+ * Порог ответа уже пройден, можно коротко вибрировать и по отпусканию отвечать.
+ *
+ * @param shift - Уже ограниченный сдвиг пузыря, отрицательный влево.
+ * @returns true, если палец уехал достаточно далеко.
+ */
+export const swipeArmed = (shift: number): boolean => -shift >= SWIPE_REPLY_PX;
+
+/**
+ * Касание у левого края не начинает ответ: там системный жест.
+ *
+ * @param x - clientX в начале жеста.
+ * @returns true, если жест надо отдать системе.
+ */
+export const swipeBlockedByEdge = (x: number): boolean => x < SWIPE_EDGE_PX;
+
+/**
+ * Второе касание того же пузыря без долгой паузы.
+ *
+ * @param previousId - id прошлого касания или null.
+ * @param previousAt - Время прошлого касания.
+ * @param id - id текущего пузыря.
+ * @param now - Время текущего отпускания.
+ * @returns true, если это двойное касание.
+ */
+export const isDoubleTap = (
+  previousId: string | null,
+  previousAt: number,
+  id: string,
+  now: number,
+): boolean => {
+  if (previousId === null || previousId !== id) {
+    return false;
+  }
+  const delta = now - previousAt;
+  return delta >= 0 && delta < DOUBLE_TAP_MS;
+};
+
+/**
+ * Текст цитаты или подпись вида вложения.
+ *
+ * @param text - Текст сообщения.
+ * @param kind - kind первого вложения или null.
+ * @returns Короткая строка.
+ */
+export const snippetOf = (text: string, kind: string | null): string => {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (cleaned) {
+    if (cleaned.length > 80) {
+      return `${cleaned.slice(0, 80)}…`;
+    }
+    return cleaned;
+  }
+  if (kind && mediaLabels[kind]) {
+    return mediaLabels[kind];
+  }
+  return 'Сообщение';
+};
+
+/**
+ * Подпись автора над цитатой. Своё сообщение — «Вы».
+ *
+ * @param own - Сообщение отправлено нами.
+ * @param senderName - Имя собеседника или null.
+ * @returns Короткая подпись.
+ */
+export const replyAuthor = (
+  own: boolean,
+  senderName: string | null,
+): string => {
+  if (own) {
+    return 'Вы';
+  }
+  if (senderName) {
+    return senderName;
+  }
+  return 'Сообщение';
+};
+
+/**
+ * Цитата для пузыря, если сервер её не вернул.
+ *
+ * @param id - id исходного сообщения.
+ * @param text - Его текст.
+ * @param own - Оно наше.
+ * @param senderName - Имя автора.
+ * @param kind - Вид вложения или null.
+ * @returns Цитата ленты.
+ */
+export const quoteFrom = (
+  id: string,
+  text: string,
+  own: boolean,
+  senderName: string | null,
+  kind: string | null,
+): QuoteInterface => ({
+  messageId: id,
+  text: snippetOf(text, kind),
+  senderName: replyAuthor(own, senderName),
+});
+
+/**
+ * Оставляет уже показанную цитату, а пустую дополняет той, что пришла следом.
+ * Так повтор сокета не стирает ответ и не перерисовывает пузырь зря.
+ *
+ * @param current - Сообщение, которое уже в ленте.
+ * @param incoming - То же сообщение из сокета или ответа отправки.
+ * @returns Прежнее сообщение или копия с цитатой.
+ */
+export const fillReply = <T extends { reply: unknown; }>(
+  current: T,
+  incoming: T,
+): T => {
+  if (current.reply || !incoming.reply) {
+    return current;
+  }
+  return { ...current, reply: incoming.reply };
+};

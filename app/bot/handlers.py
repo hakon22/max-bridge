@@ -463,6 +463,13 @@ class PrivateHandlers:
         Args:
             message: Обычное сообщение в личке.
         """
+        user = await self._user(message)
+        if user is None or user.forum_chat_id is None:
+            await message.answer(
+                "Команды: /link, /app, /status, /unlink. "
+                "Отвечайте в Mini App. Группу с темами вернёт /bind."
+            )
+            return
         await message.answer(
             "Команды: /link, /new, /status, /unlink. Ответы собеседникам пишутся в темах группы."
         )
@@ -527,7 +534,10 @@ class PrivateHandlers:
         if user is not None and user.forum_chat_id is not None:
             forum = "Группа-форум: привязана."
         else:
-            forum = "Группа-форум: нет. /bind в супергруппе с темами."
+            forum = (
+                "Группа-форум: нет. Уведомления приходят в личку, отвечайте в Mini App. "
+                "/bind — вернуть темы."
+            )
         lines = [max_line, forum]
         if self._context.settings.telegram_web_app_url.strip():
             lines.append("Чаты: /app")
@@ -634,7 +644,8 @@ class GroupHandlers:
             return
         await self._context.repository.clear_forum(user.id)
         await message.answer(
-            "Группа отвязана. Новые сообщения MAX буду писать в личку, пока не сделаете /bind."
+            "Группа отвязана. Буду присылать уведомления в личку, отвечайте в Mini App. "
+            "/bind — вернуть темы."
         )
 
     async def mute(self, message: Message) -> None:

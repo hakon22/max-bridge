@@ -21,6 +21,7 @@ from app.constants import HISTORY_UI_PAGE_SIZE
 from app.init_data import validate_init_data
 from app.main import create_app
 from app.media_cache import MediaCache
+from app.webapp.present import present_message
 from app.webapp.service import MiniAppService
 
 TOKEN = "123456:TEST_TOKEN"
@@ -117,7 +118,8 @@ class Desk:
         return {"id": 2, "chatId": chat_id, "text": text, "own": True, "attachments": []}
 
     async def mark_read(self, telegram_id: int, chat_id: int, message_id: int) -> dict:
-        del telegram_id, chat_id, message_id
+        del telegram_id
+        self.read = (chat_id, message_id)
         return {"ok": True}
 
     async def open_avatar(self, telegram_id: int, kind: str, entity_id: int):
@@ -185,6 +187,77 @@ def test_send_uses_the_signed_user_not_a_body_field(monkeypatch: pytest.MonkeyPa
     assert desk.sent[1] == 9
     assert desk.sent[2] == "привет"
     assert desk.sent[3] == 4
+
+
+_SNOW = 117729962288508103
+
+
+def test_snowflake_id_survives_api_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Snow(Desk):
+        async def messages(self, telegram_id: int, chat_id: int, before: int | None) -> dict:
+            del telegram_id, before
+            client = SimpleNamespace(me=SimpleNamespace(contact=SimpleNamespace(id=7)), contacts=[])
+            incoming = _snow_message(_SNOW, sender=8, reply_to=_SNOW - 7, reply_sender=7)
+            outgoing = _snow_message(_SNOW + 3, sender=7, reply_to=_SNOW, reply_sender=7)
+            return {
+                "messages": [
+                    present_message(incoming, client, None),
+                    present_message(outgoing, client, None),
+                ],
+                "hasMore": False,
+            }
+
+    desk = Snow()
+    app = _app(monkeypatch, {77}, desk)
+    headers = {"X-Telegram-Init-Data": _signed(77)}
+    with TestClient(app) as client:
+        history = client.get("/api/chats/672229340/messages", headers=headers)
+        sent = client.post(
+            "/api/chats/672229340/messages",
+            headers=headers,
+            json={"text": "ответ", "replyTo": str(_SNOW)},
+        )
+        read = client.post(
+            "/api/chats/672229340/read",
+            headers=headers,
+            json={"messageId": str(_SNOW)},
+        )
+    assert history.status_code == 200
+    body = history.json()
+    assert body["messages"][0]["id"] == str(_SNOW)
+    assert body["messages"][0]["reply"]["messageId"] == str(_SNOW - 7)
+    assert body["messages"][1]["reply"]["messageId"] == str(_SNOW)
+    assert body["messages"][1]["reply"]["senderName"] == "Вы"
+    assert isinstance(body["messages"][0]["id"], str)
+    assert "117729962288508100" not in history.text
+    assert sent.status_code == 200
+    assert desk.sent is not None
+    assert desk.sent[3] == _SNOW
+    assert type(desk.sent[3]) is int
+    assert read.status_code == 200
+    assert desk.read == (672229340, _SNOW)
+
+
+def _snow_message(message_id: int, sender: int, reply_to: int, reply_sender: int):
+    return SimpleNamespace(
+        id=message_id,
+        chat_id=672229340,
+        sender=sender,
+        text="привет",
+        time=1_700_000_000_000,
+        status=None,
+        attaches=[],
+        link=SimpleNamespace(
+            type="REPLY",
+            chat_name=None,
+            message=SimpleNamespace(
+                id=reply_to,
+                text="было",
+                sender=reply_sender,
+                attaches=[],
+            ),
+        ),
+    )
 
 
 def test_avatar_is_proxied_for_the_owner_only(

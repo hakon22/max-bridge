@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     ffmpeg_path: str = ""
     log_level: str = "INFO"
     log_dir: str = "/srv/logs"
+    # Кадр ответа MAX. native — как шлёт PyMax. Остальное: no_chat, chat0,
+    # chat_dialog, top, msgid_str. Меняется перезапуском, без правки кода.
+    max_reply_link_variant: str = "native"
 
     @field_validator("telegram_admin_id")
     @classmethod

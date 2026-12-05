@@ -4,6 +4,7 @@ import asyncio
 import re
 import time
 
+from app.logging import log
 from app.webapp.cache import http_url
 from app.webapp.present import (
     attachment_kind,
@@ -13,6 +14,8 @@ from app.webapp.present import (
 )
 
 _URL_TTL_SECONDS = 90.0
+_MISS_TTL_SECONDS = 600.0
+_MISS = ""
 _resolved_urls: dict[tuple[str, int, int, int], tuple[float, str]] = {}
 _inflight: dict[tuple[str, int, int, int], asyncio.Task[str | None]] = {}
 _url_lock = asyncio.Lock()
@@ -72,40 +75,61 @@ async def attachment_source(
         return sticker_lottie_url(attach)
     if kind == "photo":
         return http_url(getattr(attach, "base_url", None))
+    if kind in {"voice", "audio", "file", "video"}:
+        return await _media_url(client, message, attach, kind)
+    if kind == "sticker":
+        direct = http_url(getattr(attach, "url", None))
+        return direct or http_url(getattr(attach, "lottie_url", None))
+    return None
+
+
+async def _media_url(client: object, message: object, attach: object, kind: str) -> str | None:
+    """Ссылка на файл или видео. Пустой ответ кэшируется, повторно MAX не спрашиваем.
+
+    Голос и файл идут в get_file_by_id. Если у вложения есть video_id, а файла нет,
+    спрашиваем VIDEO_PLAY: часть роликов приходит с file-полем и наоборот.
+
+    Args:
+        client: Клиент.
+        message: Сообщение.
+        attach: Вложение.
+        kind: voice, audio, file или video.
+
+    Returns:
+        Ссылка или None.
+    """
+    chat_id = getattr(message, "chat_id", None)
+    message_id = getattr(message, "id", None)
+    file_id = getattr(attach, "file_id", None)
+    video_id = getattr(attach, "video_id", None)
+    audio_id = getattr(attach, "audio_id", None)
     if kind in {"voice", "audio"}:
         direct = http_url(getattr(attach, "url", None))
         if direct is not None:
             return direct
-        file_id = getattr(attach, "file_id", None)
-        if file_id is None:
-            return None
-        return await _remote_url(
-            client,
-            "get_file_by_id",
-            getattr(message, "chat_id", None),
-            getattr(message, "id", None),
-            file_id,
-        )
-    if kind == "sticker":
-        direct = http_url(getattr(attach, "url", None))
-        return direct or http_url(getattr(attach, "lottie_url", None))
     if kind == "video":
-        return await _remote_url(
-            client,
-            "get_video_by_id",
-            getattr(message, "chat_id", None),
-            getattr(message, "id", None),
-            getattr(attach, "video_id", None),
+        primary = ("get_video_by_id", video_id)
+        secondary = ("get_file_by_id", file_id or audio_id)
+    else:
+        primary = ("get_file_by_id", file_id or audio_id)
+        secondary = ("get_video_by_id", video_id)
+    url = await _remote_url(client, primary[0], chat_id, message_id, primary[1])
+    if url is None and secondary[1] is not None and secondary[1] != primary[1]:
+        url = await _remote_url(client, secondary[0], chat_id, message_id, secondary[1])
+    if url is None and primary[1] is not None:
+        log.info(
+            "Media",
+            "вложения нет",
+            f"chat={chat_id}",
+            f"message={message_id}",
+            f"kind={kind}",
+            f"type={getattr(attach, 'type', None)}",
+            f"file_id={file_id}",
+            f"video_id={video_id}",
+            f"audio_id={audio_id}",
+            f"asked={primary[0]}",
         )
-    if kind == "file":
-        return await _remote_url(
-            client,
-            "get_file_by_id",
-            getattr(message, "chat_id", None),
-            getattr(message, "id", None),
-            getattr(attach, "file_id", None),
-        )
-    return None
+    return url
 
 
 async def _remote_url(
@@ -136,8 +160,11 @@ async def _remote_url(
         return None
     async with _url_lock:
         cached = _resolved_urls.get(key)
-        if cached is not None and time.monotonic() - cached[0] < _URL_TTL_SECONDS:
-            return cached[1]
+        if cached is not None:
+            age = time.monotonic() - cached[0]
+            limit = _MISS_TTL_SECONDS if cached[1] == _MISS else _URL_TTL_SECONDS
+            if age < limit:
+                return None if cached[1] == _MISS else cached[1]
         pending = _inflight.get(key)
         if pending is None:
             pending = asyncio.create_task(_fetch_remote(getter, method, key))
@@ -167,18 +194,29 @@ async def _fetch_remote(
     _, chat_id, message_id, media_id = key
     try:
         info = await getter(chat_id, message_id, media_id)
-    except Exception:
+    except Exception as error:
+        code = getattr(error, "error", None) or type(error).__name__
+        log.info(
+            "Media",
+            "ссылка не пришла",
+            f"method={method}",
+            f"chat={chat_id}",
+            f"message={message_id}",
+            f"media={media_id}",
+            f"error={code}",
+        )
+        _resolved_urls[key] = (time.monotonic(), _MISS)
         return None
     if info is None:
+        _resolved_urls[key] = (time.monotonic(), _MISS)
         return None
     url = (
         best_video_url(info)
         if method == "get_video_by_id"
         else http_url(getattr(info, "url", None))
     )
-    if url:
-        _resolved_urls[key] = (time.monotonic(), url)
-    return url
+    _resolved_urls[key] = (time.monotonic(), url or _MISS)
+    return url or None
 
 
 def best_video_url(info: object) -> str | None:
