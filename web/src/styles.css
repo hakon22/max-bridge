@@ -38,6 +38,7 @@
   --chat-float-head-inset: calc(58px + var(--safe-top));
   --chat-composer-inset: calc(56px + var(--safe-bottom));
   --chat-jump-gap: 10px;
+  --login-toolbar-inset: 52px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -887,7 +888,7 @@ button {
   margin-bottom: 4px;
 }
 
-.chat-jump-float {
+.chat-screen .chat-jump-float {
   position: absolute;
   right: calc(8px + var(--safe-right));
   bottom: calc(var(--chat-composer-inset) + var(--chat-jump-gap));
@@ -896,7 +897,7 @@ button {
   pointer-events: auto;
 }
 
-.jump {
+.chat-screen .jump {
   width: 44px;
   height: 44px;
   border-radius: 50%;
@@ -977,40 +978,65 @@ button {
 
 .login-screen {
   background: var(--bg);
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.login-topbar {
-  flex-wrap: wrap;
-  align-items: flex-start;
+.login-frame {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: calc(12px + var(--safe-top)) calc(16px + var(--safe-right))
+    calc(var(--login-toolbar-inset) + var(--safe-bottom))
+    calc(16px + var(--safe-left));
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: none;
 }
 
-.login-heading h1 {
+.login-gate {
+  margin: 0;
+}
+
+.login-panel {
+  width: 100%;
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+}
+
+.login-title {
   margin: 0;
   font-size: 20px;
+  font-weight: 600;
+  text-align: center;
 }
 
 .login-sub {
-  margin: 4px 0 0;
+  margin: -8px 0 0;
   font-size: 14px;
+  line-height: 1.45;
   color: var(--hint);
-}
-
-.login-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 16px calc(16px + var(--safe-right)) 24px calc(16px + var(--safe-left));
+  text-align: center;
 }
 
 .login-lead {
-  margin: 0 0 16px;
+  margin: 0;
   color: var(--hint);
   font-size: 15px;
   line-height: 1.45;
+  text-align: center;
 }
 
 .login-phone {
   padding: 0;
+  width: 100%;
 }
 
 .login-phone .PhoneInput {
@@ -1078,6 +1104,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  width: 100%;
 }
 
 .login-password-input {
@@ -1102,7 +1129,9 @@ button {
 }
 
 .login-error {
-  margin-top: 16px;
+  margin: 0;
+  position: relative;
+  text-align: center;
 }
 
 .chat-conversations {

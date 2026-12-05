@@ -188,3 +188,23 @@ const sameDay = (left: Date, right: Date): boolean => {
     left.getDate() === right.getDate()
   );
 };
+
+/**
+ * Секунды до повторной SMS: сервер мог отдать миллисекунды из MAX.
+ *
+ * @param raw - Значение resendIn из API.
+ * @returns Секунды для таймера на экране.
+ */
+export const resendSecondsLeft = (raw: number): number => {
+  if (raw <= 0) {
+    return 0;
+  }
+  let seconds = raw;
+  if (seconds >= 1000) {
+    seconds = Math.round(seconds / 1000);
+  }
+  if (seconds > 600) {
+    return 600;
+  }
+  return seconds;
+};

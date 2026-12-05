@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { linkErrorText } from '@/api';
 import { PhoneField } from '@/components/PhoneField';
+import { resendSecondsLeft } from '@/format';
 import { LoginStepEnum } from '@/LoginStepEnum';
 import {
   useCancelMaxAuthMutation,
@@ -58,7 +59,7 @@ export const LoginScreen = ({
         setCodeLength(status.codeLength);
       }
       setPasswordHint(status.passwordHint);
-      setResendIn(status.resendIn);
+      setResendIn(resendSecondsLeft(status.resendIn));
       if (status.error) {
         setError(linkErrorText(status.error));
         haptic('error');
@@ -282,96 +283,96 @@ export const LoginScreen = ({
   if (booting) {
     return (
       <section className="screen login-screen">
-        <p className="gate">Проверяю вход…</p>
+        <div className="login-frame">
+          <p className="gate login-gate">Проверяю вход…</p>
+        </div>
       </section>
     );
   }
 
   return (
     <section className="screen login-screen">
-      <header className="topbar login-topbar">
-        {step === LoginStepEnum.PHONE ? <h1>Вход в MAX</h1> : null}
-        {step === LoginStepEnum.CODE ? (
-          <div className="login-heading">
-            <h1>Код из SMS</h1>
-            <p className="login-sub">
-              {phoneMasked ? `Отправили на ${phoneMasked}` : 'Введите код подтверждения'}
-            </p>
-          </div>
-        ) : null}
-        {step === LoginStepEnum.PASSWORD ? (
-          <div className="login-heading">
-            <h1>Пароль MAX</h1>
-            <p className="login-sub">Двухфакторная защита аккаунта</p>
-          </div>
-        ) : null}
-      </header>
-      <div className="login-body">
-        {step === LoginStepEnum.PHONE ? (
-          <>
-            <p className="login-lead">
-              Войдите номером телефона MAX. Код придёт в SMS, привязка к Telegram сохранится
-              на сервере.
-            </p>
-            <div className="phone-row login-phone">
-              <PhoneField value={phone} disabled={busy} onChange={setPhone} />
+      <div className="login-frame">
+        <div className="login-panel">
+          {step === LoginStepEnum.PHONE ? (
+            <>
+              <h1 className="login-title">Вход в MAX</h1>
+              <p className="login-lead">
+                Войдите номером телефона MAX. Код придёт в SMS, привязка к Telegram сохранится
+                на сервере.
+              </p>
+              <div className="login-phone">
+                <PhoneField value={phone} disabled={busy} onChange={setPhone} />
+              </div>
+            </>
+          ) : null}
+          {step === LoginStepEnum.CODE ? (
+            <>
+              <h1 className="login-title">Код из SMS</h1>
+              <p className="login-sub">
+                {phoneMasked ? `Отправили на ${phoneMasked}` : 'Введите код подтверждения'}
+              </p>
+              <div className="login-otp">
+                <Input.OTP
+                  autoFocus
+                  length={codeLength}
+                  size="large"
+                  disabled={busy}
+                  value={otp}
+                  onChange={value => {
+                    setOtp(value);
+                    setError('');
+                    if (value.length === codeLength) {
+                      sendCode(value).catch(() => undefined);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="login-link"
+                  disabled={busy || resendIn > 0}
+                  onClick={() => resendCode()}
+                >
+                  {resendIn > 0
+                    ? `Отправить снова через ${resendIn} с`
+                    : 'Отправить снова'}
+                </button>
+                <button type="button" className="login-link" onClick={() => backToPhone()}>
+                  Изменить номер
+                </button>
+              </div>
+            </>
+          ) : null}
+          {step === LoginStepEnum.PASSWORD ? (
+            <>
+              <h1 className="login-title">Пароль MAX</h1>
+              <p className="login-sub">Двухфакторная защита аккаунта</p>
+              <div className="login-password">
+                {passwordHint ? <p className="login-hint">Подсказка: {passwordHint}</p> : null}
+                <input
+                  className="login-password-input"
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="Облачный пароль"
+                  disabled={busy}
+                  value={password}
+                  onChange={event => setPassword(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && password.trim()) {
+                      sendPassword().catch(() => undefined);
+                    }
+                  }}
+                />
+              </div>
+            </>
+          ) : null}
+          {busy && !nativeBodySpinner(step) ? (
+            <div className="login-spinner">
+              <Spin />
             </div>
-          </>
-        ) : null}
-        {step === LoginStepEnum.CODE ? (
-          <div className="login-otp">
-            <Input.OTP
-              autoFocus
-              length={codeLength}
-              size="large"
-              disabled={busy}
-              value={otp}
-              onChange={value => {
-                setOtp(value);
-                setError('');
-                if (value.length === codeLength) {
-                  sendCode(value).catch(() => undefined);
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="login-link"
-              disabled={busy || resendIn > 0}
-              onClick={() => resendCode()}
-            >
-              {resendIn > 0 ? `Отправить снова через ${resendIn} с` : 'Отправить код снова'}
-            </button>
-            <button type="button" className="login-link" onClick={() => backToPhone()}>
-              Изменить номер
-            </button>
-          </div>
-        ) : null}
-        {step === LoginStepEnum.PASSWORD ? (
-          <div className="login-password">
-            {passwordHint ? <p className="login-hint">Подсказка: {passwordHint}</p> : null}
-            <input
-              className="login-password-input"
-              type="password"
-              autoComplete="current-password"
-              placeholder="Облачный пароль"
-              disabled={busy}
-              value={password}
-              onChange={event => setPassword(event.target.value)}
-              onKeyDown={event => {
-                if (event.key === 'Enter' && password.trim()) {
-                  sendPassword().catch(() => undefined);
-                }
-              }}
-            />
-          </div>
-        ) : null}
-        {busy && !nativeBodySpinner(step) ? (
-          <div className="login-spinner">
-            <Spin />
-          </div>
-        ) : null}
-        {error ? <p className="toast login-error">{error}</p> : null}
+          ) : null}
+          {error ? <p className="toast login-error">{error}</p> : null}
+        </div>
       </div>
     </section>
   );

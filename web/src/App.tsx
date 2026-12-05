@@ -325,6 +325,16 @@ export const App = () => {
   useSocket(phase === 'ready' && !preview, onEvent);
 
   useEffect(() => {
+    if (phase !== 'login') {
+      return;
+    }
+    dispatch(chatClosed());
+    setReply(null);
+    setDrafting(false);
+    setViewer(null);
+  }, [phase, dispatch]);
+
+  useEffect(() => {
     if ((openId === null || openId === undefined) && !viewer && !drafting) {
       return;
     }
