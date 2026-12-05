@@ -348,20 +348,20 @@ export const App = () => {
   }, [dispatch, openId, viewer, drafting]);
 
   /** Открывает чат и забирает свежий хвост, даже если лента уже была на экране. */
-  async function openChat(id: string): Promise<void> {
+  const openChat = async (id: string): Promise<void> => {
     haptic('light');
     dispatch(chatOpened(id));
     setReply(null);
     setError('');
     await loadOlder(id, null);
-  }
+  };
 
   /** Отправляет текст, файлы или голосовое и сразу показывает свой пузырь. */
-  async function send(
+  const send = async (
     text: string,
     files: File[],
     voice: { blob: Blob; durationMs: number; } | null,
-  ): Promise<void> {
+  ): Promise<void> => {
     if (openId === null || openId === undefined) {
       return;
     }
@@ -398,13 +398,13 @@ export const App = () => {
     } finally {
       setBusy(false);
     }
-  }
+  };
 
   /** Открывает диалог по номеру или контакту и сразу показывает его. */
-  async function beginChat(
+  const beginChat = async (
     body: { phone?: string; userId?: string; },
     title: string,
-  ): Promise<void> {
+  ): Promise<void> => {
     if (import.meta.env.DEV && previewRef.current) {
       const chat = previewChat(title);
       dispatch(chatUpserted(chat));
@@ -422,7 +422,7 @@ export const App = () => {
     } catch (reason) {
       throw toApiError(reason);
     }
-  }
+  };
 
   const openChatRow = chats.find(chat => chat.id === openId) ?? null;
 
@@ -505,7 +505,7 @@ export const App = () => {
 };
 
 /** Токены Ant Design из цветов Telegram. */
-function antdTheme(colors: TelegramColorsInterface) {
+const antdTheme = (colors: TelegramColorsInterface) => {
   return {
     algorithm:
       colors.scheme === 'light' ? theme.defaultAlgorithm : theme.darkAlgorithm,
@@ -520,7 +520,7 @@ function antdTheme(colors: TelegramColorsInterface) {
       fontSize: 16,
     },
   };
-}
+};
 
 /** Разовый запрос RTK Query, который надо дождаться и отпустить. */
 interface TakenRequestInterface<T> {
@@ -534,7 +534,7 @@ interface TakenRequestInterface<T> {
  * @param request - Результат initiate.
  * @returns Данные ответа.
  */
-async function take<T>(request: TakenRequestInterface<T>): Promise<T> {
+const take = async <T,>(request: TakenRequestInterface<T>): Promise<T> => {
   try {
     return await request.unwrap();
   } finally {
@@ -542,7 +542,7 @@ async function take<T>(request: TakenRequestInterface<T>): Promise<T> {
       request.unsubscribe();
     }
   }
-}
+};
 
 /**
  * Ставит отметку прочтения. Ошибка не мешает читать чат.
@@ -551,18 +551,18 @@ async function take<T>(request: TakenRequestInterface<T>): Promise<T> {
  * @param chatId - Чат.
  * @param messageId - До какого сообщения.
  */
-function rememberRead(
+const rememberRead = (
   dispatch: ReturnType<typeof useAppDispatch>,
   chatId: string,
   messageId: string,
-): void {
+): void => {
   take(
     dispatch(bridgeApi.endpoints.markRead.initiate({ chatId, messageId })),
   ).catch(() => undefined);
-}
+};
 
 /** Строка чата, которого ещё нет на сервере: только предпросмотр. */
-function previewChat(title: string): ChatSummaryInterface {
+const previewChat = (title: string): ChatSummaryInterface => {
   return {
     id: String(Date.now()),
     title,
@@ -574,15 +574,15 @@ function previewChat(title: string): ChatSummaryInterface {
     hasAvatar: false,
     avatarVersion: '',
   };
-}
+};
 
 /** Временный id оптимистичного пузыря. */
-function nextPendingId(): string {
+const nextPendingId = (): string => {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `pending:${crypto.randomUUID()}`;
   }
   return `pending:${Date.now()}:${Math.random().toString(16).slice(2)}`;
-}
+};
 
 /**
  * Пузырь, который виден сразу. Серверный id потом занимает его место.
@@ -593,12 +593,12 @@ function nextPendingId(): string {
  * @param reply - Сообщение, на которое отвечают.
  * @returns Сообщение для стора.
  */
-function pendingMessage(
+const pendingMessage = (
   chatId: string,
   pendingId: string,
   text: string,
   reply: ChatMessageInterface | null,
-): ChatMessageInterface {
+): ChatMessageInterface => {
   return {
     id: pendingId,
     chatId,
@@ -620,13 +620,13 @@ function pendingMessage(
       : null,
     attachments: [],
   };
-}
+};
 
 /** Пузырь для режима предпросмотра, когда сервера нет. */
-function localMessage(
+const localMessage = (
   chatId: string,
   text: string,
   reply: ChatMessageInterface | null,
-): ChatMessageInterface {
+): ChatMessageInterface => {
   return pendingMessage(chatId, String(Date.now()), text, reply);
-}
+};

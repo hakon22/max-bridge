@@ -8,10 +8,10 @@ import type { LiveEvent } from '@/types';
  * Держит сокет, пока Mini App открыт.
  * Обрыв поднимает его снова с паузой, которая растёт до 15 секунд.
  */
-export function useSocket(
+export const useSocket = (
   enabled: boolean,
   onEvent: (event: LiveEvent) => void,
-): void {
+): void => {
   useEffect(() => {
     if (!enabled) {
       return;
@@ -49,4 +49,4 @@ export function useSocket(
       socket?.close();
     };
   }, [enabled, onEvent]);
-}
+};

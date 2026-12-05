@@ -180,7 +180,7 @@ export const bridgeApi = createApi({
  * @param arg - Что человек отправил.
  * @returns Тело запроса.
  */
-function sendBody(arg: SendArgInterface): BodyInit {
+const sendBody = (arg: SendArgInterface): BodyInit => {
   if (arg.files.length === 0 && !arg.voice) {
     return JSON.stringify({ text: arg.text, replyTo: arg.replyTo });
   }
@@ -200,7 +200,7 @@ function sendBody(arg: SendArgInterface): BodyInit {
     form.set('voiceDuration', String(arg.voice.durationMs));
   }
   return form;
-}
+};
 
 export const {
   useGetChatsQuery,

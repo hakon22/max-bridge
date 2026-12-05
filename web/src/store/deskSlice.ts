@@ -427,10 +427,10 @@ export const selectOpenChatId = (state: {
  * @param state - Стол.
  * @param message - Сообщение.
  */
-function acceptMessage(
+const acceptMessage = (
   state: DeskStateInterface,
   message: ChatMessageInterface,
-): void {
+): void => {
   const chatId = message.chatId;
   if (chatId === null || chatId === undefined || chatId === '') {
     return;
@@ -452,7 +452,7 @@ function acceptMessage(
     });
   }
   syncPreview(state, chatId, false);
-}
+};
 
 /**
  * Оставляет уже показанное сообщение и только дописывает цитату.
@@ -460,16 +460,16 @@ function acceptMessage(
  * @param state - Стол.
  * @param message - Копия с тем же id.
  */
-function keepMessage(
+const keepMessage = (
   state: DeskStateInterface,
   message: ChatMessageInterface,
-): void {
+): void => {
   const existing = state.messages.entities[message.id];
   messagesAdapter.upsertOne(
     state.messages,
     existing ? fillReply(existing, message) : message,
   );
-}
+};
 
 /**
  * Убирает одну заготовку с тем же текстом, когда пришёл серверный id.
@@ -477,10 +477,10 @@ function keepMessage(
  * @param state - Стол.
  * @param message - Сообщение с настоящим id.
  */
-function dropPendingTwin(
+const dropPendingTwin = (
   state: DeskStateInterface,
   message: ChatMessageInterface,
-): void {
+): void => {
   if (!message.own) {
     return;
   }
@@ -498,7 +498,7 @@ function dropPendingTwin(
     messagesAdapter.removeOne(state.messages, item.id);
     return;
   }
-}
+};
 
 /**
  * Ставит превью и время чата по самому новому сообщению этого чата.
@@ -507,11 +507,11 @@ function dropPendingTwin(
  * @param chatId - Чат.
  * @param force - Обновить даже если сообщение старше текущего превью.
  */
-function syncPreview(
+const syncPreview = (
   state: DeskStateInterface,
   chatId: string,
   force: boolean,
-): void {
+): void => {
   const chat = state.chats.entities[chatId];
   if (!chat) {
     return;
@@ -551,7 +551,7 @@ function syncPreview(
     state.listTime[chatId] = time;
     state.listMessageId[chatId] = last.id;
   }
-}
+};
 
 /**
  * Запоминает превью, которое пришло списком, а не заготовкой.
@@ -559,11 +559,11 @@ function syncPreview(
  * @param state - Стол.
  * @param chat - Строка списка.
  */
-function noteList(state: DeskStateInterface, chat: ChatSummaryInterface): void {
+const noteList = (state: DeskStateInterface, chat: ChatSummaryInterface): void => {
   state.listPreview[chat.id] = chat.preview;
   state.listTime[chat.id] = chat.time;
   state.listMessageId[chat.id] = null;
-}
+};
 
 /**
  * Возвращает превью к последнему подтверждённому, если лента опустела.
@@ -571,7 +571,7 @@ function noteList(state: DeskStateInterface, chat: ChatSummaryInterface): void {
  * @param state - Стол.
  * @param chatId - Чат.
  */
-function restoreList(state: DeskStateInterface, chatId: string): void {
+const restoreList = (state: DeskStateInterface, chatId: string): void => {
   if (!(chatId in state.listPreview)) {
     return;
   }
@@ -582,7 +582,7 @@ function restoreList(state: DeskStateInterface, chatId: string): void {
       time: state.listTime[chatId] ?? null,
     },
   });
-}
+};
 
 /**
  * Превью держалось на сообщении, которого в ленте уже нет.
@@ -591,13 +591,13 @@ function restoreList(state: DeskStateInterface, chatId: string): void {
  * @param chatId - Чат.
  * @returns true, если запомненный id исчез.
  */
-function snapshotMissing(state: DeskStateInterface, chatId: string): boolean {
+const snapshotMissing = (state: DeskStateInterface, chatId: string): boolean => {
   const messageId = state.listMessageId[chatId];
   if (messageId === null || messageId === undefined || messageId === '') {
     return false;
   }
   return state.messages.entities[messageId] === undefined;
-}
+};
 
 /**
  * Сбрасывает превью, когда удалили единственное известное сообщение.
@@ -605,7 +605,7 @@ function snapshotMissing(state: DeskStateInterface, chatId: string): boolean {
  * @param state - Стол.
  * @param chatId - Чат.
  */
-function clearPreview(state: DeskStateInterface, chatId: string): void {
+const clearPreview = (state: DeskStateInterface, chatId: string): void => {
   chatsAdapter.updateOne(state.chats, {
     id: chatId,
     changes: { preview: '', time: null },
@@ -613,7 +613,7 @@ function clearPreview(state: DeskStateInterface, chatId: string): void {
   state.listPreview[chatId] = '';
   state.listTime[chatId] = null;
   state.listMessageId[chatId] = null;
-}
+};
 
 /**
  * Самое позднее сообщение чата. Адаптер уже отсортирован по времени.
@@ -622,10 +622,10 @@ function clearPreview(state: DeskStateInterface, chatId: string): void {
  * @param chatId - Чат.
  * @returns Сообщение или undefined.
  */
-function newestMessage(
+const newestMessage = (
   state: DeskStateInterface,
   chatId: string,
-): ChatMessageInterface | undefined {
+): ChatMessageInterface | undefined => {
   const items = messagesAdapter.getSelectors().selectAll(state.messages);
   let found: ChatMessageInterface | undefined;
   for (const item of items) {
@@ -634,7 +634,7 @@ function newestMessage(
     }
   }
   return found;
-}
+};
 
 /**
  * Подпись строки списка из сообщения. Своё помечается так же, как на сервере.
@@ -642,7 +642,7 @@ function newestMessage(
  * @param message - Последнее сообщение чата.
  * @returns Короткая строка или пустая, если показывать нечего.
  */
-function listPreview(message: ChatMessageInterface): string {
+const listPreview = (message: ChatMessageInterface): string => {
   const text = message.text.replace(/\s+/g, ' ').trim();
   const kind = message.attachments[0]?.kind;
   const body = text || (kind ? mediaLabel(kind) : '');
@@ -654,7 +654,7 @@ function listPreview(message: ChatMessageInterface): string {
     return `Вы: ${clipped}`;
   }
   return clipped;
-}
+};
 
 /**
  * Короткая подпись вложения в превью.
@@ -662,7 +662,7 @@ function listPreview(message: ChatMessageInterface): string {
  * @param kind - Вид вложения.
  * @returns Подпись или пустая строка.
  */
-function mediaLabel(kind: string): string {
+const mediaLabel = (kind: string): string => {
   const labels: Record<string, string> = {
     photo: 'Фото',
     video: 'Видео',
@@ -672,7 +672,7 @@ function mediaLabel(kind: string): string {
     sticker: 'Стикер',
   };
   return labels[kind] ?? '';
-}
+};
 
 /**
  * Накладывает превью сообщения на строку чата, если сообщение не старее списка.
@@ -681,10 +681,10 @@ function mediaLabel(kind: string): string {
  * @param last - Самое новое загруженное сообщение или undefined.
  * @returns Строка для экрана.
  */
-function overlayPreview(
+const overlayPreview = (
   chat: ChatSummaryInterface,
   last: ChatMessageInterface | undefined,
-): ChatSummaryInterface {
+): ChatSummaryInterface => {
   if (!last) {
     return chat;
   }
@@ -697,7 +697,7 @@ function overlayPreview(
     preview: line || chat.preview,
     time: last.time > 0 ? last.time : chat.time,
   };
-}
+};
 
 /**
  * Отмечает свои сообщения прочитанными до отметки собеседника.
@@ -707,12 +707,12 @@ function overlayPreview(
  * @param userId - Кто прочитал.
  * @param mark - Время или id.
  */
-function markRead(
+const markRead = (
   state: DeskStateInterface,
   chatId: string | null,
   userId: string | null,
   mark: number | null,
-): void {
+): void => {
   if (
     chatId === null ||
     chatId === undefined ||
@@ -737,7 +737,7 @@ function markRead(
       changes: { read: true },
     });
   }
-}
+};
 
 /**
  * Сравнивает десятичные id без Number: длинная строка больше короткой.
@@ -746,7 +746,7 @@ function markRead(
  * @param right - id.
  * @returns Отрицательное, ноль или положительное.
  */
-function compareId(left: string, right: string): number {
+const compareId = (left: string, right: string): number => {
   const a = left.replace(/^0+/, '') || '0';
   const b = right.replace(/^0+/, '') || '0';
   if (a.length !== b.length) {
@@ -759,7 +759,7 @@ function compareId(left: string, right: string): number {
     return 1;
   }
   return 0;
-}
+};
 
 /**
  * Отметка прочтения — время в миллисекундах или короткий id.
@@ -768,9 +768,9 @@ function compareId(left: string, right: string): number {
  * @param mark - Отметка MAX.
  * @returns true, если отметка покрывает сообщение.
  */
-function readCovers(item: ChatMessageInterface, mark: number): boolean {
+const readCovers = (item: ChatMessageInterface, mark: number): boolean => {
   if (mark > 10_000_000_000) {
     return item.time <= mark;
   }
   return compareId(item.id, String(mark)) <= 0;
-}
+};

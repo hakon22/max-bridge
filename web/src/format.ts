@@ -1,5 +1,5 @@
 /** Сегодня, вчера или дата. Как в списке Telegram. */
-export function dayLabel(time: number | null): string {
+export const dayLabel = (time: number | null): string => {
   if (!time) {
     return '';
   }
@@ -14,10 +14,10 @@ export function dayLabel(time: number | null): string {
     return 'Вчера';
   }
   return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
-}
+};
 
 /** Часы и минуты внутри пузыря. День уже написан отдельной строкой. */
-export function clockTime(time: number | null): string {
+export const clockTime = (time: number | null): string => {
   if (!time) {
     return '';
   }
@@ -25,10 +25,10 @@ export function clockTime(time: number | null): string {
     hour: '2-digit',
     minute: '2-digit',
   });
-}
+};
 
 /** Короткое время в списке чатов. */
-export function clockLabel(time: number | null): string {
+export const clockLabel = (time: number | null): string => {
   if (!time) {
     return '';
   }
@@ -46,10 +46,10 @@ export function clockLabel(time: number | null): string {
     return 'вчера';
   }
   return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
-}
+};
 
 /** Две буквы для кружка без фото. */
-export function initials(title: string): string {
+export const initials = (title: string): string => {
   const parts = title.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) {
     return '?';
@@ -58,10 +58,10 @@ export function initials(title: string): string {
     .slice(0, 2)
     .map(part => part[0]?.toUpperCase() ?? '')
     .join('');
-}
+};
 
 /** Стабильный цвет кружка по имени. */
-export function avatarColor(title: string): string {
+export const avatarColor = (title: string): string => {
   const palette = [
     '#e17076',
     '#7bc862',
@@ -76,10 +76,10 @@ export function avatarColor(title: string): string {
     hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
   }
   return palette[hash % palette.length];
-}
+};
 
 /** Длительность голосового: 0:07. */
-export function durationLabel(ms: number | null): string {
+export const durationLabel = (ms: number | null): string => {
   if (!ms || ms < 0) {
     return '0:00';
   }
@@ -87,12 +87,12 @@ export function durationLabel(ms: number | null): string {
   const minutes = Math.floor(total / 60);
   const seconds = total % 60;
   return `${minutes}:${seconds.toString().padStart(2, '0')}`;
-}
+};
 
-function sameDay(left: Date, right: Date): boolean {
+const sameDay = (left: Date, right: Date): boolean => {
   return (
     left.getFullYear() === right.getFullYear() &&
     left.getMonth() === right.getMonth() &&
     left.getDate() === right.getDate()
   );
-}
+};

@@ -2,18 +2,18 @@
 let initData = '';
 
 /** Запоминает подпись Telegram на время вкладки. */
-export function setInitData(value: string): void {
+export const setInitData = (value: string): void => {
   initData = value;
-}
+};
 
 /** Заголовки для запросов, которые идут мимо api(). */
-export function authHeaders(): Headers {
+export const authHeaders = (): Headers => {
   const headers = new Headers();
   if (initData) {
     headers.set('X-Telegram-Init-Data', initData);
   }
   return headers;
-}
+};
 
 /** Ошибка API с кодом, чтобы экран мог сказать по-русски. */
 export class ApiError extends Error {
@@ -42,7 +42,7 @@ export const toApiError = (error: unknown): ApiError => {
 };
 
 /** Текст для человека по коду ответа. */
-export function gateText(error: unknown): string {
+export const gateText = (error: unknown): string => {
   const parsed = toApiError(error);
   if (parsed.status === 403) {
     return 'Нет доступа.';
@@ -60,10 +60,10 @@ export function gateText(error: unknown): string {
     return 'Не получилось подготовить голосовое.';
   }
   return 'Не удалось загрузить чаты.';
-}
+};
 
 /** Текст ошибки входа MAX по коду API. */
-export function linkErrorText(error: unknown): string {
+export const linkErrorText = (error: unknown): string => {
   if (typeof error === 'string' && LINK_ERRORS[error]) {
     return LINK_ERRORS[error];
   }
@@ -79,7 +79,7 @@ export function linkErrorText(error: unknown): string {
     return 'Нет доступа.';
   }
   return 'Не получилось войти в MAX.';
-}
+};
 
 const LINK_ERRORS: Record<string, string> = {
   phone: 'Нужен номер в международном виде.',
@@ -107,9 +107,9 @@ const LINK_ERRORS: Record<string, string> = {
  * @param error - Пойманное значение.
  * @returns true, если это ответ API без класса.
  */
-function isStatusError(
+const isStatusError = (
   error: unknown,
-): error is { status: number; detail: string; } {
+): error is { status: number; detail: string; } => {
   if (typeof error !== 'object' || error === null) {
     return false;
   }
@@ -117,13 +117,13 @@ function isStatusError(
     return false;
   }
   return typeof error.status === 'number' && typeof error.detail === 'string';
-}
+};
 
 /**
  * Запрос к своему API. initData уходит заголовком.
  * JSON собирается сам, FormData уходит как есть.
  */
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+export const api = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
   const headers = new Headers(init.headers);
   authHeaders().forEach((value, key) => headers.set(key, value));
   if (
@@ -147,7 +147,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     return undefined as T;
   }
   return (await response.json()) as T;
-}
+};
 
 let blobUrls = 0;
 
@@ -168,7 +168,7 @@ export const releaseBlobUrl = (url: string): void => {
 };
 
 /** Скачивает файл с подписью и отдаёт blob URL. Вызывающий сам его отзывает. */
-export async function fetchAuthedBlob(path: string): Promise<string> {
+export const fetchAuthedBlob = async (path: string): Promise<string> => {
   if (path.startsWith('data:') || path.startsWith('blob:')) {
     return path;
   }
@@ -180,15 +180,15 @@ export async function fetchAuthedBlob(path: string): Promise<string> {
   const url = URL.createObjectURL(blob);
   blobUrls += 1;
   return url;
-}
+};
 
 /** Подпись для первого кадра сокета. В адресе её нет: uvicorn пишет URL в лог. */
-export function currentInitData(): string {
+export const currentInitData = (): string => {
   return initData;
-}
+};
 
 /** Адрес сокета без подписи. */
-export function socketUrl(): string {
+export const socketUrl = (): string => {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${location.host}/api/ws`;
-}
+};

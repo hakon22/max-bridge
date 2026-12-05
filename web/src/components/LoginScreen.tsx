@@ -21,7 +21,7 @@ export const LoginScreen = ({
 }: {
   onLinked: () => Promise<void>;
 }) => {
-  const [step, setStep] = useState<LoginStepEnum>(LoginStepEnum.Phone);
+  const [step, setStep] = useState<LoginStepEnum>(LoginStepEnum.PHONE);
   const [phone, setPhone] = useState<string | undefined>();
   const [codeLength, setCodeLength] = useState(6);
   const [phoneMasked, setPhoneMasked] = useState('');
@@ -46,10 +46,10 @@ export const LoginScreen = ({
    */
   const applyStatus = useCallback((status: LinkStatusInterface): LinkStatusInterface => {
     if (!status.linked) {
-      if (status.step === LoginStepEnum.Code || status.step === LoginStepEnum.Password) {
+      if (status.step === LoginStepEnum.CODE || status.step === LoginStepEnum.PASSWORD) {
         setStep(status.step);
-      } else if (status.step === 'idle' && !status.error) {
-        setStep(LoginStepEnum.Phone);
+      } else if (status.step === LoginStepEnum.IDLE && !status.error) {
+        setStep(LoginStepEnum.PHONE);
       }
       if (status.phoneMasked) {
         setPhoneMasked(status.phoneMasked);
@@ -100,7 +100,7 @@ export const LoginScreen = ({
   }, [onLinked, refreshStatus]);
 
   useEffect(() => {
-    if (step !== LoginStepEnum.Code && step !== LoginStepEnum.Password) {
+    if (step !== LoginStepEnum.CODE && step !== LoginStepEnum.PASSWORD) {
       return;
     }
     const timer = window.setInterval(() => {
@@ -112,12 +112,12 @@ export const LoginScreen = ({
   }, [step]);
 
   useEffect(() => {
-    if (step === LoginStepEnum.Code) {
+    if (step === LoginStepEnum.CODE) {
       return bindBack(() => {
         backToPhone().catch(() => undefined);
       });
     }
-    if (step === LoginStepEnum.Password) {
+    if (step === LoginStepEnum.PASSWORD) {
       return bindBack(() => {
         backToPhone().catch(() => undefined);
       });
@@ -126,7 +126,7 @@ export const LoginScreen = ({
   }, [step]);
 
   useEffect(() => {
-    if (step === LoginStepEnum.Phone) {
+    if (step === LoginStepEnum.PHONE) {
       const ready = Boolean(phone?.trim());
       return bindMainButton(
         'Продолжить',
@@ -137,7 +137,7 @@ export const LoginScreen = ({
         busy,
       );
     }
-    if (step === LoginStepEnum.Password) {
+    if (step === LoginStepEnum.PASSWORD) {
       const ready = password.trim().length > 0;
       return bindMainButton(
         'Войти',
@@ -154,7 +154,7 @@ export const LoginScreen = ({
   }, [step, phone, password, busy]);
 
   /** Запрашивает SMS на введённый номер. */
-  async function sendPhone(): Promise<void> {
+  const sendPhone = async (): Promise<void> => {
     const value = phone?.trim() ?? '';
     if (!value) {
       return;
@@ -166,7 +166,7 @@ export const LoginScreen = ({
       if (result.phoneMasked) {
         setPhoneMasked(result.phoneMasked);
       }
-      setStep(LoginStepEnum.Code);
+      setStep(LoginStepEnum.CODE);
       setOtp('');
       haptic('light');
       const status = await refreshStatus();
@@ -179,10 +179,10 @@ export const LoginScreen = ({
     } finally {
       setBusy(false);
     }
-  }
+  };
 
   /** Отправляет SMS-код на сервер. */
-  async function sendCode(digits: string): Promise<void> {
+  const sendCode = async (digits: string): Promise<void> => {
     if (digits.length !== codeLength) {
       return;
     }
@@ -198,10 +198,10 @@ export const LoginScreen = ({
     } finally {
       setBusy(false);
     }
-  }
+  };
 
   /** Отправляет пароль облачной 2FA. */
-  async function sendPassword(): Promise<void> {
+  const sendPassword = async (): Promise<void> => {
     const value = password.trim();
     if (!value) {
       return;
@@ -217,10 +217,10 @@ export const LoginScreen = ({
     } finally {
       setBusy(false);
     }
-  }
+  };
 
   /** Ждёт linked, password или ошибку после кода или пароля. */
-  async function pollUntilDone(): Promise<void> {
+  const pollUntilDone = async (): Promise<void> => {
     for (let attempt = 0; attempt < 90; attempt += 1) {
       await sleep(700);
       const status = await refreshStatus();
@@ -232,13 +232,13 @@ export const LoginScreen = ({
         await onLinked();
         return;
       }
-      if (status.step === LoginStepEnum.Password) {
-        setStep(LoginStepEnum.Password);
+      if (status.step === LoginStepEnum.PASSWORD) {
+        setStep(LoginStepEnum.PASSWORD);
         setOtp('');
         return;
       }
       if (status.error) {
-        if (status.step === LoginStepEnum.Code) {
+        if (status.step === LoginStepEnum.CODE) {
           setOtp('');
         }
         return;
@@ -246,16 +246,16 @@ export const LoginScreen = ({
       if (status.verifying) {
         continue;
       }
-      if (status.step === 'idle' && !status.error) {
+      if (status.step === LoginStepEnum.IDLE && !status.error) {
         return;
       }
     }
     setError('MAX долго не отвечает. Попробуйте ещё раз.');
     haptic('error');
-  }
+  };
 
   /** Сбрасывает вход и возвращает поле номера. */
-  async function backToPhone(): Promise<void> {
+  const backToPhone = async (): Promise<void> => {
     setBusy(true);
     setError('');
     try {
@@ -265,19 +265,19 @@ export const LoginScreen = ({
     } finally {
       setBusy(false);
     }
-    setStep(LoginStepEnum.Phone);
+    setStep(LoginStepEnum.PHONE);
     setOtp('');
     setPassword('');
     setPasswordHint(null);
-  }
+  };
 
   /** Повторно запрашивает SMS на тот же номер. */
-  async function resendCode(): Promise<void> {
+  const resendCode = async (): Promise<void> => {
     if (resendIn > 0 || !phone) {
       return;
     }
     await sendPhone();
-  }
+  };
 
   if (booting) {
     return (
@@ -290,24 +290,24 @@ export const LoginScreen = ({
   return (
     <section className="screen login-screen">
       <header className="topbar login-topbar">
-        {step === LoginStepEnum.Phone ? <h1>Вход в MAX</h1> : null}
-        {step === LoginStepEnum.Code ? (
+        {step === LoginStepEnum.PHONE ? <h1>Вход в MAX</h1> : null}
+        {step === LoginStepEnum.CODE ? (
           <div className="login-heading">
-              <h1>Код из SMS</h1>
-              <p className="login-sub">
-                {phoneMasked ? `Отправили на ${phoneMasked}` : 'Введите код подтверждения'}
-              </p>
+            <h1>Код из SMS</h1>
+            <p className="login-sub">
+              {phoneMasked ? `Отправили на ${phoneMasked}` : 'Введите код подтверждения'}
+            </p>
           </div>
         ) : null}
-        {step === LoginStepEnum.Password ? (
+        {step === LoginStepEnum.PASSWORD ? (
           <div className="login-heading">
-              <h1>Пароль MAX</h1>
-              <p className="login-sub">Двухфакторная защита аккаунта</p>
+            <h1>Пароль MAX</h1>
+            <p className="login-sub">Двухфакторная защита аккаунта</p>
           </div>
         ) : null}
       </header>
       <div className="login-body">
-        {step === LoginStepEnum.Phone ? (
+        {step === LoginStepEnum.PHONE ? (
           <>
             <p className="login-lead">
               Войдите номером телефона MAX. Код придёт в SMS, привязка к Telegram сохранится
@@ -318,7 +318,7 @@ export const LoginScreen = ({
             </div>
           </>
         ) : null}
-        {step === LoginStepEnum.Code ? (
+        {step === LoginStepEnum.CODE ? (
           <div className="login-otp">
             <Input.OTP
               autoFocus
@@ -347,7 +347,7 @@ export const LoginScreen = ({
             </button>
           </div>
         ) : null}
-        {step === LoginStepEnum.Password ? (
+        {step === LoginStepEnum.PASSWORD ? (
           <div className="login-password">
             {passwordHint ? <p className="login-hint">Подсказка: {passwordHint}</p> : null}
             <input
@@ -384,15 +384,15 @@ export const LoginScreen = ({
  * @returns true, если спиннер в теле не нужен.
  */
 const nativeBodySpinner = (step: LoginStepEnum): boolean => {
-  if (step === LoginStepEnum.Phone || step === LoginStepEnum.Password) {
+  if (step === LoginStepEnum.PHONE || step === LoginStepEnum.PASSWORD) {
     return true;
   }
   return false;
 };
 
 /** Пауза для опроса статуса входа. */
-function sleep(ms: number): Promise<void> {
+const sleep = (ms: number): Promise<void> => {
   return new Promise(resolve => {
     window.setTimeout(resolve, ms);
   });
-}
+};
