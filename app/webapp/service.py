@@ -26,6 +26,7 @@ from app.max_runtime.reply_wire import fallback_quote, send_message_keeping_text
 from app.media_cache import MediaCache, read_prefix
 from app.phone import normalize_phone
 from app.voice import looks_like_ogg
+from app.webapp.auth import account_is_linked
 from app.webapp.cache import cached_download, sniff_media_type
 from app.webapp.media import attachment_source, avatar_source
 from app.webapp.presence import (
@@ -121,7 +122,18 @@ class MiniAppService:
         Returns:
             Папки, профиль и чаты.
         """
-        run = self._require(telegram_id)
+        try:
+            run = self._require(telegram_id)
+        except WebAppError as error:
+            if error.status != 409 or not await account_is_linked(self._repository, telegram_id):
+                raise
+            # Привязка сохраняется до импорта истории. За время запроса к БД импорт
+            # мог закончиться, поэтому ещё раз проверяем готовность клиента.
+            run = self._manager.ready_run(telegram_id)
+            if run is None:
+                pending = self._manager.pending_link(telegram_id)
+                detail = "max_starting" if pending is not None else "max_unavailable"
+                raise WebAppError(503, detail) from error
         async with run.lock:
             await self._refresh_locked(run, force=force)
             payload = await self._present_list(run)

@@ -1,13 +1,20 @@
 """HTTP входа MAX из Mini App."""
 
+import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from app.main import create_app
-from app.max_runtime.manager import LinkStart
+from app.max_runtime.manager import AccountRun, LinkStart, MaxManager
+from app.media_cache import MediaCache
+from app.models import MaxAccountStatus
 from app.webapp.link_service import WebAppLinkService
+from app.webapp.link_tracker import LinkAuthTracker
+from app.webapp.service import MiniAppService
 from tests.test_webapp_api import _settings, _signed, _validate_at_fixed_time
 
 
@@ -16,6 +23,7 @@ class Members:
 
     def __init__(self, telegram_id: int) -> None:
         self._telegram_id = telegram_id
+        self.account = None
 
     async def is_active_member(self, telegram_id: int) -> bool:
         return telegram_id == self._telegram_id
@@ -27,7 +35,10 @@ class Members:
 
     async def get_max_account_by_user_id(self, user_id: int):
         del user_id
-        return None
+        return self.account
+
+    async def activate_max_account(self, account_id: int, max_user_id, display_name) -> None:
+        self.account = SimpleNamespace(id=account_id, status=MaxAccountStatus.ACTIVE)
 
     async def save_profile(self, *args, **kwargs) -> None:
         return None
@@ -85,8 +96,6 @@ def link_client(monkeypatch: pytest.MonkeyPatch):
     app = create_app(_settings(), start_runtime=False)
     repository = Members(77)
     manager = FakeManager()
-    from app.webapp.link_tracker import LinkAuthTracker
-
     tracker = LinkAuthTracker()
     app.state.repository = repository
     app.state.link = WebAppLinkService(repository, manager, tracker)
@@ -105,6 +114,59 @@ def test_auth_status_unlinked(link_client) -> None:
     body = response.json()
     assert body["linked"] is False
     assert body["step"] == "IDLE"
+
+
+async def test_chat_list_reports_startup_while_history_is_imported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setattr("app.webapp.auth.validate_init_data", _validate_at_fixed_time)
+    settings = _settings()
+    app = create_app(settings, start_runtime=False)
+    repository = Members(77)
+    tracker = LinkAuthTracker()
+    importing = asyncio.Event()
+    finish_import = asyncio.Event()
+
+    async def catch_up(*args) -> None:
+        importing.set()
+        await finish_import.wait()
+
+    bridge = SimpleNamespace(catch_up=catch_up)
+    manager = MaxManager(repository, settings, bridge, None, tracker)
+    run = AccountRun(
+        account_id=1,
+        user_id=1,
+        telegram_id=77,
+        phone="+79991234567",
+        client=SimpleNamespace(me=None),
+        task=None,
+        lock=asyncio.Lock(),
+        ready=asyncio.Event(),
+        announce_link=False,
+        code_provider=None,
+        password_provider=None,
+    )
+    manager._runs[run.account_id] = run
+    app.state.repository = repository
+    app.state.link = WebAppLinkService(repository, manager, tracker)
+    app.state.webapp = MiniAppService(repository, manager, bridge, None, MediaCache(str(tmp_path)))
+    headers = {"X-Telegram-Init-Data": _signed(77)}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        starting = asyncio.create_task(manager._on_started(run, run.client))
+        try:
+            await asyncio.wait_for(importing.wait(), timeout=1)
+            status = await client.get("/api/auth/max/status", headers=headers)
+            assert status.json()["linked"] is True
+            pending = await client.get("/api/chats?fresh=1", headers=headers)
+            assert pending.status_code == 503
+            assert pending.json() == {"detail": "max_starting"}
+        finally:
+            finish_import.set()
+            await starting
+
+        ready = await client.get("/api/chats?fresh=1", headers=headers)
+        assert ready.status_code == 200
+        assert ready.json()["chats"] == []
 
 
 def test_start_and_submit_code(link_client) -> None:

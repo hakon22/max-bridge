@@ -127,6 +127,7 @@ export const App = () => {
   const openId = useAppSelector(selectOpenChatId);
   const thread = useAppSelector(state => selectThread(state, openId));
   const [phase, setPhase] = useState<'boot' | 'gate' | 'login' | 'ready'>('boot');
+  const [initialChats, setInitialChats] = useState<{ fresh: boolean; } | null>(null);
   const [gate, setGate] = useState('');
   const [query, setQuery] = useState('');
   const [folder, setFolder] = useState('all');
@@ -219,19 +220,7 @@ export const App = () => {
           setPhase('login');
           return;
         }
-        const list = await take(
-          dispatch(bridgeApi.endpoints.getChats.initiate({ fresh: false })),
-        );
-        if (cancel) {
-          return;
-        }
-        dispatch(chatsLoaded(list));
-        setPhase('ready');
-        const startId = chatIdFromStartParam(readStartParam());
-        if (startId) {
-          dispatch(chatOpened(startId));
-          await loadOlder(startId, null);
-        }
+        setInitialChats({ fresh: false });
       } catch (reason) {
         if (cancel) {
           return;
@@ -243,7 +232,55 @@ export const App = () => {
     return () => {
       cancel = true;
     };
-  }, [dispatch, loadOlder]);
+  }, [dispatch]);
+
+  useEffect(() => {
+    if (!initialChats) {
+      return;
+    }
+    let cancelled = false;
+    let retryTimer: number | undefined;
+
+    /** Открывает чаты, когда мост закончит запуск. */
+    const openChats = async () => {
+      try {
+        const list = await take(
+          dispatch(bridgeApi.endpoints.getChats.initiate(initialChats, { forceRefetch: true })),
+        );
+        if (cancelled) {
+          return;
+        }
+        dispatch(chatsLoaded(list));
+        setPhase('ready');
+        const startId = chatIdFromStartParam(readStartParam());
+        if (startId) {
+          dispatch(chatOpened(startId));
+          await loadOlder(startId, null);
+        }
+      } catch (reason) {
+        if (cancelled) {
+          return;
+        }
+        const { status, detail } = toApiError(reason);
+        if (status === 503 && detail === 'max_starting') {
+          retryTimer = window.setTimeout(openChats, 2000);
+          return;
+        }
+        if (status === 409 && detail === 'max_not_linked') {
+          setPhase('login');
+          return;
+        }
+        setGate(gateText(reason));
+        setPhase('gate');
+      }
+    };
+
+    openChats();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(retryTimer);
+    };
+  }, [dispatch, initialChats, loadOlder]);
 
   useEffect(
     () =>
@@ -253,26 +290,12 @@ export const App = () => {
     [],
   );
 
-  /** После входа в MAX подтягивает список чатов в store. */
-  const finishLogin = useCallback(async () => {
-    dispatch(bridgeApi.util.invalidateTags(['Chats', 'MaxAuth']));
-    const list = await take(
-      dispatch(
-        bridgeApi.endpoints.getChats.initiate(
-          { fresh: true },
-          { forceRefetch: true },
-        ),
-      ),
-    );
-    dispatch(chatsLoaded(list));
-    setPhase('ready');
-    setGate('');
-    const startId = chatIdFromStartParam(readStartParam());
-    if (startId) {
-      dispatch(chatOpened(startId));
-      await loadOlder(startId, null);
-    }
-  }, [dispatch, loadOlder]);
+  /** После подтверждения входа переключает форму на загрузку чатов. */
+  const finishLogin = useCallback(() => {
+    dispatch(bridgeApi.util.invalidateTags(['Chats']));
+    setPhase('boot');
+    setInitialChats({ fresh: true });
+  }, [dispatch]);
 
   const refreshList = useCallback(async (force: boolean) => {
     if (previewRef.current) {
@@ -432,7 +455,7 @@ export const App = () => {
   const openChatRow = chats.find(chat => chat.id === openId) ?? null;
 
   if (phase === 'boot') {
-    return <p className="gate">Открываю чаты…</p>;
+    return <p className="gate" role="status">Открываю чаты…</p>;
   }
   if (phase === 'gate') {
     return <p className="gate">{gate}</p>;

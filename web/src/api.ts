@@ -50,6 +50,9 @@ export const gateText = (error: unknown): string => {
   if (parsed.status === 409 && parsed.detail === 'max_not_linked') {
     return 'Войдите в MAX на этом экране.';
   }
+  if (parsed.status === 503 && parsed.detail === 'max_unavailable') {
+    return 'Связь с MAX прервалась. Откройте Mini App снова.';
+  }
   if (parsed.status === 503) {
     return 'Чаты ещё поднимаются. Откройте через минуту.';
   }

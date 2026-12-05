@@ -26,7 +26,7 @@ import type { LinkStatusInterface } from '@/types';
 export const LoginScreen = ({
   onLinked,
 }: {
-  onLinked: () => Promise<void>;
+  onLinked: () => void;
 }) => {
   const [step, setStep] = useState<LoginStepEnum>(LoginStepEnum.PHONE);
   const [phone, setPhone] = useState<string | undefined>();
@@ -89,7 +89,7 @@ export const LoginScreen = ({
           return;
         }
         if (status?.linked) {
-          await onLinked();
+          onLinked();
         }
       } catch (reason) {
         if (!cancel) {
@@ -241,8 +241,11 @@ export const LoginScreen = ({
       }
       if (status.linked) {
         haptic('success');
-        await onLinked();
+        onLinked();
         return;
+      }
+      if (status.verifying) {
+        continue;
       }
       if (status.step === LoginStepEnum.PASSWORD) {
         setStep(LoginStepEnum.PASSWORD);
@@ -254,9 +257,6 @@ export const LoginScreen = ({
           setOtp('');
         }
         return;
-      }
-      if (status.verifying) {
-        continue;
       }
       if (status.step === LoginStepEnum.IDLE && !status.error) {
         return;
