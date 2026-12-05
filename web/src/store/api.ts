@@ -1,9 +1,15 @@
 import { createApi, fakeBaseQuery } from '@reduxjs/toolkit/query/react';
 
 import { ApiError, api } from '@/api';
-import { pageArrived, pageFailed } from '@/store/deskSlice';
+import { deskCleared, pageArrived, pageFailed } from '@/store/deskSlice';
 
-import type { ChatBundleInterface, ChatMessageInterface, ChatSummaryInterface, HistoryPageInterface } from '@/types';
+import type {
+  ChatBundleInterface,
+  ChatMessageInterface,
+  ChatSummaryInterface,
+  HistoryPageInterface,
+  LinkStatusInterface,
+} from '@/types';
 
 /** Ошибка запроса в том виде, в каком её ждёт экран. */
 interface QueryErrorInterface {
@@ -69,10 +75,58 @@ const request = async <T>(
 export const bridgeApi = createApi({
   reducerPath: 'bridgeApi',
   baseQuery: fakeBaseQuery<QueryErrorInterface>(),
+  tagTypes: ['Chats', 'MaxAuth'],
   endpoints: build => ({
     getChats: build.query<ChatBundleInterface, ChatListArgInterface>({
       queryFn: ({ fresh }) =>
         request<ChatBundleInterface>(fresh ? '/api/chats?fresh=1' : '/api/chats'),
+      providesTags: ['Chats'],
+    }),
+    getMaxAuthStatus: build.query<LinkStatusInterface, void>({
+      queryFn: () => request<LinkStatusInterface>('/api/auth/max/status'),
+      providesTags: ['MaxAuth'],
+    }),
+    startMaxAuth: build.mutation<{ step: string; phoneMasked: string | null; }, { phone: string; }>({
+      queryFn: ({ phone }) =>
+        request<{ step: string; phoneMasked: string | null; }>('/api/auth/max/start', {
+          method: 'POST',
+          body: JSON.stringify({ phone }),
+        }),
+      invalidatesTags: ['MaxAuth'],
+    }),
+    submitMaxCode: build.mutation<{ ok: boolean; }, { code: string; }>({
+      queryFn: ({ code }) =>
+        request<{ ok: boolean; }>('/api/auth/max/code', {
+          method: 'POST',
+          body: JSON.stringify({ code }),
+        }),
+      invalidatesTags: ['MaxAuth'],
+    }),
+    submitMaxPassword: build.mutation<{ ok: boolean; }, { password: string; }>({
+      queryFn: ({ password }) =>
+        request<{ ok: boolean; }>('/api/auth/max/password', {
+          method: 'POST',
+          body: JSON.stringify({ password }),
+        }),
+      invalidatesTags: ['MaxAuth'],
+    }),
+    cancelMaxAuth: build.mutation<{ ok: boolean; }, void>({
+      queryFn: () =>
+        request<{ ok: boolean; }>('/api/auth/max/cancel', { method: 'POST' }),
+      invalidatesTags: ['MaxAuth'],
+    }),
+    unlinkMax: build.mutation<{ ok: boolean; }, void>({
+      queryFn: () =>
+        request<{ ok: boolean; }>('/api/auth/max/unlink', { method: 'POST' }),
+      async onQueryStarted(_arg, { dispatch, queryFulfilled }) {
+        try {
+          await queryFulfilled;
+          dispatch(deskCleared());
+          dispatch(bridgeApi.util.invalidateTags(['Chats', 'MaxAuth']));
+        } catch {
+          return;
+        }
+      },
     }),
     getMessages: build.query<HistoryPageInterface, HistoryArgInterface>({
       queryFn: ({ chatId, before }) => {
@@ -147,3 +201,13 @@ function sendBody(arg: SendArgInterface): BodyInit {
   }
   return form;
 }
+
+export const {
+  useGetChatsQuery,
+  useLazyGetMaxAuthStatusQuery,
+  useStartMaxAuthMutation,
+  useSubmitMaxCodeMutation,
+  useSubmitMaxPasswordMutation,
+  useCancelMaxAuthMutation,
+  useUnlinkMaxMutation,
+} = bridgeApi;

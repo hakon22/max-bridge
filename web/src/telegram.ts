@@ -37,6 +37,20 @@ interface TelegramWebAppInterface {
     onClick: (handler: () => void) => void;
     offClick: (handler: () => void) => void;
   };
+  MainButton: {
+    text: string;
+    isVisible: boolean;
+    isActive: boolean;
+    show: () => void;
+    hide: () => void;
+    enable: () => void;
+    disable: () => void;
+    setText: (text: string) => void;
+    onClick: (handler: () => void) => void;
+    offClick: (handler: () => void) => void;
+    showProgress: (leaveActive?: boolean) => void;
+    hideProgress: () => void;
+  };
 }
 
 declare global {
@@ -228,7 +242,7 @@ function writeInsets(name: string, inset: InsetsInterface | undefined): void {
 
 /** Короткий тактильный отклик. Вне Telegram ничего не делает. */
 export function haptic(
-  kind: 'light' | 'medium' | 'success' | 'selection',
+  kind: 'light' | 'medium' | 'success' | 'selection' | 'error',
 ): void {
   const feedback = telegramApp()?.HapticFeedback;
   if (!feedback) {
@@ -238,9 +252,58 @@ export function haptic(
     feedback.selectionChanged();
   } else if (kind === 'success') {
     feedback.notificationOccurred('success');
+  } else if (kind === 'error') {
+    feedback.notificationOccurred('error');
   } else {
     feedback.impactOccurred(kind);
   }
+}
+
+/** Есть ли у WebApp системная MainButton. */
+export function mainButtonAvailable(): boolean {
+  return Boolean(telegramApp()?.MainButton);
+}
+
+/**
+ * Показывает главную кнопку Telegram и вешает обработчик.
+ * Возвращает функцию, которая кнопку прячет.
+ */
+export function bindMainButton(
+  text: string,
+  handler: (() => void) | null,
+  enabled: boolean,
+  loading = false,
+): () => void {
+  const button = telegramApp()?.MainButton;
+  if (!button) {
+    return () => undefined;
+  }
+  if (!handler || !text) {
+    button.hide();
+    button.hideProgress();
+    return () => {
+      button.hide();
+      button.hideProgress();
+    };
+  }
+  button.setText(text);
+  button.onClick(handler);
+  if (loading) {
+    button.showProgress(true);
+  } else {
+    button.hideProgress();
+    if (enabled) {
+      button.enable();
+    } else {
+      button.disable();
+    }
+  }
+  button.show();
+  return () => {
+    button.offClick(handler);
+    button.hide();
+    button.hideProgress();
+  };
 }
 
 /**

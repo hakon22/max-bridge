@@ -127,6 +127,7 @@ class AccountRun:
     announce_link: bool
     code_provider: BotSmsCodeProvider | None
     password_provider: BotPasswordProvider | None
+    sms_meta: object | None = None
     alive: bool = False
     stopping: bool = False
 
@@ -158,9 +159,32 @@ class MaxManager:
         self._events = events
         self._runs: dict[int, AccountRun] = {}
         self._webapp = None
+        self._link_tracker = None
         self._live_seen: deque[tuple[int, int]] = deque(maxlen=200)
         self._tag = "MaxManager"
         install_reply_wire()
+
+    def attach_link_tracker(self, tracker: object) -> None:
+        """Подключает трекер шага входа Mini App.
+
+        Args:
+            tracker: LinkAuthTracker с методом fail.
+        """
+        self._link_tracker = tracker
+
+    def pending_link(self, telegram_id: int) -> AccountRun | None:
+        """Незавершённый вход этого человека.
+
+        Args:
+            telegram_id: Telegram ID.
+
+        Returns:
+            Прогон или None, если входа нет или сессия уже живая.
+        """
+        run = self._find(telegram_id)
+        if run is None or run.alive or run.stopping:
+            return None
+        return run
 
     def attach_webapp(self, webapp: object) -> None:
         """Подключает Mini App. События, которые уже слушаются, начнут туда дублироваться.
@@ -398,6 +422,7 @@ class MaxManager:
         """
         code_provider: BotSmsCodeProvider | None
         password_provider: BotPasswordProvider | None
+        run_holder: list[AccountRun] = []
         if announce_link:
             code_provider = BotSmsCodeProvider()
 
@@ -405,7 +430,19 @@ class MaxManager:
                 await self._events.password_required(telegram_id, hint)
 
             password_provider = BotPasswordProvider(ask_password)
-            auth_flow: SmsAuthFlow = LoggingSmsAuthFlow(code_provider, password_provider)
+
+            def on_start_auth(response: object) -> None:
+                from app.webapp.link_tracker import sms_meta_from_response
+
+                if not run_holder:
+                    return
+                run_holder[0].sms_meta = sms_meta_from_response(response)
+
+            auth_flow: SmsAuthFlow = LoggingSmsAuthFlow(
+                code_provider,
+                password_provider,
+                on_start_auth=on_start_auth,
+            )
         else:
             code_provider = None
             password_provider = None
@@ -444,6 +481,7 @@ class MaxManager:
             password_provider=password_provider,
         )
         self._bind(run)
+        run_holder.append(run)
         run.task = asyncio.create_task(self._run_client(run), name=f"max-{account.id}")
         self._runs[account.id] = run
         if not announce_link:
@@ -667,11 +705,13 @@ class MaxManager:
             if run.task is None:
                 return
             kind = "other"
+            caught: BaseException | None = None
             try:
                 await run.task
             except asyncio.CancelledError:
                 return
             except Exception as error:
+                caught = error
                 kind = login_failure_kind(error)
                 if kind == "timeout":
                     log.warning(
@@ -696,7 +736,7 @@ class MaxManager:
                 return
             self._runs.pop(run.account_id, None)
             try:
-                await self._report_stop(run, kind)
+                await self._report_stop(run, kind, caught=caught if kind == "other" else None)
             except Exception as error:
                 log.error(self._tag, "не смог сообщить о сбое сессии", error)
 
@@ -718,6 +758,23 @@ class MaxManager:
         if delete_account:
             await self._repository.delete_max_account(run.account_id)
 
+    def _note_login_error(self, run: AccountRun, caught: BaseException | None) -> None:
+        """Сохраняет код ошибки для Mini App.
+
+        Args:
+            run: Прогон входа.
+            caught: Исключение PyMax или None.
+        """
+        tracker = self._link_tracker
+        if tracker is None or not run.announce_link:
+            return
+        from app.webapp.link_errors import login_error_detail
+
+        detail = login_error_detail(caught) if caught is not None else "auth_failed"
+        fail = getattr(tracker, "fail", None)
+        if fail is not None:
+            fail(run.telegram_id, detail)
+
     def _find(self, telegram_id: int) -> AccountRun | None:
         """Ищет прогон человека.
 
@@ -732,12 +789,18 @@ class MaxManager:
                 return run
         return None
 
-    async def _report_stop(self, run: AccountRun, kind: str) -> None:
+    async def _report_stop(
+        self,
+        run: AccountRun,
+        kind: str,
+        caught: BaseException | None = None,
+    ) -> None:
         """Пишет человеку, почему клиент остановился, и убирает незавершённый вход.
 
         Args:
             run: Остановившийся прогон.
             kind: timeout, no2fa или other.
+            caught: Исключение клиента, если kind=other.
         """
         if run.alive:
             if kind == "no2fa":
@@ -757,6 +820,7 @@ class MaxManager:
             elif kind == "no2fa":
                 await self._events.two_factor_required(run.telegram_id)
             else:
+                self._note_login_error(run, caught)
                 await self._events.link_failed(run.telegram_id)
             return
         await self._repository.mark_max_account_error(run.account_id, "не удалось войти")
@@ -803,6 +867,23 @@ def _opcode(frame: object) -> int | None:
 class LoggingSmsAuthFlow(SmsAuthFlow):
     """SMS-вход, который пишет в лог ответ на запрос кода без токена."""
 
+    def __init__(
+        self,
+        code_provider,
+        password_provider=None,
+        *,
+        on_start_auth=None,
+    ) -> None:
+        """Сохраняет колбэк с полями AUTH_REQUEST.
+
+        Args:
+            code_provider: Поставщик SMS-кода.
+            password_provider: Поставщик пароля 2FA.
+            on_start_auth: sync (StartAuthResponse) -> None.
+        """
+        super().__init__(code_provider, password_provider)
+        self._on_start_auth = on_start_auth
+
     async def authenticate(self, app):
         """Запрашивает код и логирует поля ответа AUTH_REQUEST.
 
@@ -818,6 +899,8 @@ class LoggingSmsAuthFlow(SmsAuthFlow):
         async def request_code(phone: str):
             response = await original(phone)
             log.info("MaxManager", "ответ MAX на запрос кода", *auth_request_details(response))
+            if self._on_start_auth is not None:
+                self._on_start_auth(response)
             return response
 
         auth.request_code = request_code

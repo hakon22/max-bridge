@@ -17,6 +17,7 @@ from app.crypto import SessionCipher
 from app.database import create_engine, create_session_factory
 from app.delivery import Bridge
 from app.logging import configure_logging, log
+from app.max_runtime.login_events import CompositeLoginEvents
 from app.max_runtime.manager import MaxManager
 from app.media_cache import MediaCache
 from app.migrate import upgrade_database_async
@@ -30,6 +31,8 @@ from app.telegram_setup import (
 )
 from app.tls import install_public_ca
 from app.webapp.hub import Hub
+from app.webapp.link_service import WebAppLinkService
+from app.webapp.link_tracker import LinkAuthTracker
 from app.webapp.service import MiniAppService
 
 install_public_ca()
@@ -54,6 +57,7 @@ def create_app(settings: Settings, *, start_runtime: bool = True) -> FastAPI:
     app.state.polling = None
     app.state.hub = Hub()
     app.state.webapp = None
+    app.state.link = None
     router = APIRouter()
     register_http(router)
     app.include_router(router)
@@ -102,16 +106,20 @@ async def lifespan(app: FastAPI):
                 context.storage = storage
                 context.bot_id = me.id
                 bridge = Bridge(repository, bot, settings, cache)
+                link_tracker = LinkAuthTracker()
+                notifier = UserNotifier(bot, storage, me.id)
                 manager = MaxManager(
                     repository,
                     settings,
                     bridge,
                     cipher,
-                    UserNotifier(bot, storage, me.id),
+                    CompositeLoginEvents(notifier, link_tracker),
                 )
+                manager.attach_link_tracker(link_tracker)
                 webapp = MiniAppService(repository, manager, bridge, app.state.hub, cache)
                 manager.attach_webapp(webapp)
                 app.state.webapp = webapp
+                app.state.link = WebAppLinkService(repository, manager, link_tracker)
                 context.bridge = bridge
                 context.max_manager = manager
                 register_handlers(dispatcher, context)

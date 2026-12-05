@@ -4,6 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 
 import { ApiError, api, gateText, setInitData, toApiError } from '@/api';
 import { flushClientLog } from '@/clientLog';
+import { LoginScreen } from '@/components/LoginScreen';
 import { MediaViewer } from '@/components/MediaViewer';
 import { NewChat } from '@/components/NewChat';
 import { useSocket } from '@/hooks/useSocket';
@@ -124,7 +125,7 @@ export const App = () => {
   const folders = useAppSelector(selectFolders);
   const openId = useAppSelector(selectOpenChatId);
   const thread = useAppSelector(state => selectThread(state, openId));
-  const [phase, setPhase] = useState<'boot' | 'gate' | 'ready'>('boot');
+  const [phase, setPhase] = useState<'boot' | 'gate' | 'login' | 'ready'>('boot');
   const [gate, setGate] = useState('');
   const [query, setQuery] = useState('');
   const [folder, setFolder] = useState('all');
@@ -214,8 +215,7 @@ export const App = () => {
           return;
         }
         if (!session.linked) {
-          setGate('Привяжите MAX командой /link в боте.');
-          setPhase('gate');
+          setPhase('login');
           return;
         }
         const list = await take(
@@ -257,6 +257,27 @@ export const App = () => {
       window.visualViewport?.removeEventListener('scroll', fit);
     };
   }, []);
+
+  /** После входа в MAX подтягивает список чатов в store. */
+  const finishLogin = useCallback(async () => {
+    dispatch(bridgeApi.util.invalidateTags(['Chats', 'MaxAuth']));
+    const list = await take(
+      dispatch(
+        bridgeApi.endpoints.getChats.initiate(
+          { fresh: true },
+          { forceRefetch: true },
+        ),
+      ),
+    );
+    dispatch(chatsLoaded(list));
+    setPhase('ready');
+    setGate('');
+    const startId = chatIdFromStartParam(readStartParam());
+    if (startId) {
+      dispatch(chatOpened(startId));
+      await loadOlder(startId, null);
+    }
+  }, [dispatch, loadOlder]);
 
   const refreshList = useCallback(async (force: boolean) => {
     if (previewRef.current) {
@@ -410,6 +431,16 @@ export const App = () => {
   }
   if (phase === 'gate') {
     return <p className="gate">{gate}</p>;
+  }
+  if (phase === 'login') {
+    return (
+      <ConfigProvider locale={ruRU} theme={antdTheme(colors)}>
+        <LoginScreen
+          colors={colors}
+          onLinked={finishLogin}
+        />
+      </ConfigProvider>
+    );
   }
 
   return (

@@ -80,6 +80,23 @@ const initialState: DeskStateInterface = {
  * @param state - Стол.
  * @param action - Ответ /api/chats.
  */
+/**
+ * Сбрасывает чаты и ленты, когда MAX отвязан.
+ *
+ * @param state - Стол.
+ */
+const applyDeskCleared = (state: DeskStateInterface): void => {
+  chatsAdapter.removeAll(state.chats);
+  messagesAdapter.removeAll(state.messages);
+  state.threads = {};
+  state.folders = [];
+  state.me = null;
+  state.openChatId = null;
+  state.listPreview = {};
+  state.listTime = {};
+  state.listMessageId = {};
+};
+
 const applyChatsLoaded = (
   state: DeskStateInterface,
   action: PayloadAction<ChatBundleInterface>,
@@ -303,6 +320,7 @@ const deskSlice = createSlice({
     messageReconciled: applyMessageReconciled,
     messageDropped: applyMessageDropped,
     socketReceived: applySocketReceived,
+    deskCleared: applyDeskCleared,
   },
 });
 
@@ -318,6 +336,7 @@ export const {
   messageReconciled,
   messageDropped,
   socketReceived,
+  deskCleared,
 } = deskSlice.actions;
 
 export const deskReducer = deskSlice.reducer;

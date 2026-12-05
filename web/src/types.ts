@@ -1,3 +1,17 @@
+import type { LoginStepEnum } from '@/LoginStepEnum';
+
+/** Статус привязки и шаг входа MAX. */
+export interface LinkStatusInterface {
+  linked: boolean;
+  step: LoginStepEnum | 'idle' | 'verifying';
+  phoneMasked: string | null;
+  codeLength: number;
+  resendIn: number;
+  passwordHint: string | null;
+  error: string | null;
+  verifying: boolean;
+}
+
 /** Папка MAX. Пустой chatIds не ограничивает список. */
 export interface FolderInterface {
   id: string;

@@ -47,8 +47,8 @@ export function gateText(error: unknown): string {
   if (parsed.status === 403) {
     return 'Нет доступа.';
   }
-  if (parsed.status === 409) {
-    return 'Привяжите MAX командой /link в боте.';
+  if (parsed.status === 409 && parsed.detail === 'max_not_linked') {
+    return 'Войдите в MAX на этом экране.';
   }
   if (parsed.status === 503) {
     return 'Чаты ещё поднимаются. Откройте через минуту.';
@@ -61,6 +61,45 @@ export function gateText(error: unknown): string {
   }
   return 'Не удалось загрузить чаты.';
 }
+
+/** Текст ошибки входа MAX по коду API. */
+export function linkErrorText(error: unknown): string {
+  if (typeof error === 'string' && LINK_ERRORS[error]) {
+    return LINK_ERRORS[error];
+  }
+  const parsed = toApiError(error);
+  const mapped = LINK_ERRORS[parsed.detail];
+  if (mapped) {
+    return mapped;
+  }
+  if (parsed.status === 503) {
+    return 'Сервис ещё поднимается. Попробуйте через минуту.';
+  }
+  if (parsed.status === 403) {
+    return 'Нет доступа.';
+  }
+  return 'Не получилось войти в MAX.';
+}
+
+const LINK_ERRORS: Record<string, string> = {
+  phone: 'Нужен номер в международном виде.',
+  code_format: 'Код — только цифры, 4–8 знаков.',
+  password_empty: 'Введите пароль.',
+  wrong_code: 'Неверный код. Проверьте SMS и попробуйте снова.',
+  expired_code: 'Время кода истекло. Запросите новый.',
+  wrong_password: 'Неверный пароль. Попробуйте ещё раз.',
+  too_many_attempts: 'Слишком много попыток. Подождите и начните снова.',
+  flood_wait: 'MAX просит подождать перед следующей попыткой.',
+  need_2fa_app:
+    'Включите двухфакторную защиту в официальном приложении MAX и войдите снова.',
+  auth_failed: 'Не получилось войти. Проверьте номер и код.',
+  already_linked: 'MAX уже подключён.',
+  phone_taken: 'Этот номер привязан к другому Telegram.',
+  sms_timeout: 'MAX долго не отправляет SMS. Попробуйте позже.',
+  not_waiting_code: 'Сейчас код не ждут. Начните вход заново.',
+  not_waiting_password: 'Сейчас пароль не ждут. Начните вход заново.',
+  not_linked: 'Аккаунт MAX не привязан.',
+};
 
 /**
  * У ошибки есть числовой код и строка detail.

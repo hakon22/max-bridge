@@ -1,10 +1,8 @@
 import { Button } from 'antd';
 import { useState } from 'react';
-import PhoneInput from 'react-phone-number-input';
-import ru from 'react-phone-number-input/locale/ru.json';
-import 'react-phone-number-input/style.css';
 
 import { ApiError } from '@/api';
+import { PhoneField } from '@/components/PhoneField';
 
 /** Новый диалог по номеру. Адресную книгу Telegram отдать не может. */
 export const NewChat = ({
@@ -48,15 +46,7 @@ export const NewChat = ({
         <h1>Новый чат</h1>
       </header>
       <div className="phone-row">
-        <PhoneInput
-          international
-          addInternationalOption={false}
-          defaultCountry="RU"
-          labels={ru}
-          value={phone}
-          placeholder="Номер телефона"
-          onChange={setPhone}
-        />
+        <PhoneField value={phone} disabled={busy} onChange={setPhone} />
         <Button
           type="primary"
           disabled={busy || !phone}
