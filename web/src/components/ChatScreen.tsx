@@ -4,7 +4,6 @@ import { useCallback, useRef } from 'react';
 import { Avatar } from '@/components/Avatar';
 import { Composer } from '@/components/Composer';
 import { MessageList } from '@/components/MessageList';
-import { backButtonAvailable } from '@/telegram';
 
 import type {
   AttachmentInterface,
@@ -19,7 +18,6 @@ export const ChatScreen = ({
   thread,
   reply,
   busy,
-  onBack,
   onLoadOlder,
   onReply,
   onCancelReply,
@@ -30,7 +28,6 @@ export const ChatScreen = ({
   thread: ThreadInterface | undefined;
   reply: ChatMessageInterface | null;
   busy: boolean;
-  onBack: () => void;
   onLoadOlder: () => void;
   onReply: (message: ChatMessageInterface) => void;
   onCancelReply: () => void;
@@ -41,7 +38,6 @@ export const ChatScreen = ({
     voice: { blob: Blob; durationMs: number; } | null,
   ) => void;
 }) => {
-  const devBack = import.meta.env.DEV && !backButtonAvailable();
   const items = thread?.items ?? [];
   const focusComposer = useRef<() => void>(() => undefined);
   const rememberFocus = useCallback((focus: () => void) => {
@@ -50,11 +46,6 @@ export const ChatScreen = ({
   return (
     <section className="screen chat-screen">
       <header className="topbar chat-head">
-        {devBack ? (
-          <button type="button" className="back" onClick={onBack}>
-            ‹
-          </button>
-        ) : null}
         <Avatar
           title={chat.title}
           chatId={chat.id}

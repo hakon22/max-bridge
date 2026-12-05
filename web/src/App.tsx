@@ -435,10 +435,7 @@ export const App = () => {
   if (phase === 'login') {
     return (
       <ConfigProvider locale={ruRU} theme={antdTheme(colors)}>
-        <LoginScreen
-          colors={colors}
-          onLinked={finishLogin}
-        />
+        <LoginScreen onLinked={finishLogin} />
       </ConfigProvider>
     );
   }
@@ -472,10 +469,6 @@ export const App = () => {
             thread={thread}
             reply={reply}
             busy={busy}
-            onBack={() => {
-              dispatch(chatClosed());
-              setReply(null);
-            }}
             onLoadOlder={() => {
               const oldest = thread?.items[0];
               if (!oldest?.time) {
@@ -500,11 +493,7 @@ export const App = () => {
           </Suspense>
         ) : null}
         {drafting && !openChatRow ? (
-          <NewChat
-            preview={preview}
-            onBack={() => setDrafting(false)}
-            onStart={beginChat}
-          />
+          <NewChat preview={preview} onStart={beginChat} />
         ) : null}
         {viewer ? (
           <MediaViewer attachment={viewer} onClose={() => setViewer(null)} />
