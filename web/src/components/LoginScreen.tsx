@@ -2,6 +2,7 @@ import { Input, Spin } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 
 import { linkErrorText } from '@/api';
+import { scheduleLoginBottomProbe } from '@/bottomProbe';
 import { PhoneField } from '@/components/PhoneField';
 import { resendSecondsLeft } from '@/format';
 import { LoginStepEnum } from '@/LoginStepEnum';
@@ -109,7 +110,10 @@ export const LoginScreen = ({
   useEffect(() => {
     hideSecondaryButton();
     syncTelegramBottomChrome();
-  }, [step]);
+    if (!booting) {
+      scheduleLoginBottomProbe(step);
+    }
+  }, [step, booting]);
 
   useEffect(() => {
     if (step !== LoginStepEnum.CODE && step !== LoginStepEnum.PASSWORD) {

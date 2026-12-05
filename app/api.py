@@ -164,13 +164,20 @@ async def client_log(body: ClientLogBody, request: Request) -> Response:
         )
     except WebAppAuthError as error:
         raise HTTPException(status_code=error.status, detail=error.detail) from error
-    lines = []
+    probe_lines: list[str] = []
+    fault_lines: list[str] = []
     for raw in body.lines[:24]:
         text = " ".join(str(raw).split())[:180]
-        if text:
-            lines.append(text)
-    if lines:
-        log.warning("MiniApp", "сбой страницы", f"user={viewer.telegram_id}", *lines)
+        if not text:
+            continue
+        if text.startswith("bottom-probe"):
+            probe_lines.append(text)
+        else:
+            fault_lines.append(text)
+    if probe_lines:
+        log.info("MiniApp", "bottom-probe", f"user={viewer.telegram_id}", *probe_lines)
+    if fault_lines:
+        log.warning("MiniApp", "сбой страницы", f"user={viewer.telegram_id}", *fault_lines)
     return Response(status_code=204)
 
 
