@@ -29,6 +29,15 @@ class Members:
         del user_id
         return None
 
+    async def save_profile(self, *args, **kwargs) -> None:
+        return None
+
+    async def take_pending_invite(self, username_lower: str):  # noqa: ARG002
+        return None
+
+    async def allow_user(self, telegram_id: int):  # noqa: ARG002
+        return None
+
 
 class FakeManager:
     """Подмена MaxManager для маршрутов входа."""

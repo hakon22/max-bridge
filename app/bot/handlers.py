@@ -22,6 +22,7 @@ from app.logging import log
 from app.max_runtime.manager import LinkFailure
 from app.models import MaxAccountStatus, UserRole
 from app.phone import is_sms_code, mask_phone, normalize_phone
+from app.telegram_username import WhitelistTargetKind, parse_whitelist_target
 
 
 async def forget_secret_message(message: Message) -> None:
@@ -256,7 +257,7 @@ class PrivateHandlers:
         await message.answer("Белый список:", reply_markup=whitelist_keyboard())
 
     async def allow(self, message: Message, command: CommandObject, access: AccessDecision) -> None:
-        """Добавляет Telegram ID аргументом команды.
+        """Добавляет Telegram ID или @username.
 
         Args:
             message: Команда /allow.
@@ -266,15 +267,16 @@ class PrivateHandlers:
         if access != AccessDecision.ADMIN:
             await message.answer("Команда только для администратора.")
             return
-        telegram_id = _parse_telegram_id(command.args or "")
-        if telegram_id is None:
-            await message.answer("Нужен числовой Telegram ID: /allow 123456789")
+        target = parse_whitelist_target(command.args or "")
+        if target.kind == WhitelistTargetKind.INVALID:
+            await message.answer(
+                "Нужен Telegram ID или username: /allow 123456789 или /allow @name"
+            )
             return
-        await self._context.repository.allow_user(telegram_id)
-        await message.answer(f"{telegram_id} добавлен в белый список.")
+        await self._allow_target(message, target)
 
     async def deny(self, message: Message, command: CommandObject, access: AccessDecision) -> None:
-        """Убирает Telegram ID.
+        """Убирает Telegram ID, @username или отложенное приглашение.
 
         Args:
             message: Команда /deny.
@@ -284,13 +286,11 @@ class PrivateHandlers:
         if access != AccessDecision.ADMIN:
             await message.answer("Команда только для администратора.")
             return
-        telegram_id = _parse_telegram_id(command.args or "")
-        if telegram_id is None:
-            await message.answer("Нужен числовой Telegram ID: /deny 123456789")
+        target = parse_whitelist_target(command.args or "")
+        if target.kind == WhitelistTargetKind.INVALID:
+            await message.answer("Нужен Telegram ID или username: /deny 123456789 или /deny @name")
             return
-        if not await self._deny(message, telegram_id):
-            return
-        await message.answer(f"{telegram_id} больше не пускает бот.")
+        await self._deny_target(message, target)
 
     async def on_phone(self, message: Message, state: FSMContext) -> None:
         """Принимает номер и просит MAX отправить SMS.
@@ -376,13 +376,12 @@ class PrivateHandlers:
         if access != AccessDecision.ADMIN:
             await state.clear()
             return
-        telegram_id = _parse_telegram_id(message.text or "")
-        if telegram_id is None:
-            await message.answer("Нужно число, Telegram ID.")
+        target = parse_whitelist_target(message.text or "")
+        if target.kind == WhitelistTargetKind.INVALID:
+            await message.answer("Нужен Telegram ID или @username, 5–32 символа: a-z, 0-9, _")
             return
-        await self._context.repository.allow_user(telegram_id)
+        await self._allow_target(message, target)
         await state.clear()
-        await message.answer(f"{telegram_id} добавлен.")
 
     async def on_remove_id(
         self,
@@ -400,14 +399,13 @@ class PrivateHandlers:
         if access != AccessDecision.ADMIN:
             await state.clear()
             return
-        telegram_id = _parse_telegram_id(message.text or "")
-        if telegram_id is None:
-            await message.answer("Нужно число, Telegram ID.")
+        target = parse_whitelist_target(message.text or "")
+        if target.kind == WhitelistTargetKind.INVALID:
+            await message.answer("Нужен Telegram ID или @username, 5–32 символа: a-z, 0-9, _")
             return
-        if not await self._deny(message, telegram_id):
+        if not await self._deny_target(message, target):
             return
         await state.clear()
-        await message.answer(f"{telegram_id} убран из белого списка.")
 
     async def on_whitelist_action(
         self,
@@ -428,10 +426,14 @@ class PrivateHandlers:
         data = query.data or ""
         if data == "whitelist:add":
             await state.set_state(WhitelistStates.adding)
-            await query.message.answer("Пришлите Telegram ID числом.")  # type: ignore[union-attr]
+            await query.message.answer(
+                "Пришлите Telegram ID числом или @username."  # type: ignore[union-attr]
+            )
         elif data == "whitelist:remove":
             await state.set_state(WhitelistStates.removing)
-            await query.message.answer("Пришлите Telegram ID, который надо убрать.")  # type: ignore[union-attr]
+            await query.message.answer(
+                "Пришлите Telegram ID или @username, кого убрать."  # type: ignore[union-attr]
+            )
         elif data == "whitelist:list":
             await query.message.answer(await self._whitelist_text())  # type: ignore[union-attr]
         await query.answer()
@@ -558,6 +560,69 @@ class PrivateHandlers:
             username = f" @{user.username}" if user.username else ""
             lines.append(f"{user.telegram_id}{username} — {mark}")
         return "\n".join(lines)
+
+    async def _allow_target(self, message: Message, target) -> None:
+        """Добавляет в белый список по id или username.
+
+        Args:
+            message: Куда ответить.
+            target: Разобранный аргумент.
+        """
+        repository = self._context.repository
+        if target.kind == WhitelistTargetKind.TELEGRAM_ID:
+            assert target.telegram_id is not None
+            user = await repository.allow_user(target.telegram_id)
+            await message.answer(f"{user.telegram_id} добавлен в белый список.")
+            return
+
+        assert target.username_lower is not None
+        key = target.username_lower
+        known = await repository.get_user_by_username_lower(key)
+        if known is not None and known.deleted is None:
+            await message.answer(f"@{key} ({known.telegram_id}) уже в белом списке.")
+            return
+        if known is not None:
+            user = await repository.allow_user(known.telegram_id)
+            await repository.delete_pending_invite(key)
+            await message.answer(f"@{key} ({user.telegram_id}) добавлен в белый список.")
+            return
+
+        if message.from_user is None:
+            return
+        await repository.upsert_pending_invite(key, message.from_user.id)
+        await message.answer(f"Когда @{key} нажмёт /start, доступ откроется автоматически.")
+
+    async def _deny_target(self, message: Message, target) -> bool:
+        """Убирает доступ по id или username.
+
+        Args:
+            message: Куда ответить.
+            target: Разобранный аргумент.
+
+        Returns:
+            True, если что-то убрали.
+        """
+        repository = self._context.repository
+        if target.kind == WhitelistTargetKind.TELEGRAM_ID:
+            assert target.telegram_id is not None
+            if not await self._deny(message, target.telegram_id):
+                return False
+            await message.answer(f"{target.telegram_id} больше не пускает бот.")
+            return True
+
+        assert target.username_lower is not None
+        key = target.username_lower
+        known = await repository.get_user_by_username_lower(key)
+        if known is not None and known.deleted is None:
+            if not await self._deny(message, known.telegram_id):
+                return False
+            await message.answer(f"@{key} ({known.telegram_id}) больше не пускает бот.")
+            return True
+        if await repository.delete_pending_invite(key):
+            await message.answer(f"Отложенное приглашение @{key} снято.")
+            return True
+        await message.answer(f"Нет @{key} в белом списке и нет отложенного приглашения.")
+        return False
 
     async def _deny(self, message: Message, telegram_id: int) -> bool:
         """Убирает id, кроме администратора из настроек.
@@ -844,24 +909,6 @@ class GroupHandlers:
         if message.from_user is None:
             return None
         return await self._context.repository.get_user_by_telegram_id(message.from_user.id)
-
-
-def _parse_telegram_id(raw_value: str) -> int | None:
-    """Достаёт положительный Telegram ID из текста.
-
-    Args:
-        raw_value: Аргумент команды или сообщение.
-
-    Returns:
-        Число или None.
-    """
-    text = raw_value.strip()
-    if not text.isdigit():
-        return None
-    value = int(text)
-    if value <= 0:
-        return None
-    return value
 
 
 def _is_service(message: Message) -> bool:

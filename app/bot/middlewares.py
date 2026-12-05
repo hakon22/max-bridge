@@ -7,6 +7,7 @@ from aiogram.types import TelegramObject, User
 
 from app.access import AccessDecision, decide_access
 from app.context import AppContext
+from app.whitelist_invites import claim_pending_invite, notify_pending_invite_fulfilled
 
 
 class WhitelistMiddleware(BaseMiddleware):
@@ -41,6 +42,21 @@ class WhitelistMiddleware(BaseMiddleware):
             return await handler(event, data)
 
         member = await self._context.repository.is_active_member(user.id)
+        claim = None
+        if not member:
+            claim = await claim_pending_invite(
+                self._context.repository,
+                telegram_id=user.id,
+                username=user.username,
+            )
+            if claim is not None:
+                member = True
+                await notify_pending_invite_fulfilled(
+                    self._context.bot,
+                    user_telegram_id=user.id,
+                    user_username=user.username,
+                    invite=claim.invite,
+                )
         decision = decide_access(
             user.id,
             self._context.settings.telegram_admin_id,

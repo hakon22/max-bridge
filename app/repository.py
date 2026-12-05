@@ -12,9 +12,11 @@ from app.models import (
     MaxChat,
     MessageDirection,
     MessageLink,
+    PendingInvite,
     TelegramUser,
     UserRole,
 )
+from app.telegram_username import storage_username
 
 
 class PhoneAlreadyLinkedError(Exception):
@@ -108,7 +110,8 @@ class Repository:
             Актуальная строка.
         """
         now = datetime.now(UTC)
-        display_name = _display_name(first_name, last_name, username)
+        stored_username, username_lower = storage_username(username)
+        display_name = _display_name(first_name, last_name, stored_username)
         async with self._sessions() as session:
             result = await session.execute(
                 select(TelegramUser).where(TelegramUser.telegram_id == telegram_id)
@@ -117,7 +120,8 @@ class Repository:
             if user is None:
                 user = TelegramUser(
                     telegram_id=telegram_id,
-                    username=username,
+                    username=stored_username,
+                    username_lower=username_lower,
                     first_name=first_name,
                     last_name=last_name,
                     display_name=display_name,
@@ -126,7 +130,8 @@ class Repository:
                 )
                 session.add(user)
             else:
-                user.username = username
+                user.username = stored_username
+                user.username_lower = username_lower
                 user.first_name = first_name
                 user.last_name = last_name
                 user.display_name = display_name
@@ -157,6 +162,125 @@ class Repository:
                 user.deleted = None
                 user.updated = now
             await session.commit()
+
+    async def get_user_by_username_lower(self, username_lower: str) -> TelegramUser | None:
+        """Ищет строку по username без учёта регистра.
+
+        Args:
+            username_lower: Уже нормализованный username.
+
+        Returns:
+            Последняя строка с таким username или None.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(TelegramUser)
+                .where(TelegramUser.username_lower == username_lower)
+                .order_by(TelegramUser.id.desc())
+                .limit(1)
+            )
+            return _detach(session, result.scalar_one_or_none())
+
+    async def get_active_user_by_username_lower(self, username_lower: str) -> TelegramUser | None:
+        """Живая строка белого списка с таким username.
+
+        Args:
+            username_lower: Нормализованный username.
+
+        Returns:
+            Пользователь без deleted или None.
+        """
+        user = await self.get_user_by_username_lower(username_lower)
+        if user is None or user.deleted is not None:
+            return None
+        return user
+
+    async def upsert_pending_invite(
+        self,
+        username_lower: str,
+        invited_by_telegram_id: int,
+    ) -> PendingInvite:
+        """Создаёт или обновляет отложенное приглашение.
+
+        Args:
+            username_lower: Кого ждём.
+            invited_by_telegram_id: Кто пригласил.
+
+        Returns:
+            Строка pending_invite.
+        """
+        now = datetime.now(UTC)
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(PendingInvite).where(PendingInvite.username_lower == username_lower)
+            )
+            invite = result.scalar_one_or_none()
+            if invite is None:
+                invite = PendingInvite(
+                    username_lower=username_lower,
+                    invited_by_telegram_id=invited_by_telegram_id,
+                )
+                session.add(invite)
+            else:
+                invite.invited_by_telegram_id = invited_by_telegram_id
+                invite.created = now
+            await session.commit()
+            return _detach(session, invite)
+
+    async def get_pending_invite(self, username_lower: str) -> PendingInvite | None:
+        """Читает отложенное приглашение.
+
+        Args:
+            username_lower: Ключ.
+
+        Returns:
+            Строка или None.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(PendingInvite).where(PendingInvite.username_lower == username_lower)
+            )
+            return _detach(session, result.scalar_one_or_none())
+
+    async def take_pending_invite(self, username_lower: str) -> PendingInvite | None:
+        """Забирает приглашение, чтобы его нельзя было применить дважды.
+
+        Args:
+            username_lower: Ключ.
+
+        Returns:
+            Удалённая строка или None.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(PendingInvite).where(PendingInvite.username_lower == username_lower)
+            )
+            invite = result.scalar_one_or_none()
+            if invite is None:
+                return None
+            await session.delete(invite)
+            await session.commit()
+            return _detach(session, invite)
+
+    async def delete_pending_invite(self, username_lower: str) -> bool:
+        """Удаляет ожидание по username.
+
+        Args:
+            username_lower: Ключ.
+
+        Returns:
+            True, если строка была.
+        """
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(PendingInvite).where(PendingInvite.username_lower == username_lower)
+            )
+            invite = result.scalar_one_or_none()
+            if invite is None:
+                return False
+            await session.delete(invite)
+            await session.commit()
+            return True
 
     async def allow_user(self, telegram_id: int) -> TelegramUser:
         """Добавляет Telegram ID в белый список или возвращает ранее удалённого.

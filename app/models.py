@@ -100,6 +100,7 @@ class TelegramUser(Base):
     deleted: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False)
     username: Mapped[str | None] = mapped_column(String, nullable=True)
+    username_lower: Mapped[str | None] = mapped_column(String, nullable=True)
     display_name: Mapped[str | None] = mapped_column(String, nullable=True)
     first_name: Mapped[str | None] = mapped_column(String, nullable=True)
     last_name: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -110,6 +111,26 @@ class TelegramUser(Base):
     )
     forum_chat_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PendingInvite(Base):
+    """Ожидание первого /start от человека с нужным username."""
+
+    __tablename__ = "pending_invite"
+    __table_args__ = (
+        UniqueConstraint("username_lower", name="pending_invite__username_uidx"),
+        Index("pending_invite__username_lower_idx", "username_lower"),
+        {"schema": "bridge"},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username_lower: Mapped[str] = mapped_column(String, nullable=False)
+    invited_by_telegram_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
 
 
 class MaxAccount(Base):

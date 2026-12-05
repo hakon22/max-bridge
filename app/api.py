@@ -10,8 +10,9 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from app.access import AccessDecision, decide_access
-from app.init_data import InitDataError, validate_init_data
+from app.init_data import InitDataError, TelegramWebAppUser, validate_init_data
 from app.logging import log
+from app.repository import Repository
 from app.webapp.auth import (
     WebAppAuthError,
     account_is_linked,
@@ -19,6 +20,7 @@ from app.webapp.auth import (
     viewer_from_init_data,
 )
 from app.webapp.routes import register_webapp
+from app.whitelist_invites import claim_pending_invite, notify_pending_invite_fulfilled
 
 
 class InitDataBody(BaseModel):
@@ -104,9 +106,24 @@ async def webapp_session(body: InitDataBody, request: Request) -> JSONResponse:
     if repository is None:
         raise HTTPException(status_code=503, detail="not ready")
     member = await repository.is_active_member(user.id)
+    if not member:
+        claim = await claim_pending_invite(
+            repository,
+            telegram_id=user.id,
+            username=user.username,
+        )
+        if claim is not None:
+            member = True
+            await notify_pending_invite_fulfilled(
+                request.app.state.context.bot if request.app.state.context else None,
+                user_telegram_id=user.id,
+                user_username=user.username,
+                invite=claim.invite,
+            )
     decision = decide_access(user.id, settings.telegram_admin_id, member)
     if decision == AccessDecision.IGNORED:
         raise HTTPException(status_code=403, detail="forbidden")
+    await _touch_webapp_profile(repository, user, as_admin=decision == AccessDecision.ADMIN)
     linked = await account_is_linked(repository, user.id)
     response = JSONResponse(
         {
@@ -185,10 +202,26 @@ async def webapp_socket(websocket: WebSocket) -> None:
         await websocket.close(code=1013)
         return
     member = await repository.is_active_member(user.id)
+    if not member:
+        claim = await claim_pending_invite(
+            repository,
+            telegram_id=user.id,
+            username=user.username,
+        )
+        if claim is not None:
+            member = True
+            context = websocket.app.state.context
+            await notify_pending_invite_fulfilled(
+                context.bot if context is not None else None,
+                user_telegram_id=user.id,
+                user_username=user.username,
+                invite=claim.invite,
+            )
     decision = decide_access(user.id, settings.telegram_admin_id, member)
     if decision == AccessDecision.IGNORED:
         await websocket.close(code=4403)
         return
+    await _touch_webapp_profile(repository, user, as_admin=decision == AccessDecision.ADMIN)
     hub = getattr(websocket.app.state, "hub", None)
     if hub is not None:
         await hub.add(user.id, websocket)
@@ -222,3 +255,25 @@ async def _first_init_data(websocket: WebSocket) -> str:
         return ""
     value = payload.get("initData") if isinstance(payload, dict) else None
     return value.strip() if isinstance(value, str) else ""
+
+
+async def _touch_webapp_profile(
+    repository: Repository,
+    user: TelegramWebAppUser,
+    *,
+    as_admin: bool,
+) -> None:
+    """Запоминает username при входе в Mini App.
+
+    Args:
+        repository: Репозиторий.
+        user: Профиль из initData.
+        as_admin: Нужна ли роль ADMIN в строке.
+    """
+    await repository.save_profile(
+        user.id,
+        user.username,
+        user.first_name,
+        user.last_name,
+        as_admin=as_admin,
+    )
