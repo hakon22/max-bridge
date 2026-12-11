@@ -28,12 +28,14 @@ from app.telegram_setup import (
     TelegramStartup,
     http_bind_host,
     prepare_telegram_startup,
+    proxy_url,
 )
 from app.tls import install_public_ca
 from app.webapp.hub import Hub
 from app.webapp.link_service import WebAppLinkService
 from app.webapp.link_tracker import LinkAuthTracker
 from app.webapp.service import MiniAppService
+from app.webapp.telegram_sdk import TelegramWebAppScript
 
 install_public_ca()
 
@@ -58,6 +60,7 @@ def create_app(settings: Settings, *, start_runtime: bool = True) -> FastAPI:
     app.state.hub = Hub()
     app.state.webapp = None
     app.state.link = None
+    app.state.telegram_sdk = TelegramWebAppScript(settings.telegram_sdk_cache_dir)
     router = APIRouter()
     register_http(router)
     app.include_router(router)
@@ -91,6 +94,11 @@ async def lifespan(app: FastAPI):
     bot: Bot | None = None
     webapp: MiniAppService | None = None
     cache = MediaCache(settings.media_cache_dir)
+    sdk = app.state.telegram_sdk
+    sdk.load_cached()
+    sdk_refresh = asyncio.create_task(
+        sdk.refresh(proxy_url(settings.proxy_user, settings.proxy_pass, settings.proxy_host))
+    )
 
     try:
         if settings.telegram_bot_token.strip():
@@ -133,6 +141,9 @@ async def lifespan(app: FastAPI):
         _log_http(settings)
         yield
     finally:
+        sdk_refresh.cancel()
+        with suppress(asyncio.CancelledError):
+            await sdk_refresh
         polling = app.state.polling
         if polling is not None:
             polling.cancel()

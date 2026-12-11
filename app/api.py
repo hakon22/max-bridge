@@ -44,6 +44,12 @@ def register_http(api_router: APIRouter) -> None:
     api_router.add_api_route("/api/health", health, methods=["GET"])
     api_router.add_api_route("/api/telegram/webhook", telegram_webhook, methods=["POST"])
     api_router.add_api_route("/api/telegram/webapp/session", webapp_session, methods=["POST"])
+    api_router.add_api_route(
+        "/api/telegram/webapp/telegram-web-app.js",
+        telegram_webapp_script,
+        methods=["GET"],
+        include_in_schema=False,
+    )
     api_router.add_api_route("/api/client-log", client_log, methods=["POST"])
     api_router.add_api_websocket_route("/api/ws", webapp_socket)
     register_webapp(api_router)
@@ -56,6 +62,24 @@ async def health() -> dict[str, str]:
         Короткий JSON.
     """
     return {"status": "ok"}
+
+
+async def telegram_webapp_script(request: Request) -> Response:
+    """Отдаёт WebView локальную копию SDK с проверкой браузерного кэша."""
+    asset = request.app.state.telegram_sdk.asset
+    headers = {
+        "Cache-Control": "no-cache",
+        "ETag": asset.etag,
+        "X-Content-Type-Options": "nosniff",
+    }
+    etags = request.headers.getlist("if-none-match")
+    if any(
+        tag.strip().removeprefix("W/") in {"*", asset.etag}
+        for value in etags
+        for tag in value.split(",")
+    ):
+        return Response(status_code=304, headers=headers)
+    return Response(asset.content, media_type="text/javascript", headers=headers)
 
 
 async def telegram_webhook(request: Request) -> Response:

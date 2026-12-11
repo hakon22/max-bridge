@@ -7,7 +7,10 @@ services:
     image: ${DOCKER_USERNAME}/max-bridge:latest
     network_mode: host
     env_file: .env
+    environment:
+      TELEGRAM_SDK_CACHE_DIR: /var/lib/max-bridge/telegram-sdk
     volumes:
+      - telegram-sdk:/var/lib/max-bridge/telegram-sdk
       - /srv/logs:/srv/logs
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
@@ -18,3 +21,6 @@ services:
     ports:
       - "3021:80"
     restart: unless-stopped
+
+volumes:
+  telegram-sdk:

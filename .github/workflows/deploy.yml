@@ -114,6 +114,13 @@ jobs:
             docker pull ${{ secrets.DOCKER_USERNAME }}/max-bridge-web:latest
             export DOCKER_USERNAME='${{ secrets.DOCKER_USERNAME }}'
             docker compose -f docker-compose.prod.yml up -d
+            sdk_response=$(curl --fail --silent --show-error --retry 30 --retry-connrefused \
+              --retry-max-time 120 --max-time 5 --output /dev/null --write-out '%{http_code} %{content_type}' \
+              https://max.am-projects.ru/api/telegram/webapp/telegram-web-app.js)
+            case "$sdk_response" in
+              "200 text/javascript"*) ;;
+              *) printf '%s\n' "Unexpected Mini App SDK response: $sdk_response" >&2; exit 1 ;;
+            esac
             rm -rf /var/www/max.am-projects.ru/web
             mkdir -p /var/www/max.am-projects.ru/web
             cid=$(docker create ${{ secrets.DOCKER_USERNAME }}/max-bridge-web:latest)
