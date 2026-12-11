@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 import pytest
 from fastapi.testclient import TestClient
@@ -168,6 +169,45 @@ async def test_chat_list_reports_startup_while_history_is_imported(
         ready = await client.get("/api/chats?fresh=1", headers=headers)
         assert ready.status_code == 200
         assert ready.json()["chats"] == []
+
+
+@pytest.mark.parametrize("first_delivery_fails", [False, True])
+async def test_link_confirmation_retries_only_after_failed_delivery(
+    first_delivery_fails: bool,
+) -> None:
+    repository = SimpleNamespace(
+        activate_max_account=AsyncMock(),
+        get_user_by_id=AsyncMock(return_value=SimpleNamespace(forum_chat_id=None)),
+    )
+    bridge = SimpleNamespace(catch_up=AsyncMock())
+    events = SimpleNamespace(link_succeeded=AsyncMock())
+    if first_delivery_fails:
+        events.link_succeeded.side_effect = [OSError("Telegram недоступен"), None]
+    manager = MaxManager(repository, _settings(), bridge, None, events)
+    run = AccountRun(
+        account_id=1,
+        user_id=1,
+        telegram_id=77,
+        phone="+79991234567",
+        client=SimpleNamespace(me=None),
+        task=None,
+        lock=asyncio.Lock(),
+        ready=asyncio.Event(),
+        announce_link=True,
+        code_provider=None,
+        password_provider=None,
+    )
+
+    await manager._on_started(run, run.client)
+    assert run.announce_link is first_delivery_fails
+
+    await manager._on_started(run, run.client)
+    assert run.announce_link is False
+    expected_attempts = 2 if first_delivery_fails else 1
+    notification = call(run.telegram_id, run.phone, False)
+    assert events.link_succeeded.await_args_list == [notification] * expected_attempts
+    assert bridge.catch_up.await_count == 2
+    assert repository.activate_max_account.await_count == 2
 
 
 def test_start_and_submit_code(link_client) -> None:

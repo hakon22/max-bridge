@@ -668,6 +668,8 @@ class MaxManager:
                     await self._events.link_succeeded(run.telegram_id, run.phone, forum_bound)
                 except Exception as error:
                     log.error(self._tag, "не смог сообщить об успешном входе", error)
+                else:
+                    run.announce_link = False
         except Exception as error:
             log.error(self._tag, "вход в MAX сорвался после соединения", error)
             raise
