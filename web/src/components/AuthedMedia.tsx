@@ -5,6 +5,7 @@ import { VoiceNote } from '@/components/VoiceNote';
 import { durationLabel } from '@/format';
 import { mediaMissed, rememberMediaMiss, useVisibleMedia } from '@/hooks/useAuthedBlob';
 import { useInView } from '@/hooks/useInView';
+import { frameBounds, frameRatio } from '@/mediaFrame';
 
 const LottiePlayer = lazy(() =>
   import('lottie-react').then(module => ({ default: module.Lottie })),
@@ -49,20 +50,6 @@ const loadLottie = (path: string): Promise<object | null> => {
   return request;
 };
 
-/**
- * Соотношение сторон, чтобы пустая рамка не схлопывалась, когда файл вне экрана.
- *
- * @param width - Ширина из сообщения.
- * @param height - Высота из сообщения.
- * @returns Строка для aspect-ratio или пусто.
- */
-const frameRatio = (width: number | null, height: number | null): string => {
-  if (!width || !height) {
-    return '';
-  }
-  return `${width} / ${height}`;
-};
-
 /** Картинка, ролик, стикер или голосовое. Файл грузится, только когда пузырь на экране. */
 export const AuthedMedia = ({
   path,
@@ -102,26 +89,45 @@ export const AuthedMedia = ({
     );
   }
   return (
-    <Picture path={path} ratio={frameRatio(width, height)} onOpen={onOpen} />
+    <Picture
+      path={path}
+      width={width}
+      height={height}
+      onOpen={onOpen}
+    />
   );
 };
 
 /** Фото. Нажатие открывает просмотр. Вне экрана адрес снимается. */
 const Picture = ({
   path,
-  ratio,
+  width,
+  height,
   onOpen,
 }: {
   path: string;
-  ratio: string;
+  width: number | null;
+  height: number | null;
   onOpen: () => void;
 }) => {
   const media = useVisibleMedia(path);
+  const bounds = frameBounds(width, height);
+  const ratio = frameRatio(width, height);
+  const slotStyle = bounds
+    ? { width: `${bounds.width}px`, height: `${bounds.height}px` }
+    : ratio
+      ? {
+        aspectRatio: ratio,
+        minWidth: '96px',
+        maxWidth: '100%',
+        maxHeight: '320px',
+      }
+      : { minWidth: '96px', minHeight: '96px' };
   return (
     <span
       ref={media.ref}
       className="media-slot"
-      style={ratio ? { aspectRatio: ratio } : undefined}
+      style={slotStyle}
     >
       {media.src ? (
         <img
@@ -129,6 +135,8 @@ const Picture = ({
           src={media.src}
           alt=""
           decoding="async"
+          width={bounds?.width}
+          height={bounds?.height}
           onClick={onOpen}
           onError={media.failed}
         />

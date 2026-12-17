@@ -455,16 +455,15 @@ button {
 }
 
 .tg-media {
-  width: min(280px, 80%);
+  width: fit-content;
   max-width: min(280px, 80%);
 }
 
 .tg-media .ant-bubble-body,
 .tg-media .shell-media,
-.tg-media .media-frame,
-.tg-media .bubble-media,
-.tg-media .video-card {
-  width: 100%;
+.tg-media .media-frame {
+  width: auto;
+  max-width: 100%;
 }
 
 .bubble-body {
@@ -644,34 +643,39 @@ button {
 .bubble-media,
 .sticker {
   display: block;
+  width: auto;
+  height: auto;
   max-width: 100%;
   max-height: 320px;
   border-radius: 10px;
 }
 
 .shell-media {
-  flex: 1 1 auto;
-  width: 100%;
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 100%;
   padding: 0 !important;
   min-height: 0 !important;
   overflow: hidden;
   box-sizing: border-box;
 }
 
-.shell-media .bubble-media,
-.shell-media .video-card {
-  width: 100%;
-  max-width: 100%;
+.shell-media .bubble-media {
+  width: auto;
   height: auto;
+  max-width: 100%;
   border-radius: 0;
   object-fit: contain;
+  vertical-align: top;
 }
 
 .shell-media .video-card {
-  width: 100%;
+  width: 260px;
+  max-width: 100%;
   aspect-ratio: 16 / 10;
   height: auto;
   min-height: 0;
+  border-radius: 0;
 }
 
 .media-frame,
@@ -679,7 +683,9 @@ button {
   position: relative;
   display: block;
   line-height: 0;
-  width: 100%;
+  width: fit-content;
+  max-width: 100%;
+  max-height: 320px;
 }
 
 .sticker-slot {
