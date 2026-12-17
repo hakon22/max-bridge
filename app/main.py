@@ -1,5 +1,7 @@
 """Точка входа. Один процесс: миграции, бот, клиенты MAX и HTTP."""
 
+import app.webapp.pymax_compat  # noqa: F401
+
 import asyncio
 from contextlib import asynccontextmanager, suppress
 
