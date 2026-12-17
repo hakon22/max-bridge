@@ -1,5 +1,7 @@
 """Жизненный цикл клиентов MAX: вход по SMS, подъём сессии после рестарта, остановка."""
 
+import app.webapp.pymax_compat  # noqa: F401
+
 import asyncio
 import contextlib
 from collections import deque
