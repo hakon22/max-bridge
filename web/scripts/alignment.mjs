@@ -157,6 +157,16 @@ try {
           `${label} медиа ${row.imageWidth.toFixed(0)}px в пузыре ${row.width.toFixed(0)}px`,
         );
       }
+      if (
+        row.kind === 'photo' &&
+        row.imageWidth !== null &&
+        row.imageHeight !== null &&
+        Math.abs(row.height - row.imageHeight) > 16
+      ) {
+        failures.push(
+          `${label} пузырь ${row.height.toFixed(0)}px выше картинки ${row.imageHeight.toFixed(0)}px`,
+        );
+      }
       if (row.imageRight !== null && (row.imageRight > 1 || row.imageLeft < -1)) {
         failures.push(
           `${label} медиа вылезает: left ${row.imageLeft.toFixed(1)} right ${row.imageRight.toFixed(1)}`,

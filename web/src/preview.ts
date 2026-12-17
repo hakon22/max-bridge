@@ -168,6 +168,20 @@ export const previewMessages = (chatId: string): ChatMessageInterface[] => {
     }),
     previewLine('8', false, '', [previewAttachment('photo')]),
     previewLine('9', true, '', [previewAttachment('photo')]),
+    previewLine('18', false, '', [
+      {
+        ...previewAttachment('photo'),
+        width: 1080,
+        height: 1920,
+      },
+    ]),
+    previewLine('19', true, 'Привет! Согласовал!', [
+      {
+        ...previewAttachment('photo'),
+        width: 1080,
+        height: 1920,
+      },
+    ]),
     previewLine('10', false, '', [previewAttachment('video')]),
     previewLine('11', true, '', [previewAttachment('video')]),
     previewLine('12', false, '', [previewAttachment('sticker')]),
