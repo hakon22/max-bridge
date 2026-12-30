@@ -112,6 +112,7 @@ const previewLine = (
   text: string,
   attachments: ChatMessageInterface['attachments'] = [],
   reply: ChatMessageInterface['reply'] = null,
+  forward: ChatMessageInterface['forward'] = null,
   senderId: string | null = own ? '1' : '4',
 ): ChatMessageInterface => ({
   id,
@@ -124,6 +125,7 @@ const previewLine = (
   read: own ? true : null,
   edited: false,
   reply,
+  forward,
   attachments,
 });
 
@@ -146,6 +148,7 @@ export const previewMessages = (chatId: string): ChatMessageInterface[] => {
         read: true,
         edited: false,
         reply: null,
+        forward: null,
         attachments: [],
       },
     ];

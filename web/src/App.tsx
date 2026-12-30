@@ -646,6 +646,7 @@ const pendingMessage = (
           reply.attachments[0] ? reply.attachments[0].kind : null,
         )
       : null,
+    forward: null,
     attachments: [],
   };
 };

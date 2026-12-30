@@ -1,6 +1,6 @@
 import { createEntityAdapter, createSelector, createSlice } from '@reduxjs/toolkit';
 
-import { fillReply } from '@/replyGesture';
+import { mergeLiveMessage } from '@/replyGesture';
 
 import type {
   ChatBundleInterface,
@@ -472,7 +472,7 @@ const acceptMessage = (
   }
   const existing = state.messages.entities[message.id];
   if (existing) {
-    messagesAdapter.upsertOne(state.messages, fillReply(existing, message));
+    messagesAdapter.upsertOne(state.messages, mergeLiveMessage(existing, message));
     return;
   }
   if (!message.id.startsWith('pending:')) {
@@ -502,7 +502,7 @@ const keepMessage = (
   const existing = state.messages.entities[message.id];
   messagesAdapter.upsertOne(
     state.messages,
-    existing ? fillReply(existing, message) : message,
+    existing ? mergeLiveMessage(existing, message) : message,
   );
 };
 
