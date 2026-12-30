@@ -131,6 +131,24 @@ class Desk:
         self.read = (chat_id, message_id)
         return {"ok": True}
 
+    async def reactions_catalog(self, telegram_id: int, chat_id: int) -> dict:
+        del telegram_id
+        self.reactions_chat = chat_id
+        return {"emoji": ["👍", "❤️"]}
+
+    async def set_reaction(
+        self,
+        telegram_id: int,
+        chat_id: int,
+        message_id: int,
+        emoji: str | None,
+        *,
+        current_mine: str | None = None,
+    ) -> dict:
+        del telegram_id
+        self.reaction_set = (chat_id, message_id, emoji, current_mine)
+        return {"reactions": {"chips": [{"emoji": emoji or "👍", "count": 1}], "mine": emoji}}
+
     async def open_avatar(self, telegram_id: int, kind: str, entity_id: int):
         if telegram_id != 77 or kind != "chat" or entity_id != 9 or self.avatar is None:
             return None
@@ -179,6 +197,26 @@ def test_stranger_is_forbidden_and_each_user_sees_only_his_chats(
     assert other.status_code == 403
     assert stranger.status_code == 403
     assert desk.seen == [77]
+
+
+def test_reactions_routes_use_signed_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    desk = Desk()
+    app = _app(monkeypatch, {77}, desk)
+    with TestClient(app) as client:
+        allowed = client.get(
+            "/api/chats/9/reactions/allowed",
+            headers={"X-Telegram-Init-Data": _signed(77)},
+        )
+        toggle = client.post(
+            "/api/chats/9/messages/4/reactions",
+            headers={"X-Telegram-Init-Data": _signed(77)},
+            json={"emoji": "👍", "currentMine": None},
+        )
+    assert allowed.status_code == 200
+    assert allowed.json()["emoji"] == ["👍", "❤️"]
+    assert desk.reactions_chat == 9
+    assert toggle.status_code == 200
+    assert desk.reaction_set == (9, 4, "👍", None)
 
 
 def test_send_uses_the_signed_user_not_a_body_field(monkeypatch: pytest.MonkeyPatch) -> None:

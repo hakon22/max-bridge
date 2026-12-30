@@ -1,5 +1,6 @@
 import { createEntityAdapter, createSelector, createSlice } from '@reduxjs/toolkit';
 
+import { emptyReactions } from '@/reactions';
 import { mergeLiveMessage } from '@/replyGesture';
 
 import type {
@@ -7,6 +8,7 @@ import type {
   ChatMessageInterface,
   ChatSummaryInterface,
   LiveEvent,
+  MessageReactionsInterface,
   PeerPresenceInterface,
   ThreadInterface,
 } from '@/types';
@@ -34,6 +36,12 @@ interface ReconcilePayloadInterface {
 /** Какое сообщение убрать из ленты. */
 interface DropPayloadInterface {
   messageId: string;
+}
+
+/** Локальное или серверное обновление реакций. */
+interface ReactionPatchPayloadInterface {
+  messageId: string;
+  reactions: MessageReactionsInterface;
 }
 
 /** Чаты, сообщения и открытый чат. Один источник для списка и ленты. */
@@ -316,7 +324,41 @@ const applySocketReceived = (
       seenMs: event.seenMs,
       hidden: event.hidden,
     };
+    return;
   }
+  if (event.type === 'reaction') {
+    if (event.messageId === null || event.messageId === undefined) {
+      return;
+    }
+    const row = state.messages.entities[event.messageId];
+    if (!row) {
+      return;
+    }
+    messagesAdapter.updateOne(state.messages, {
+      id: event.messageId,
+      changes: { reactions: event.reactions },
+    });
+  }
+};
+
+/**
+ * Меняет реакции одного сообщения без остальной ленты.
+ *
+ * @param state - Стол.
+ * @param action - id и новые счётчики.
+ */
+const applyMessageReactionsPatched = (
+  state: DeskStateInterface,
+  action: PayloadAction<ReactionPatchPayloadInterface>,
+): void => {
+  const row = state.messages.entities[action.payload.messageId];
+  if (!row) {
+    return;
+  }
+  messagesAdapter.updateOne(state.messages, {
+    id: action.payload.messageId,
+    changes: { reactions: action.payload.reactions },
+  });
 };
 
 /**
@@ -346,6 +388,7 @@ const deskSlice = createSlice({
     messageAccepted: applyMessageAccepted,
     messageReconciled: applyMessageReconciled,
     messageDropped: applyMessageDropped,
+    messageReactionsPatched: applyMessageReactionsPatched,
     socketReceived: applySocketReceived,
     peerPresenceUpdated: applyPeerPresenceUpdated,
     deskCleared: applyDeskCleared,
@@ -363,6 +406,7 @@ export const {
   messageAccepted,
   messageReconciled,
   messageDropped,
+  messageReactionsPatched,
   socketReceived,
   peerPresenceUpdated,
   deskCleared,
@@ -466,6 +510,7 @@ const acceptMessage = (
   state: DeskStateInterface,
   message: ChatMessageInterface,
 ): void => {
+  message = normalizeMessage(message);
   const chatId = message.chatId;
   if (chatId === null || chatId === undefined || chatId === '') {
     return;
@@ -495,10 +540,24 @@ const acceptMessage = (
  * @param state - Стол.
  * @param message - Копия с тем же id.
  */
+/**
+ * Подставляет пустые реакции, если бэкенд их не прислал.
+ *
+ * @param message - Строка ленты.
+ * @returns Копия с reactions.
+ */
+const normalizeMessage = (message: ChatMessageInterface): ChatMessageInterface => {
+  if (message.reactions) {
+    return message;
+  }
+  return { ...message, reactions: emptyReactions() };
+};
+
 const keepMessage = (
   state: DeskStateInterface,
   message: ChatMessageInterface,
 ): void => {
+  message = normalizeMessage(message);
   const existing = state.messages.entities[message.id];
   messagesAdapter.upsertOne(
     state.messages,

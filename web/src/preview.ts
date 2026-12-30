@@ -1,3 +1,5 @@
+import { emptyReactions } from '@/reactions';
+
 import type {
   ChatBundleInterface,
   ChatMessageInterface,
@@ -127,6 +129,7 @@ const previewLine = (
   reply,
   forward,
   attachments,
+  reactions: emptyReactions(),
 });
 
 /** Лента всех видов сообщений, входящие и исходящие, для проверки вёрстки. */
@@ -150,6 +153,7 @@ export const previewMessages = (chatId: string): ChatMessageInterface[] => {
         reply: null,
         forward: null,
         attachments: [],
+        reactions: emptyReactions(),
       },
     ];
   }

@@ -82,6 +82,18 @@ export interface ReplyQuoteInterface {
   senderName: string | null;
 }
 
+/** Один счётчик реакции под пузырём. */
+export interface ReactionChipInterface {
+  emoji: string;
+  count: number;
+}
+
+/** Реакции на сообщении. */
+export interface MessageReactionsInterface {
+  chips: ReactionChipInterface[];
+  mine: string | null;
+}
+
 /** Один уровень пересланного сообщения. nested — вложенная пересылка. */
 export interface ForwardBlockInterface {
   sourceName: string | null;
@@ -110,6 +122,7 @@ export interface ChatMessageInterface {
   forward: ForwardBlockInterface | null;
   attachments: AttachmentInterface[];
   keyboard?: KeyButtonInterface[][];
+  reactions: MessageReactionsInterface;
 }
 
 /** Контакт MAX для нового чата. */
@@ -168,4 +181,10 @@ export type LiveEvent =
       online: boolean;
       seenMs: number | null;
       hidden: boolean;
+    }
+  | {
+      type: 'reaction';
+      chatId: string | null;
+      messageId: string | null;
+      reactions: MessageReactionsInterface;
     };

@@ -46,6 +46,11 @@ from app.webapp.present import (
     user_avatar_url,
 )
 from app.webapp.profiles import ProfileRefresher, replace_chat
+from app.webapp.reactions import (
+    allowed_reactions,
+    present_reaction_event,
+    toggle_reaction,
+)
 from app.webapp.sent import SentLog, as_int, touch_last_message
 
 
@@ -294,6 +299,67 @@ class MiniAppService:
             if snapshot is None:
                 raise WebAppError(502, "presence_unavailable")
             return present_presence(chat_id, snapshot)
+
+    async def reactions_catalog(self, telegram_id: int, chat_id: int) -> dict:
+        """Разрешённые emoji для реакций в чате.
+
+        Args:
+            telegram_id: Владелец.
+            chat_id: Чат MAX.
+
+        Returns:
+            Список emoji.
+        """
+        run = self._require(telegram_id)
+        async with run.lock:
+            items = await allowed_reactions(run.client, chat_id)
+        return {"emoji": items}
+
+    async def set_reaction(
+        self,
+        telegram_id: int,
+        chat_id: int,
+        message_id: int,
+        emoji: str | None,
+        *,
+        current_mine: str | None = None,
+    ) -> dict:
+        """Ставит или снимает реакцию на сообщении.
+
+        Args:
+            telegram_id: Кто реагирует.
+            chat_id: Чат.
+            message_id: Сообщение.
+            emoji: Emoji или None для снятия.
+            current_mine: Уже известная своя реакция.
+
+        Returns:
+            reactions в том же виде, что в сообщении.
+
+        Raises:
+            WebAppError: Клиент не смог применить реакцию.
+        """
+        run = self._require(telegram_id)
+        async with run.lock:
+            body = await toggle_reaction(
+                run.client,
+                chat_id,
+                message_id,
+                emoji,
+                current_mine=current_mine,
+            )
+        if body is None:
+            raise WebAppError(502, "reaction_failed")
+        await self._hub.publish(
+            run.telegram_id,
+            {
+                "type": "reaction",
+                "chatId": json_id(chat_id),
+                "messageId": json_id(message_id),
+                "reactions": body,
+            },
+        )
+        return {"reactions": body}
 
     async def send(
         self,
@@ -705,6 +771,20 @@ class MiniAppService:
                 "mark": _safe_int(getattr(event, "mark", None)),
                 "unread": bool(getattr(event, "set_as_unread", False)),
             },
+        )
+
+    async def on_reaction_update(self, run: object, event: object) -> None:
+        """NOTIF_MSG_REACTIONS_CHANGED / YOU_REACTED: счётчики под сообщением.
+
+        Args:
+            run: Прогон.
+            event: ReactionUpdateEvent.
+        """
+        if self._hub is None:
+            return
+        await self._hub.publish(
+            run.telegram_id,
+            {"type": "reaction", **present_reaction_event(event)},
         )
 
     async def on_chat(self, run: object, client: object, chat: object) -> None:

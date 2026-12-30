@@ -22,6 +22,16 @@ def register_webapp(api_router: APIRouter) -> None:
     api_router.add_api_route("/api/chats/{chat_id}/messages", chat_messages, methods=["GET"])
     api_router.add_api_route("/api/chats/{chat_id}/messages", post_message, methods=["POST"])
     api_router.add_api_route("/api/chats/{chat_id}/read", mark_read, methods=["POST"])
+    api_router.add_api_route(
+        "/api/chats/{chat_id}/reactions/allowed",
+        reactions_allowed,
+        methods=["GET"],
+    )
+    api_router.add_api_route(
+        "/api/chats/{chat_id}/messages/{message_id}/reactions",
+        post_reaction,
+        methods=["POST"],
+    )
     api_router.add_api_route("/api/avatars/{kind}/{entity_id}", avatar, methods=["GET"])
     api_router.add_api_route("/api/media/{chat_id}/{message_id}/{index}", media, methods=["GET"])
     api_router.add_api_route("/api/auth/max/status", max_auth_status, methods=["GET"])
@@ -263,6 +273,54 @@ async def post_message(chat_id: int, request: Request) -> dict:
             files,
             voice,
             duration,
+        )
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def reactions_allowed(chat_id: int, request: Request) -> dict:
+    """Список emoji, которые MAX разрешает в этом чате.
+
+    Args:
+        chat_id: Чат MAX.
+        request: initData.
+
+    Returns:
+        emoji.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    try:
+        return await service.reactions_catalog(viewer.telegram_id, chat_id)
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def post_reaction(chat_id: int, message_id: int, request: Request) -> dict:
+    """Ставит или снимает реакцию на сообщении.
+
+    Args:
+        chat_id: Чат MAX.
+        message_id: Сообщение.
+        request: JSON с emoji.
+
+    Returns:
+        reactions.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    body = await request.json()
+    raw = body.get("emoji")
+    emoji = None if raw is None else str(raw)
+    mine = body.get("currentMine")
+    current_mine = None if mine is None else str(mine)
+    try:
+        return await service.set_reaction(
+            viewer.telegram_id,
+            chat_id,
+            message_id,
+            emoji,
+            current_mine=current_mine,
         )
     except WebAppError as error:
         raise _http(error) from error

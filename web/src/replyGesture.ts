@@ -1,3 +1,5 @@
+import type { MessageReactionsInterface } from '@/types';
+
 /** Порог, после которого жест считается ответом, в пикселях. */
 export const SWIPE_REPLY_PX = 56;
 
@@ -9,6 +11,12 @@ export const SWIPE_SLOP_PX = 8;
 
 /** Два касания ближе этого интервала — тоже ответ. */
 export const DOUBLE_TAP_MS = 280;
+
+/** Долгое нажатие открывает меню реакций, не ответ. */
+export const LONG_PRESS_MS = 450;
+
+/** Сдвиг отменяет долгое нажатие. */
+export const LONG_PRESS_CANCEL_PX = 10;
 
 /** Цитата, которую Mini App показывает над полем и в пузыре. */
 export interface QuoteInterface {
@@ -197,7 +205,26 @@ export const fillForward = <T extends { forward: unknown; }>(
  * @param incoming - Обновление с сервера.
  * @returns Объединённое сообщение.
  */
-export const mergeLiveMessage = <T extends { reply: unknown; forward: unknown; }>(
+/**
+ * Оставляет счётчики, если в обновлении их нет.
+ *
+ * @param current - Сообщение в ленте.
+ * @param incoming - Обновление с сервера.
+ * @returns Объединённое сообщение.
+ */
+export const fillReactions = <T extends { reactions?: MessageReactionsInterface; }>(
   current: T,
   incoming: T,
-): T => fillForward(fillReply(current, incoming), incoming);
+): T => {
+  if (incoming.reactions === undefined || incoming.reactions === null) {
+    return current;
+  }
+  return { ...current, reactions: incoming.reactions };
+};
+
+export const mergeLiveMessage = <
+  T extends { reply: unknown; forward: unknown; reactions?: MessageReactionsInterface; },
+>(
+  current: T,
+  incoming: T,
+): T => fillReactions(fillForward(fillReply(current, incoming), incoming), incoming);

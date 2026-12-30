@@ -523,6 +523,10 @@ class MaxManager:
             del started
             await self._guard(run, lambda: self._tell_webapp("on_presence", run, event))
 
+        async def on_reaction(event, started: Client) -> None:
+            del started
+            await self._guard(run, lambda: self._tell_webapp("on_reaction_update", run, event))
+
         async def on_raw(frame, started: Client) -> None:
             log_inbound_reply(frame)
             notice = message_from_notice(frame)
@@ -548,6 +552,7 @@ class MaxManager:
         client.on_message_read()(on_read)
         client.on_chat_update()(on_chat)
         client.on_presence()(on_presence)
+        client.on_reaction_update()(on_reaction)
         client.on_raw()(on_raw)
 
     def _remember_live(self, message: object) -> None:
