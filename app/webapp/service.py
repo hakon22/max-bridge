@@ -28,7 +28,7 @@ from app.phone import normalize_phone
 from app.voice import looks_like_ogg
 from app.webapp.auth import account_is_linked
 from app.webapp.cache import cached_download, sniff_media_type
-from app.webapp.media import attachment_source, avatar_source
+from app.webapp.media import attachment_source, attachment_source_forward, avatar_source
 from app.webapp.presence import (
     affected_dialogs,
     dialog_peer_id,
@@ -39,6 +39,7 @@ from app.webapp.presence import (
 from app.webapp.present import (
     _message_time,
     _version,
+    forward_sender_ids,
     json_id,
     present_chat,
     present_message,
@@ -257,8 +258,10 @@ class MiniAppService:
                     f"chat={chat_id}",
                     f"added={len(extra)}",
                 )
+            merged = [*history, *extra]
+            await self._ensure_forward_senders(run.client, merged)
             items = []
-            for message in [*history, *extra]:
+            for message in merged:
                 if getattr(message, "chat_id", None) is None:
                     try:
                         message.chat_id = chat_id
@@ -584,6 +587,8 @@ class MiniAppService:
         message_id: int,
         index: int,
         role: str,
+        *,
+        forward_depth: int | None = None,
     ) -> Path | None:
         """Локальная копия вложения. Сообщение каждый раз берётся из MAX.
 
@@ -593,6 +598,7 @@ class MiniAppService:
             message_id: Сообщение.
             index: Номер вложения.
             role: file, poster или lottie.
+            forward_depth: Уровень вложенной пересылки или None.
 
         Returns:
             Файл или None.
@@ -607,12 +613,30 @@ class MiniAppService:
                     message.chat_id = chat_id
                 except Exception:
                     pass
-            url = await attachment_source(run.client, message, index, role)
+            if forward_depth is not None:
+                url = await attachment_source_forward(
+                    run.client,
+                    message,
+                    forward_depth,
+                    index,
+                    role,
+                )
+            else:
+                url = await attachment_source(run.client, message, index, role)
+                if url is None:
+                    url = await attachment_source_forward(
+                        run.client,
+                        message,
+                        0,
+                        index,
+                        role,
+                    )
         if not url:
             return None
+        forward_tag = f":f{forward_depth}" if forward_depth is not None else ""
         return await cached_download(
             self._cache.directory,
-            f"media:{chat_id}:{message_id}:{index}:{role}:{url}",
+            f"media:{chat_id}:{message_id}:{index}:{role}{forward_tag}:{url}",
             url,
             lottie=role == "lottie",
         )
@@ -894,6 +918,53 @@ class MiniAppService:
                     return name
         return ""
 
+    async def _ensure_forward_senders(self, client: object, messages: list) -> None:
+        """Подгружает авторов пересылок, которых нет в contacts.
+
+        Args:
+            client: Клиент MAX.
+            messages: Страница или одно live-сообщение.
+        """
+        getter = getattr(client, "get_users", None)
+        if getter is None:
+            return
+        known: set[int] = set()
+        for user in getattr(client, "contacts", None) or []:
+            if user is not None:
+                user_id = getattr(user, "id", None)
+                if isinstance(user_id, int):
+                    known.add(user_id)
+        me = _own_id(client)
+        if isinstance(me, int):
+            known.add(me)
+        missing: set[int] = set()
+        for message in messages:
+            for sender_id in forward_sender_ids(message):
+                if sender_id not in known:
+                    missing.add(sender_id)
+        if not missing:
+            return
+        try:
+            users = await getter(list(missing))
+        except Exception as error:
+            log.warning(self._tag, "авторов пересылки не прочитал", error)
+            return
+        contacts = getattr(client, "contacts", None)
+        if contacts is None:
+            return
+        for user in users or []:
+            if user is None:
+                continue
+            user_id = getattr(user, "id", None)
+            if not isinstance(user_id, int) or user_id in known:
+                continue
+            try:
+                contacts.append(user)
+            except (AttributeError, TypeError) as error:
+                log.warning(self._tag, "контакты не дополнились", error)
+                return
+            known.add(user_id)
+
     async def _one_message(self, client: object, chat_id: int, message_id: int):
         """Одно сообщение для прокси файла.
 
@@ -981,6 +1052,7 @@ class MiniAppService:
         feed_kind = kind if kind in {"message", "edit"} else "message"
         chat_id = getattr(message, "chat_id", None)
         chat = _find_chat(client, chat_id) if chat_id is not None else None
+        await self._ensure_forward_senders(client, [message])
         try:
             body = present_message(message, client, chat)
         except Exception as error:

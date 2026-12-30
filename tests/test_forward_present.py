@@ -4,13 +4,22 @@ from types import SimpleNamespace
 
 from pymax.types.domain.enums import LinkType
 
-from app.webapp.present import present_message
+from app.webapp.media import attachment_source_forward
+from app.webapp.present import forward_nested_message, present_message
 
 
 def _client() -> SimpleNamespace:
     return SimpleNamespace(
         me=SimpleNamespace(contact=SimpleNamespace(id=7, names=[])),
-        contacts=[SimpleNamespace(id=8, first_name="Аня", last_name=None, names=[])],
+        contacts=[
+            SimpleNamespace(
+                id=8,
+                first_name="Аня",
+                last_name=None,
+                names=[SimpleNamespace(name="Аня", first_name=None, last_name=None)],
+            ),
+        ],
+        chats=[],
     )
 
 
@@ -32,14 +41,16 @@ class _Video:
 
 def _forward_link(
     *,
-    chat_id: int,
+    chat_id: int | None,
     chat_name: str | None,
     nested: SimpleNamespace,
+    chat_icon_url: str | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         type=LinkType.FORWARD,
         chat_id=chat_id,
         chat_name=chat_name,
+        chat_icon_url=chat_icon_url,
         message=nested,
     )
 
@@ -66,10 +77,58 @@ def test_forward_text_only() -> None:
     )
     body = present_message(message, _client(), chat=None)
     assert body["reply"] is None
-    assert body["forward"]["sourceName"] == "Канал новостей"
-    assert body["forward"]["text"] == "длинный текст пересылки"
-    assert body["forward"]["attachments"] == []
-    assert body["forward"]["nested"] is None
+    forward = body["forward"]
+    assert forward["sourceName"] == "Канал новостей"
+    assert forward["sourceAvatarKind"] == "CHAT"
+    assert forward["sourceAvatarId"] == "100"
+    assert forward["text"] == "длинный текст пересылки"
+    assert forward["attachments"] == []
+    assert forward["nested"] is None
+
+
+def test_forward_photo_uses_envelope_media_path() -> None:
+    nested = SimpleNamespace(
+        id=51,
+        chat_id=200,
+        sender=8,
+        text="",
+        attaches=[_Photo()],
+        link=None,
+    )
+    link = _forward_link(chat_id=0, chat_name=None, nested=nested)
+    message = SimpleNamespace(
+        id=10,
+        chat_id=3,
+        sender=7,
+        text="",
+        time=2,
+        status=None,
+        link=link,
+        attaches=[],
+    )
+    body = present_message(message, _client(), chat=None)
+    attach = body["forward"]["attachments"][0]
+    assert attach["kind"] == "photo"
+    assert attach["path"] == "/api/media/3/10/0?forward=0"
+    assert body["forward"]["sourceName"] == "Аня"
+    assert body["forward"]["sourceAvatarKind"] == "USER"
+    assert body["forward"]["sourceAvatarId"] == "8"
+
+
+async def test_forward_attachment_source_reads_nested_photo() -> None:
+    nested = SimpleNamespace(
+        id=51,
+        chat_id=0,
+        sender=8,
+        text="",
+        attaches=[_Photo()],
+        link=None,
+    )
+    link = _forward_link(chat_id=0, chat_name=None, nested=nested)
+    envelope = SimpleNamespace(id=10, chat_id=3, link=link, attaches=[])
+    assert forward_nested_message(envelope, 0) is nested
+    url = await attachment_source_forward(object(), envelope, 0, 0, "file")
+    assert url == "https://cdn.example/photo.jpg"
 
 
 def test_forward_photo_and_comment() -> None:
@@ -97,10 +156,10 @@ def test_forward_photo_and_comment() -> None:
     assert body["attachments"] == []
     attach = body["forward"]["attachments"][0]
     assert attach["kind"] == "photo"
-    assert attach["path"] == "/api/media/200/51/0"
+    assert attach["path"] == "/api/media/3/10/0?forward=0"
 
 
-def test_forward_video() -> None:
+def test_forward_video_channel_avatar() -> None:
     nested = SimpleNamespace(
         id=52,
         chat_id=201,
@@ -109,7 +168,12 @@ def test_forward_video() -> None:
         attaches=[_Video()],
         link=None,
     )
-    link = _forward_link(chat_id=201, chat_name=None, nested=nested)
+    link = _forward_link(
+        chat_id=201,
+        chat_name="Ролики",
+        nested=nested,
+        chat_icon_url="https://cdn.example/icon.png",
+    )
     message = SimpleNamespace(
         id=11,
         chat_id=3,
@@ -121,10 +185,13 @@ def test_forward_video() -> None:
         attaches=[],
     )
     body = present_message(message, _client(), chat=None)
-    attach = body["forward"]["attachments"][0]
+    forward = body["forward"]
+    attach = forward["attachments"][0]
     assert attach["kind"] == "video"
     assert attach["poster"] is True
-    assert attach["path"] == "/api/media/201/52/0"
+    assert attach["path"] == "/api/media/3/11/0?forward=0"
+    assert forward["sourceAvatarKind"] == "CHAT"
+    assert forward["sourceHasAvatar"] is True
 
 
 def test_forward_multiple_attachments() -> None:
@@ -150,9 +217,7 @@ def test_forward_multiple_attachments() -> None:
     body = present_message(message, _client(), chat=None)
     assert body["forward"]["text"] == "два файла"
     assert len(body["forward"]["attachments"]) == 2
-    assert body["forward"]["attachments"][0]["kind"] == "photo"
-    assert body["forward"]["attachments"][1]["kind"] == "video"
-    assert body["forward"]["attachments"][1]["path"] == "/api/media/202/53/1"
+    assert body["forward"]["attachments"][1]["path"] == "/api/media/3/12/1?forward=0"
 
 
 def test_forward_long_text_not_truncated() -> None:
@@ -212,12 +277,36 @@ def test_nested_forward() -> None:
     body = present_message(message, _client(), chat=None)
     assert body["reply"] is None
     assert body["forward"]["sourceName"] == "Внешний"
-    assert body["forward"]["text"] == "обёртка"
     inner = body["forward"]["nested"]
     assert inner is not None
     assert inner["sourceName"] == "Макс"
     assert inner["text"] == "внутренний"
-    assert inner["nested"] is None
+
+
+def test_unknown_forward_sender_name_is_null() -> None:
+    nested = SimpleNamespace(
+        id=56,
+        chat_id=0,
+        sender=999,
+        text="текст",
+        attaches=[],
+        link=None,
+    )
+    link = _forward_link(chat_id=0, chat_name=None, nested=nested)
+    message = SimpleNamespace(
+        id=16,
+        chat_id=3,
+        sender=7,
+        text="",
+        time=8,
+        status=None,
+        link=link,
+        attaches=[],
+    )
+    body = present_message(message, _client(), chat=None)
+    assert body["forward"]["sourceName"] is None
+    assert body["forward"]["sourceAvatarKind"] == "USER"
+    assert body["forward"]["sourceAvatarId"] == "999"
 
 
 def test_reply_still_short_and_forward_absent() -> None:

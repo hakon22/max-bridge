@@ -9,6 +9,7 @@ from app.webapp.cache import http_url
 from app.webapp.present import (
     attachment_kind,
     chat_avatar_url,
+    forward_nested_message,
     sticker_lottie_url,
     user_avatar_url,
 )
@@ -45,6 +46,57 @@ def avatar_source(client: object, kind: str, entity_id: int) -> str | None:
         if me is not None and getattr(me, "id", None) == entity_id:
             return user_avatar_url(me)
     return None
+
+
+async def attachment_source_forward(
+    client: object,
+    envelope: object,
+    forward_depth: int,
+    index: int,
+    role: str,
+) -> str | None:
+    """Ссылка на вложение внутри пересылки в текущем чате.
+
+    Берёт attach из link.message (и вложенных FORWARD), а get_file_by_id и
+    соседние вызовы привязывает к сообщению-обёртке в открытом чате.
+
+    Args:
+        client: Клиент MAX.
+        envelope: Пересланное сообщение в ленте.
+        forward_depth: Сколько уровней FORWARD пройти от корня.
+        index: Индекс во вложениях вложенного сообщения.
+        role: file, poster или lottie.
+
+    Returns:
+        Ссылка или None.
+    """
+    nested = forward_nested_message(envelope, forward_depth)
+    if nested is None:
+        return None
+    attaches = list(getattr(nested, "attaches", None) or [])
+    if index < 0 or index >= len(attaches):
+        return None
+    proxy = _forward_proxy_message(envelope, attaches)
+    return await attachment_source(client, proxy, index, role)
+
+
+def _forward_proxy_message(envelope: object, attaches: list) -> object:
+    """Сообщение для attachment_source: вложения из пересылки, id из обёртки.
+
+    Args:
+        envelope: Сообщение в текущем чате.
+        attaches: Полный список attaches вложенного сообщения.
+
+    Returns:
+        Объект с chat_id, id и attaches.
+    """
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        chat_id=getattr(envelope, "chat_id", None),
+        id=getattr(envelope, "id", None),
+        attaches=attaches,
+    )
 
 
 async def attachment_source(

@@ -340,10 +340,26 @@ async def media(
     """
     if role not in {"file", "poster", "lottie"}:
         raise HTTPException(status_code=400, detail="role")
+    forward_raw = request.query_params.get("forward")
+    forward_depth = None
+    if forward_raw is not None:
+        try:
+            forward_depth = int(forward_raw)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail="forward") from error
+        if forward_depth < 0:
+            raise HTTPException(status_code=400, detail="forward")
     viewer = await _viewer(request)
     service = _service(request)
     try:
-        path = await service.open_media(viewer.telegram_id, chat_id, message_id, index, role)
+        path = await service.open_media(
+            viewer.telegram_id,
+            chat_id,
+            message_id,
+            index,
+            role,
+            forward_depth=forward_depth,
+        )
     except WebAppError as error:
         raise _http(error) from error
     if path is None:

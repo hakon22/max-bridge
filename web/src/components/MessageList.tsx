@@ -5,8 +5,10 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 
 import { fetchAuthedBlob, releaseBlobUrl } from '@/api';
 import { AuthedMedia } from '@/components/AuthedMedia';
+import { EntityAvatar } from '@/components/Avatar';
 import { isBackEdge } from '@/edgeBack';
 import { clockTime, dayLabel } from '@/format';
+import { ForwardAvatarKindEnum } from '@/ForwardAvatarKindEnum';
 import { useThreadScroll } from '@/hooks/useThreadScroll';
 import {
   isDoubleTap,
@@ -639,7 +641,7 @@ const ForwardBlock = ({
   onOpenMedia: (attachment: AttachmentInterface) => void;
 }) => (
   <span className="forward">
-    <span className="forward-header">Переслано от {block.sourceName}</span>
+    <ForwardHeader block={block} />
     <span className="forward-body">
       {block.nested ? (
         <ForwardBlock block={block.nested} onOpenMedia={onOpenMedia} />
@@ -648,7 +650,7 @@ const ForwardBlock = ({
         <span className="forward-media">
           {block.attachments.map((attachment, index) => (
             <AttachmentView
-              key={`${block.sourceName}-${index}`}
+              key={`f-${block.sourceAvatarId ?? 'x'}-${index}`}
               attachment={attachment}
               onOpen={() => onOpenMedia(attachment)}
             />
@@ -659,6 +661,40 @@ const ForwardBlock = ({
     </span>
   </span>
 );
+
+/** Шапка пересылки: круглый аватар и «Переслано от …». */
+const ForwardHeader = ({ block }: { block: ForwardBlockInterface; }) => {
+  const label =
+    block.sourceName !== null && block.sourceName !== ''
+      ? `Переслано от ${block.sourceName}`
+      : 'Переслано';
+  const avatarKind =
+    block.sourceAvatarKind === ForwardAvatarKindEnum.CHAT
+      ? 'chat'
+      : block.sourceAvatarKind === ForwardAvatarKindEnum.USER
+        ? 'user'
+        : null;
+  const avatarId = block.sourceAvatarId;
+  const avatarTitle =
+    block.sourceAvatarTitle !== ''
+      ? block.sourceAvatarTitle
+      : block.sourceName ?? '?';
+  return (
+    <span className="forward-header">
+      {avatarKind !== null && avatarId !== null ? (
+        <EntityAvatar
+          kind={avatarKind}
+          entityId={avatarId}
+          title={avatarTitle}
+          hasAvatar={block.sourceHasAvatar}
+          version={block.sourceAvatarVersion}
+          size={20}
+        />
+      ) : null}
+      <span className="forward-header-copy">{label}</span>
+    </span>
+  );
+};
 
 /** Длинный текст пересылки сворачивается с кнопкой «Читать далее». */
 const CollapsibleText = ({ text }: { text: string; }) => {
