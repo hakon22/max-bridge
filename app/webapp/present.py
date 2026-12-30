@@ -308,10 +308,6 @@ def present_message(message: object, client: object, chat: object | None) -> dic
     own = me is not None and sender_id == me
     forward = _forward(message, client)
     text, visual, keyboard = _message_content(message)
-    if forward is not None:
-        forward_text = str(forward.get("text") or "").strip()
-        if forward_text and text.strip() == forward_text:
-            text = ""
     status = getattr(message, "status", None)
     status_text = str(getattr(status, "value", status) or "").upper()
     return {

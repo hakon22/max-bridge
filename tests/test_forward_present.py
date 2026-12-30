@@ -235,7 +235,7 @@ def test_forward_long_text_not_truncated() -> None:
         id=13,
         chat_id=3,
         sender=7,
-        text=long_text,
+        text="",
         time=5,
         status=None,
         link=link,
@@ -243,7 +243,6 @@ def test_forward_long_text_not_truncated() -> None:
     )
     body = present_message(message, _client(), chat=None)
     assert body["forward"]["text"] == long_text.strip()
-    assert body["text"] == ""
 
 
 def test_nested_forward() -> None:

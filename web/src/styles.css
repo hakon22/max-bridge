@@ -620,7 +620,6 @@ button {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 10;
   overflow: hidden;
-  white-space: normal;
 }
 
 .media-pending.media-error {
