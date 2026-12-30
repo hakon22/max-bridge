@@ -19,6 +19,7 @@ export const useVisibleMedia = (
   ref: RefCallback<HTMLElement>;
   src: string | null;
   failed: () => void;
+  broken: boolean;
 } => {
   const { ref, visible } = useInView<HTMLElement>();
   const [broken, setBroken] = useState(false);
@@ -72,7 +73,8 @@ export const useVisibleMedia = (
         setBroken(true);
       });
   };
-  return { ref, src, failed };
+  const brokenNow = Boolean(path && (broken || missed));
+  return { ref, src, failed, broken: brokenNow };
 };
 
 /**

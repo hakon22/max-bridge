@@ -1,3 +1,4 @@
+import type { ForwardAvatarKindEnum } from '@/ForwardAvatarKindEnum';
 import type { LoginStepEnum } from '@/LoginStepEnum';
 
 /** Статус привязки и шаг входа MAX. */
@@ -83,7 +84,12 @@ export interface ReplyQuoteInterface {
 
 /** Один уровень пересланного сообщения. nested — вложенная пересылка. */
 export interface ForwardBlockInterface {
-  sourceName: string;
+  sourceName: string | null;
+  sourceAvatarKind: ForwardAvatarKindEnum | null;
+  sourceAvatarId: string | null;
+  sourceAvatarTitle: string;
+  sourceHasAvatar: boolean;
+  sourceAvatarVersion: string;
   text: string;
   attachments: AttachmentInterface[];
   nested: ForwardBlockInterface | null;

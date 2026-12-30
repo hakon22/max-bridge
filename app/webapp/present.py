@@ -8,7 +8,14 @@ import re
 from pymax.types.domain.enums import LinkType
 
 from app.catch_up import history_time_millis
-from app.delivery.bridge import _chat_title, _chat_type, _own_id, _peers, _person_name
+from app.delivery.bridge import (
+    _chat_title,
+    _chat_type,
+    _find_chat,
+    _own_id,
+    _peers,
+    _person_name,
+)
 from app.webapp.cache import http_url
 
 _KIND_LABEL = {
@@ -299,7 +306,12 @@ def present_message(message: object, client: object, chat: object | None) -> dic
     except (TypeError, ValueError):
         sender_id = None
     own = me is not None and sender_id == me
+    forward = _forward(message, client)
     text, visual, keyboard = _message_content(message)
+    if forward is not None:
+        forward_text = str(forward.get("text") or "").strip()
+        if forward_text and text.strip() == forward_text:
+            text = ""
     status = getattr(message, "status", None)
     status_text = str(getattr(status, "value", status) or "").upper()
     return {
@@ -313,7 +325,7 @@ def present_message(message: object, client: object, chat: object | None) -> dic
         "read": peer_has_read(chat, message, me) if own else None,
         "edited": status_text == "EDITED",
         "reply": _reply(message, client),
-        "forward": _forward(message, client),
+        "forward": forward,
         "attachments": visual,
         "keyboard": keyboard,
     }
@@ -361,6 +373,9 @@ def _message_content(
     *,
     media_chat_id: int | None = None,
     media_message_id: int | None = None,
+    forward_depth: int | None = None,
+    envelope_chat_id: int | None = None,
+    envelope_message_id: int | None = None,
     with_keyboard: bool = True,
 ) -> tuple[str, list[dict], list[list[dict]]]:
     """Текст, скачиваемые вложения и клавиатура одного сообщения.
@@ -369,6 +384,9 @@ def _message_content(
         message: Сообщение MAX.
         media_chat_id: Чат для пути /api/media, если вложение из пересылки.
         media_message_id: id сообщения для пути /api/media.
+        forward_depth: Уровень вложенной пересылки для ?forward=.
+        envelope_chat_id: Чат обёртки в открытом диалоге.
+        envelope_message_id: id обёртки в открытом диалоге.
         with_keyboard: Не тащить клавиатуру из вложенной пересылки.
 
     Returns:
@@ -404,6 +422,9 @@ def _message_content(
                 kind,
                 media_chat_id=owner_chat,
                 media_message_id=owner_message,
+                forward_depth=forward_depth,
+                envelope_chat_id=envelope_chat_id,
+                envelope_message_id=envelope_message_id,
             )
         )
     text = human_text(str(getattr(message, "text", "") or ""))
@@ -421,6 +442,9 @@ def _present_attach(
     *,
     media_chat_id: int | None = None,
     media_message_id: int | None = None,
+    forward_depth: int | None = None,
+    envelope_chat_id: int | None = None,
+    envelope_message_id: int | None = None,
 ) -> dict:
     """Описание вложения. Сам файл забирается отдельным запросом.
 
@@ -431,19 +455,31 @@ def _present_attach(
         kind: Уже определённый тип.
         media_chat_id: Чат исходника пересылки для прокси.
         media_message_id: id исходного сообщения для прокси.
+        forward_depth: Уровень FORWARD для query forward=.
+        envelope_chat_id: Сообщение в текущем чате.
+        envelope_message_id: id обёртки.
 
     Returns:
         JSON вложения.
     """
-    chat_id = media_chat_id
-    message_id = media_message_id
-    if chat_id is None:
-        chat_id = _int_or_none(getattr(message, "chat_id", None))
-    if message_id is None:
-        message_id = _int_or_none(getattr(message, "id", None))
     path = None
-    if chat_id is not None and message_id is not None:
-        path = f"/api/media/{chat_id}/{message_id}/{index}"
+    if (
+        forward_depth is not None
+        and envelope_chat_id is not None
+        and envelope_message_id is not None
+    ):
+        path = (
+            f"/api/media/{envelope_chat_id}/{envelope_message_id}/{index}?forward={forward_depth}"
+        )
+    else:
+        chat_id = media_chat_id
+        message_id = media_message_id
+        if chat_id is None:
+            chat_id = _int_or_none(getattr(message, "chat_id", None))
+        if message_id is None:
+            message_id = _int_or_none(getattr(message, "id", None))
+        if chat_id is not None and message_id is not None:
+            path = f"/api/media/{chat_id}/{message_id}/{index}"
     duration = _duration_ms(getattr(attach, "duration", None))
     name = getattr(attach, "name", None)
     poster = kind == "video" and http_url(getattr(attach, "thumbnail", None)) is not None
@@ -575,6 +611,58 @@ def _is_forward_link(link: object | None) -> bool:
     return kind == LinkType.FORWARD.value
 
 
+def forward_sender_ids(message: object) -> list[int]:
+    """id отправителей на всех уровнях FORWARD.
+
+    Args:
+        message: Сообщение ленты.
+
+    Returns:
+        Уникальные sender без повторов, порядок не важен.
+    """
+    found: list[int] = []
+    link = getattr(message, "link", None)
+    while _is_forward_link(link):
+        nested = getattr(link, "message", None)
+        if nested is None:
+            break
+        sender_id = _int_or_none(getattr(nested, "sender", None))
+        if sender_id is not None and sender_id not in found:
+            found.append(sender_id)
+        link = getattr(nested, "link", None)
+    return found
+
+
+def forward_nested_message(envelope: object, forward_depth: int) -> object | None:
+    """Вложенное сообщение пересылки на заданной глубине.
+
+    Args:
+        envelope: Сообщение в текущем чате с link.type FORWARD.
+        forward_depth: 0 — link.message, 1 — link.message.link.message и т.д.
+
+    Returns:
+        Сообщение MAX или None.
+    """
+    if forward_depth < 0:
+        return None
+    link = getattr(envelope, "link", None)
+    if not _is_forward_link(link):
+        return None
+    nested = getattr(link, "message", None)
+    if nested is None:
+        return None
+    remaining = forward_depth
+    while remaining > 0:
+        inner = getattr(nested, "link", None)
+        if not _is_forward_link(inner):
+            return None
+        nested = getattr(inner, "message", None)
+        if nested is None:
+            return None
+        remaining -= 1
+    return nested
+
+
 def _forward(message: object, client: object) -> dict | None:
     """Полное содержимое пересылки, в том числе вложенное.
 
@@ -591,10 +679,16 @@ def _forward(message: object, client: object) -> dict | None:
     link = getattr(message, "link", None)
     if not _is_forward_link(link):
         return None
-    return _forward_block(link, client)
+    return _forward_block(link, client, envelope=message, depth=0)
 
 
-def _forward_block(link: object, client: object) -> dict | None:
+def _forward_block(
+    link: object,
+    client: object,
+    *,
+    envelope: object,
+    depth: int,
+) -> dict | None:
     """Один уровень пересланного сообщения.
 
     Args:
@@ -607,36 +701,138 @@ def _forward_block(link: object, client: object) -> dict | None:
     nested = getattr(link, "message", None)
     if nested is None:
         return None
-    media_chat = _int_or_none(getattr(link, "chat_id", None))
-    media_message = _int_or_none(getattr(nested, "id", None))
-    if media_chat is None:
-        media_chat = _int_or_none(getattr(nested, "chat_id", None))
-    if media_message is None:
-        media_message = _int_or_none(getattr(link, "message_id", None))
-    if media_message is None:
-        return None
+    envelope_chat = _int_or_none(getattr(envelope, "chat_id", None))
+    envelope_message = _int_or_none(getattr(envelope, "id", None))
     text, attachments, _keyboard = _message_content(
         nested,
-        media_chat_id=media_chat,
-        media_message_id=media_message,
+        forward_depth=depth,
+        envelope_chat_id=envelope_chat,
+        envelope_message_id=envelope_message,
         with_keyboard=False,
     )
     inner = None
     inner_link = getattr(nested, "link", None)
     if _is_forward_link(inner_link):
-        inner = _forward_block(inner_link, client)
-    named = getattr(link, "chat_name", None)
-    if isinstance(named, str) and named.strip():
-        source = named.strip()
-    else:
-        source = _nested_author(nested, client) or "Сообщение"
+        inner = _forward_block(
+            inner_link,
+            client,
+            envelope=envelope,
+            depth=depth + 1,
+        )
+    source = _forward_source(link, nested, client)
     block: dict = {
-        "sourceName": source,
+        **source,
         "text": text,
         "attachments": attachments,
         "nested": inner,
     }
     return block
+
+
+def _forward_source(link: object, nested: object, client: object) -> dict:
+    """Имя и аватар автора пересылки для шапки, как в Telegram.
+
+    Args:
+        link: ForwardLink.
+        nested: Вложенное сообщение.
+        client: Клиент MAX.
+
+    Returns:
+        Поля sourceName, sourceAvatarKind, sourceAvatarId и т.д.
+    """
+    if _forward_use_chat_avatar(link, client):
+        source_chat_id = _int_or_none(getattr(link, "chat_id", None))
+        named = getattr(link, "chat_name", None)
+        title = None
+        if isinstance(named, str) and named.strip():
+            title = named.strip()
+        elif source_chat_id is not None:
+            source_chat = _find_chat(client, source_chat_id)
+            title = _chat_title(client, source_chat) if source_chat is not None else None
+        title = title or "Канал"
+        icon = http_url(getattr(link, "chat_icon_url", None))
+        has_avatar = False
+        version = ""
+        if icon:
+            has_avatar = True
+            version = _version(icon)
+        elif source_chat_id is not None:
+            source_chat = _find_chat(client, source_chat_id)
+            remote = chat_avatar_url(client, source_chat) if source_chat is not None else None
+            if remote:
+                has_avatar = True
+                version = _version(remote)
+        return {
+            "sourceName": title,
+            "sourceAvatarKind": "CHAT",
+            "sourceAvatarId": json_id(source_chat_id),
+            "sourceAvatarTitle": title,
+            "sourceHasAvatar": has_avatar,
+            "sourceAvatarVersion": version,
+        }
+    sender_id = _int_or_none(getattr(nested, "sender", None))
+    name = _nested_author(nested, client)
+    title = name or ""
+    user = _contact_user(client, sender_id)
+    avatar = user_avatar_url(user) if user is not None else None
+    return {
+        "sourceName": name,
+        "sourceAvatarKind": "USER" if sender_id is not None else None,
+        "sourceAvatarId": json_id(sender_id),
+        "sourceAvatarTitle": title,
+        "sourceHasAvatar": avatar is not None,
+        "sourceAvatarVersion": _version(avatar),
+    }
+
+
+def _forward_use_chat_avatar(link: object, client: object) -> bool:
+    """Шапка пересылки с аватаром канала или группы, а не пользователя.
+
+    Args:
+        link: ForwardLink.
+        client: Клиент с загруженными чатами.
+
+    Returns:
+        True для канала и группы.
+    """
+    source_chat_id = _int_or_none(getattr(link, "chat_id", None))
+    if source_chat_id is None or source_chat_id <= 0:
+        return False
+    source_chat = _find_chat(client, source_chat_id)
+    kind = _chat_type(source_chat) if source_chat is not None else None
+    named = getattr(link, "chat_name", None)
+    has_name = isinstance(named, str) and bool(named.strip())
+    if kind == "DIALOG":
+        return False
+    if kind in {"CHANNEL", "CHAT"}:
+        return True
+    icon = http_url(getattr(link, "chat_icon_url", None))
+    if icon and has_name:
+        return True
+    if has_name and kind is None:
+        return True
+    return False
+
+
+def _contact_user(client: object, user_id: int | None) -> object | None:
+    """Контакт по id, включая свой профиль.
+
+    Args:
+        client: Клиент MAX.
+        user_id: id человека.
+
+    Returns:
+        User PyMax или None.
+    """
+    if user_id is None:
+        return None
+    me = getattr(getattr(client, "me", None), "contact", None)
+    if me is not None and getattr(me, "id", None) == user_id:
+        return me
+    for user in getattr(client, "contacts", None) or []:
+        if user is not None and getattr(user, "id", None) == user_id:
+            return user
+    return None
 
 
 def _reply(message: object, client: object) -> dict | None:
@@ -704,6 +900,33 @@ def _nested_author(nested: object, client: object) -> str | None:
     return _sender_name(client, sender_id)
 
 
+def _display_person_name(user: object) -> str | None:
+    """Имя человека: names, иначе first_name из профиля.
+
+    Args:
+        user: User PyMax или заглушка.
+
+    Returns:
+        Имя или None.
+    """
+    if user is None:
+        return None
+    try:
+        name = _person_name(user)
+    except (AttributeError, TypeError):
+        name = None
+    if name:
+        return name
+    parts = [
+        part
+        for part in (getattr(user, "first_name", None), getattr(user, "last_name", None))
+        if part
+    ]
+    if parts:
+        return " ".join(parts)
+    return None
+
+
 def _sender_name(client: object, sender_id: int | None) -> str | None:
     """Имя отправителя из контактов.
 
@@ -716,10 +939,13 @@ def _sender_name(client: object, sender_id: int | None) -> str | None:
     """
     if sender_id is None:
         return None
-    for user in getattr(client, "contacts", None) or []:
-        if user is not None and getattr(user, "id", None) == sender_id:
-            return _person_name(user)
-    return None
+    user = _contact_user(client, sender_id)
+    if user is None:
+        return None
+    me = _own_id(client)
+    if me is not None and sender_id == me:
+        return _display_person_name(user) or "Вы"
+    return _display_person_name(user)
 
 
 def _message_time(message: object | None) -> int:

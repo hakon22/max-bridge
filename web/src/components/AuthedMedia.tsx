@@ -140,6 +140,8 @@ const Picture = ({
           onClick={onOpen}
           onError={media.failed}
         />
+      ) : media.broken ? (
+        <span className="media-pending media-error">не загрузилось</span>
       ) : (
         <span className="media-pending">загрузка</span>
       )}
