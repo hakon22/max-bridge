@@ -558,6 +558,65 @@ button {
   font-weight: 600;
 }
 
+.forward {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 4px;
+  min-width: 0;
+}
+
+.forward-header {
+  color: var(--button);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.forward-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 0 0 8px;
+  border-left: 2px solid var(--button);
+  min-width: 0;
+}
+
+.forward-media {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.forward-text-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.forward-text-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 10;
+  overflow: hidden;
+}
+
+.forward-expand {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--button);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.shell-media .forward {
+  margin-bottom: 0;
+}
+
 .swipe-row {
   position: relative;
   align-self: stretch;

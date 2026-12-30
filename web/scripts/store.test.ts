@@ -45,6 +45,7 @@ const message = (
   read: null,
   edited: false,
   reply: null,
+  forward: null,
   attachments: [],
 });
 
