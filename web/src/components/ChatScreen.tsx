@@ -6,9 +6,11 @@ import { Avatar } from '@/components/Avatar';
 import { Composer } from '@/components/Composer';
 import { MessageList } from '@/components/MessageList';
 import { chatHeaderStatus, dialogPresenceLabel } from '@/format';
+import { optimisticPick } from '@/reactions';
 import { bridgeApi } from '@/store/api';
-import { selectPeerPresence } from '@/store/deskSlice';
+import { messageReactionsPatched, selectPeerPresence } from '@/store/deskSlice';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
+import { haptic } from '@/telegram';
 
 import type {
   AttachmentInterface,
@@ -65,6 +67,12 @@ export const ChatScreen = ({
   }, []);
   const dispatch = useAppDispatch();
   const presence = useAppSelector(state => selectPeerPresence(state, chat.id));
+  const { data: allowedData } = bridgeApi.useGetAllowedReactionsQuery(
+    { chatId: chat.id },
+    { refetchOnMountOrArgChange: true },
+  );
+  const [setReaction] = bridgeApi.useSetReactionMutation();
+  const allowedReactions = allowedData?.emoji ?? [];
   const [, setPresenceTick] = useState(0);
   useEffect(() => {
     if (chat.type !== 'DIALOG') {
@@ -92,6 +100,46 @@ export const ChatScreen = ({
     chat.type === 'DIALOG'
       ? dialogPresenceLabel(presence, Date.now())
       : chatHeaderStatus(chat);
+
+  /**
+   * Ставит или снимает реакцию с откатом при ошибке API.
+   *
+   * @param message - Строка ленты.
+   * @param emoji - Выбранный emoji.
+   */
+  const pickReaction = useCallback(
+    async (message: ChatMessageInterface, emoji: string): Promise<void> => {
+      const previous = message.reactions;
+      const next = optimisticPick(previous, emoji);
+      dispatch(
+        messageReactionsPatched({ messageId: message.id, reactions: next }),
+      );
+      haptic('selection');
+      try {
+        const result = await setReaction({
+          chatId: chat.id,
+          messageId: message.id,
+          emoji,
+          currentMine: previous.mine,
+        }).unwrap();
+        dispatch(
+          messageReactionsPatched({
+            messageId: message.id,
+            reactions: result.reactions,
+          }),
+        );
+      } catch {
+        dispatch(
+          messageReactionsPatched({
+            messageId: message.id,
+            reactions: previous,
+          }),
+        );
+        haptic('error');
+      }
+    },
+    [chat.id, dispatch, setReaction],
+  );
 
   useEffect(() => {
     const root = screen.current;
@@ -151,12 +199,16 @@ export const ChatScreen = ({
             hasMore={thread.hasMore}
             loading={thread.loading}
             group={chat.type !== 'DIALOG'}
+            allowedReactions={allowedReactions}
             onLoadOlder={onLoadOlder}
             bindJumpDown={bindJumpDown}
             onJumpVisibility={onJumpVisibility}
             onReply={message => {
               onReply(message);
               focusComposer.current();
+            }}
+            onPickReaction={(message, emoji) => {
+              pickReaction(message, emoji).catch(() => undefined);
             }}
             onOpenMedia={(_message, attachment) => onOpenMedia(attachment)}
           />

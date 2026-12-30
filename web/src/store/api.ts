@@ -197,6 +197,28 @@ export const bridgeApi = createApi({
           body: JSON.stringify({ messageId }),
         }),
     }),
+    getAllowedReactions: build.query<{ emoji: string[]; }, { chatId: string; }>({
+      queryFn: ({ chatId }) =>
+        request<{ emoji: string[]; }>(`/api/chats/${chatId}/reactions/allowed`),
+    }),
+    setReaction: build.mutation<
+      { reactions: ChatMessageInterface['reactions']; },
+      {
+        chatId: string;
+        messageId: string;
+        emoji: string;
+        currentMine: string | null;
+      }
+    >({
+      queryFn: ({ chatId, messageId, emoji, currentMine }) =>
+        request<{ reactions: ChatMessageInterface['reactions']; }>(
+          `/api/chats/${chatId}/messages/${messageId}/reactions`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ emoji, currentMine }),
+          },
+        ),
+    }),
     openDialog: build.mutation<{ chat: ChatSummaryInterface; }, OpenArgInterface>({
       queryFn: body =>
         request<{ chat: ChatSummaryInterface; }>('/api/chats/open', {

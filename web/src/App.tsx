@@ -8,6 +8,7 @@ import { LoginScreen } from '@/components/LoginScreen';
 import { MediaViewer } from '@/components/MediaViewer';
 import { NewChat } from '@/components/NewChat';
 import { useSocket } from '@/hooks/useSocket';
+import { emptyReactions } from '@/reactions';
 import { quoteFrom } from '@/replyGesture';
 import { chatIdFromStartParam } from '@/startChat';
 import { store } from '@/store';
@@ -648,6 +649,7 @@ const pendingMessage = (
       : null,
     forward: null,
     attachments: [],
+    reactions: emptyReactions(),
   };
 };
 

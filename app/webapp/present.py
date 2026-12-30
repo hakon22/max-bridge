@@ -17,6 +17,7 @@ from app.delivery.bridge import (
     _person_name,
 )
 from app.webapp.cache import http_url
+from app.webapp.reactions import present_reactions
 
 _KIND_LABEL = {
     "photo": "Фото",
@@ -324,6 +325,7 @@ def present_message(message: object, client: object, chat: object | None) -> dic
         "forward": forward,
         "attachments": visual,
         "keyboard": keyboard,
+        "reactions": present_reactions(getattr(message, "reaction_info", None)),
     }
 
 

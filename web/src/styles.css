@@ -658,6 +658,124 @@ button {
   min-width: 0;
 }
 
+.msg-menu-root {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  pointer-events: none;
+}
+
+.msg-menu-backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: auto;
+}
+
+.msg-menu-panel {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.reaction-pill {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--secondary);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+}
+
+.reaction-pick {
+  font-size: 26px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.msg-menu-actions {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--secondary);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+}
+
+.msg-menu-actions button {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  padding: 12px 14px;
+  font-size: 16px;
+}
+
+.msg-menu-actions button + button {
+  border-top: 1px solid var(--line);
+}
+
+.reaction-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+  max-width: min(92vw, 360px);
+}
+
+.reaction-row.own {
+  justify-content: flex-end;
+  align-self: flex-end;
+}
+
+.reaction-row.in {
+  justify-content: flex-start;
+  align-self: flex-start;
+}
+
+.reaction-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 2px 8px 2px 6px;
+  font-size: 13px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+}
+
+:root[data-theme='light'] .reaction-chip {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.reaction-chip.mine {
+  border-color: var(--button);
+  background: color-mix(in srgb, var(--button) 18%, transparent);
+}
+
+.reaction-chip-emoji {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.reaction-chip-count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
 .swipe-icon {
   position: absolute;
   z-index: 0;

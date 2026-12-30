@@ -6,12 +6,15 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { fetchAuthedBlob, releaseBlobUrl } from '@/api';
 import { AuthedMedia } from '@/components/AuthedMedia';
 import { EntityAvatar } from '@/components/Avatar';
+import { MessageActionMenu } from '@/components/MessageActionMenu';
 import { isBackEdge } from '@/edgeBack';
 import { clockTime, dayLabel } from '@/format';
 import { ForwardAvatarKindEnum } from '@/ForwardAvatarKindEnum';
 import { useThreadScroll } from '@/hooks/useThreadScroll';
 import {
   isDoubleTap,
+  LONG_PRESS_CANCEL_PX,
+  LONG_PRESS_MS,
   SWIPE_REPLY_PX,
   swipeArmed,
   swipeLock,
@@ -20,11 +23,14 @@ import {
 import { haptic } from '@/telegram';
 import { countMessagesBelowSeen } from '@/threadBelowCount';
 
+import type { MenuAnchorInterface } from '@/components/MessageActionMenu';
 import type {
   AttachmentInterface,
   ChatMessageInterface,
   ForwardBlockInterface,
+  MessageReactionsInterface,
 } from '@/types';
+import type { MouseEvent } from 'react';
 
 const FORWARD_COLLAPSE_LINE_COUNT = 10;
 const FORWARD_COLLAPSE_CHAR_COUNT = 480;
@@ -37,6 +43,7 @@ const SKIP_SWIPE =
 interface GestureBagInterface {
   items: () => ChatMessageInterface[];
   onReply: (message: ChatMessageInterface) => void;
+  onMenu: (message: ChatMessageInterface, anchor: MenuAnchorInterface) => void;
   drag: { current: DragInterface | null; };
   lastTap: { current: { id: string; at: number; } | null; };
 }
@@ -161,8 +168,21 @@ const attachReplyGesture = (
       }
       current.fired = true;
       swallowClick(current.row);
-      replyFromRow(current.row, bag);
-    }, 450);
+      const raw = current.row.dataset.messageId;
+      if (!raw) {
+        return;
+      }
+      const message = bag.items().find(item => item.id === raw);
+      if (!message) {
+        return;
+      }
+      const rect = current.row.getBoundingClientRect();
+      haptic('medium');
+      bag.onMenu(message, {
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      });
+    }, LONG_PRESS_MS);
     bag.drag.current = {
       pointerId,
       row,
@@ -189,6 +209,12 @@ const attachReplyGesture = (
     const dx = event.clientX - current.x;
     const dy = event.clientY - current.y;
     if (current.locked === 'wait') {
+      if (
+        Math.abs(dx) > LONG_PRESS_CANCEL_PX
+        || Math.abs(dy) > LONG_PRESS_CANCEL_PX
+      ) {
+        window.clearTimeout(current.timer);
+      }
       const decision = swipeLock(dx, dy);
       if (decision === 'wait') {
         return;
@@ -297,8 +323,10 @@ export const MessageList = ({
   hasMore,
   loading,
   group,
+  allowedReactions,
   onLoadOlder,
   onReply,
+  onPickReaction,
   onOpenMedia,
   bindJumpDown,
   onJumpVisibility,
@@ -307,8 +335,10 @@ export const MessageList = ({
   hasMore: boolean;
   loading: boolean;
   group: boolean;
+  allowedReactions: string[];
   onLoadOlder: () => void;
   onReply: (message: ChatMessageInterface) => void;
+  onPickReaction: (message: ChatMessageInterface, emoji: string) => void;
   onOpenMedia: (
     message: ChatMessageInterface,
     attachment: AttachmentInterface,
@@ -328,6 +358,14 @@ export const MessageList = ({
   const jumpGuard = useRef(0);
   const onReplyRef = useRef(onReply);
   const loadOlderRef = useRef(onLoadOlder);
+  const finePointer = useRef(
+    typeof window !== 'undefined'
+      && window.matchMedia('(pointer: fine)').matches,
+  );
+  const [menu, setMenu] = useState<{
+    message: ChatMessageInterface;
+    anchor: MenuAnchorInterface;
+  } | null>(null);
   const revealRef = useRef<() => void>(() => undefined);
   itemsRef.current = items;
   onReplyRef.current = onReply;
@@ -412,6 +450,9 @@ export const MessageList = ({
         onReplyRef.current(message);
         jumpDownRef.current();
       },
+      onMenu: (message, anchor) => {
+        setMenu({ message, anchor });
+      },
       drag,
       lastTap,
     });
@@ -476,13 +517,42 @@ export const MessageList = ({
               group={group}
               follows={follows}
               kind={kindOf(message)}
+              finePointer={finePointer.current}
+              onContextMenu={(event, rowMessage) => {
+                if (!finePointer.current) {
+                  return;
+                }
+                event.preventDefault();
+                haptic('medium');
+                setMenu({
+                  message: rowMessage,
+                  anchor: { x: event.clientX, y: event.clientY },
+                });
+              }}
               onJump={jumpTo}
               onOpenMedia={onOpenMedia}
+              onChipPick={emoji => onPickReaction(message, emoji)}
             />
           </Fragment>
         );
       })}
       </div>
+      {menu ? (
+        <MessageActionMenu
+          message={menu.message}
+          anchor={menu.anchor}
+          allowed={allowedReactions}
+          onPick={emoji => {
+            onPickReaction(menu.message, emoji);
+            setMenu(null);
+          }}
+          onReply={() => {
+            onReplyRef.current(menu.message);
+            jumpDownRef.current();
+          }}
+          onClose={() => setMenu(null)}
+        />
+      ) : null}
     </div>
   );
 };
@@ -493,18 +563,27 @@ const MessageBubble = ({
   group,
   follows,
   kind,
+  finePointer,
+  onContextMenu,
   onJump,
   onOpenMedia,
+  onChipPick,
 }: {
   message: ChatMessageInterface;
   group: boolean;
   follows: boolean;
   kind: string;
+  finePointer: boolean;
+  onContextMenu: (
+    event: MouseEvent,
+    message: ChatMessageInterface,
+  ) => void;
   onJump: (id: string | null) => void;
   onOpenMedia: (
     message: ChatMessageInterface,
     attachment: AttachmentInterface,
   ) => void;
+  onChipPick: (emoji: string) => void;
 }) => {
   const shell = shellOf(message);
   const side = kind === 'service' ? 'service' : message.own ? 'own' : 'in';
@@ -618,17 +697,76 @@ const MessageBubble = ({
       data-kind={kind}
       data-side={side}
       data-follow={place}
-      onContextMenu={event => event.preventDefault()}
     />
   );
 
   return (
-    <div className="swipe-row" data-message-id={message.id}>
+    <div
+      className="swipe-row"
+      data-message-id={message.id}
+      onContextMenu={event => {
+        if (!finePointer) {
+          event.preventDefault();
+          return;
+        }
+        onContextMenu(event, message);
+      }}
+    >
       <span className="swipe-icon" aria-hidden="true">
         <RollbackOutlined />
       </span>
-      <div className="swipe-shift">{bubble}</div>
+      <div className="swipe-shift">
+        {bubble}
+        <ReactionChips
+          reactions={message.reactions}
+          own={message.own}
+          onPick={onChipPick}
+        />
+      </div>
     </div>
+  );
+};
+
+/**
+ * Счётчики реакций под пузырём.
+ *
+ * @param props - Состояние и колбэк выбора.
+ * @returns Строка чипов или null.
+ */
+const ReactionChips = ({
+  reactions,
+  own,
+  onPick,
+}: {
+  reactions: MessageReactionsInterface;
+  own: boolean;
+  onPick: (emoji: string) => void;
+}) => {
+  if (reactions.chips.length === 0) {
+    return null;
+  }
+  return (
+    <span className={`reaction-row ${own ? 'own' : 'in'}`}>
+      {reactions.chips.map(chip => (
+        <button
+          key={chip.emoji}
+          type="button"
+          className={
+            reactions.mine === chip.emoji
+              ? 'reaction-chip mine'
+              : 'reaction-chip'
+          }
+          onClick={event => {
+            event.stopPropagation();
+            haptic('selection');
+            onPick(chip.emoji);
+          }}
+        >
+          <span className="reaction-chip-emoji">{chip.emoji}</span>
+          <span className="reaction-chip-count">{chip.count}</span>
+        </button>
+      ))}
+    </span>
   );
 };
 
