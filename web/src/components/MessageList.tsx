@@ -18,7 +18,14 @@ import {
 import { haptic } from '@/telegram';
 import { countMessagesBelowSeen } from '@/threadBelowCount';
 
-import type { AttachmentInterface, ChatMessageInterface } from '@/types';
+import type {
+  AttachmentInterface,
+  ChatMessageInterface,
+  ForwardBlockInterface,
+} from '@/types';
+
+const FORWARD_COLLAPSE_LINE_COUNT = 10;
+const FORWARD_COLLAPSE_CHAR_COUNT = 480;
 
 /** Кнопки, у которых свой жест: их свайп ответа не забирает. */
 const SKIP_SWIPE =
@@ -513,7 +520,10 @@ const MessageBubble = ({
       </p>
     );
   }
-  const timeOnMedia = shell === 'media' && message.text === '';
+  const timeOnMedia =
+    shell === 'media'
+    && message.text === ''
+    && forwardTextOf(message.forward) === '';
   const stamp = (
     <span className={timeOnMedia ? 'meta on-media' : 'meta'}>
       {message.edited ? 'изменено · ' : ''}
@@ -543,6 +553,12 @@ const MessageBubble = ({
           ) : null}
           {message.reply ? (
             <QuoteBlock reply={message.reply} onJump={onJump} />
+          ) : null}
+          {message.forward ? (
+            <ForwardBlock
+              block={message.forward}
+              onOpenMedia={attachment => onOpenMedia(message, attachment)}
+            />
           ) : null}
           <span className={shell === 'media' ? 'media-frame' : 'stack'}>
             {message.attachments.map((attachment, index) => (
@@ -614,6 +630,65 @@ const MessageBubble = ({
   );
 };
 
+/** Пересланное сообщение целиком, как в Telegram. */
+const ForwardBlock = ({
+  block,
+  onOpenMedia,
+}: {
+  block: ForwardBlockInterface;
+  onOpenMedia: (attachment: AttachmentInterface) => void;
+}) => (
+  <span className="forward">
+    <span className="forward-header">Переслано от {block.sourceName}</span>
+    <span className="forward-body">
+      {block.nested ? (
+        <ForwardBlock block={block.nested} onOpenMedia={onOpenMedia} />
+      ) : null}
+      {block.attachments.length > 0 ? (
+        <span className="forward-media">
+          {block.attachments.map((attachment, index) => (
+            <AttachmentView
+              key={`${block.sourceName}-${index}`}
+              attachment={attachment}
+              onOpen={() => onOpenMedia(attachment)}
+            />
+          ))}
+        </span>
+      ) : null}
+      {block.text ? <CollapsibleText text={block.text} /> : null}
+    </span>
+  </span>
+);
+
+/** Длинный текст пересылки сворачивается с кнопкой «Читать далее». */
+const CollapsibleText = ({ text }: { text: string; }) => {
+  const [expanded, setExpanded] = useState(false);
+  const needsCollapse =
+    text.split('\n').length > FORWARD_COLLAPSE_LINE_COUNT
+    || text.length > FORWARD_COLLAPSE_CHAR_COUNT;
+  if (!needsCollapse) {
+    return <span className="text forward-text">{text}</span>;
+  }
+  return (
+    <span className="forward-text-wrap">
+      <span
+        className={
+          expanded ? 'text forward-text' : 'text forward-text forward-text-clamped'
+        }
+      >
+        {text}
+      </span>
+      <button
+        type="button"
+        className="forward-expand"
+        onClick={() => setExpanded(value => !value)}
+      >
+        {expanded ? 'Свернуть' : 'Читать далее'}
+      </button>
+    </span>
+  );
+};
+
 /** Цитата в пузыре. Нажатие открывает исходное сообщение. */
 const QuoteBlock = ({
   reply,
@@ -647,15 +722,19 @@ const QuoteBlock = ({
  * @returns Метка для вёрстки и проверки выравнивания.
  */
 const kindOf = (message: ChatMessageInterface): string => {
-  if (message.senderId === null && message.attachments.length === 0) {
+  const attachments = attachmentsOf(message);
+  if (message.senderId === null && attachments.length === 0) {
     return 'service';
   }
-  const attachment = message.attachments[0];
+  const attachment = attachments[0];
   if (attachment) {
     return attachment.kind === 'audio' ? 'voice' : attachment.kind;
   }
   if (message.reply) {
     return 'reply';
+  }
+  if (message.forward) {
+    return 'forward';
   }
   return 'text';
 };
@@ -669,9 +748,12 @@ const kindOf = (message: ChatMessageInterface): string => {
 const shellOf = (
   message: ChatMessageInterface,
 ): 'text' | 'media' | 'sticker' => {
-  const kinds = message.attachments.map(({ kind }) => kind);
+  const kinds = attachmentsOf(message).map(({ kind }) => kind);
+  const hasOwnText = message.text !== '';
+  const forwardText = forwardTextOf(message.forward);
   if (
-    message.text === '' &&
+    !hasOwnText &&
+    forwardText === '' &&
     message.reply === null &&
     kinds.length > 0 &&
     kinds.every(kind => kind === 'sticker')
@@ -682,6 +764,42 @@ const shellOf = (
     return 'media';
   }
   return 'text';
+};
+
+/**
+ * Все вложения пузыря, включая пересланные уровни.
+ *
+ * @param message - Сообщение ленты.
+ * @returns Плоский список вложений.
+ */
+const attachmentsOf = (message: ChatMessageInterface): AttachmentInterface[] => {
+  const nested: AttachmentInterface[] = [];
+  const walk = (block: ForwardBlockInterface | null): void => {
+    if (block === null) {
+      return;
+    }
+    nested.push(...block.attachments);
+    walk(block.nested);
+  };
+  walk(message.forward);
+  return [...nested, ...message.attachments];
+};
+
+/**
+ * Текст всех уровней пересылки для выбора оболочки пузыря.
+ *
+ * @param block - Корневой блок пересылки.
+ * @returns Склеенный текст или пустая строка.
+ */
+const forwardTextOf = (block: ForwardBlockInterface | null): string => {
+  if (block === null) {
+    return '';
+  }
+  const parts = [block.text];
+  if (block.nested) {
+    parts.push(forwardTextOf(block.nested));
+  }
+  return parts.filter(part => part !== '').join('\n');
 };
 
 /**

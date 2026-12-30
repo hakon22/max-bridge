@@ -19,6 +19,7 @@ const row = (
   read: null,
   edited: false,
   reply: null,
+  forward: null,
   attachments: [],
 });
 

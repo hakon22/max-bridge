@@ -5,6 +5,8 @@
 
 import re
 
+from pymax.types.domain.enums import LinkType
+
 from app.catch_up import history_time_millis
 from app.delivery.bridge import _chat_title, _chat_type, _own_id, _peers, _person_name
 from app.webapp.cache import http_url
@@ -297,27 +299,7 @@ def present_message(message: object, client: object, chat: object | None) -> dic
     except (TypeError, ValueError):
         sender_id = None
     own = me is not None and sender_id == me
-    attaches = list(getattr(message, "attaches", None) or [])
-    visual: list[dict] = []
-    notes: list[str] = []
-    keyboard: list[list[dict]] = []
-    for index, attach in enumerate(attaches):
-        kind = attachment_kind(attach)
-        if kind == "keyboard":
-            keyboard.extend(_keyboard_rows(attach))
-            continue
-        if kind == "control":
-            continue
-        if kind in {"contact", "share", "poll", "call"}:
-            notes.append(attachment_label(attach))
-            continue
-        if kind not in _MEDIA_KINDS or not _has_media(attach, kind):
-            continue
-        visual.append(_present_attach(message, attach, index, kind))
-    text = human_text(str(getattr(message, "text", "") or ""))
-    if notes:
-        extra = "\n".join(notes)
-        text = f"{text}\n{extra}".strip() if text else extra
+    text, visual, keyboard = _message_content(message)
     status = getattr(message, "status", None)
     status_text = str(getattr(status, "value", status) or "").upper()
     return {
@@ -331,6 +313,7 @@ def present_message(message: object, client: object, chat: object | None) -> dic
         "read": peer_has_read(chat, message, me) if own else None,
         "edited": status_text == "EDITED",
         "reply": _reply(message, client),
+        "forward": _forward(message, client),
         "attachments": visual,
         "keyboard": keyboard,
     }
@@ -373,7 +356,72 @@ def peer_has_read(chat: object | None, message: object, me: int | None) -> bool 
         return None
 
 
-def _present_attach(message: object, attach: object, index: int, kind: str) -> dict:
+def _message_content(
+    message: object,
+    *,
+    media_chat_id: int | None = None,
+    media_message_id: int | None = None,
+    with_keyboard: bool = True,
+) -> tuple[str, list[dict], list[list[dict]]]:
+    """Текст, скачиваемые вложения и клавиатура одного сообщения.
+
+    Args:
+        message: Сообщение MAX.
+        media_chat_id: Чат для пути /api/media, если вложение из пересылки.
+        media_message_id: id сообщения для пути /api/media.
+        with_keyboard: Не тащить клавиатуру из вложенной пересылки.
+
+    Returns:
+        Текст, вложения и строки кнопок.
+    """
+    owner_chat = media_chat_id
+    owner_message = media_message_id
+    if owner_chat is None:
+        owner_chat = _int_or_none(getattr(message, "chat_id", None))
+    if owner_message is None:
+        owner_message = _int_or_none(getattr(message, "id", None))
+    visual: list[dict] = []
+    notes: list[str] = []
+    keyboard: list[list[dict]] = []
+    for index, attach in enumerate(list(getattr(message, "attaches", None) or [])):
+        kind = attachment_kind(attach)
+        if kind == "keyboard":
+            if with_keyboard:
+                keyboard.extend(_keyboard_rows(attach))
+            continue
+        if kind == "control":
+            continue
+        if kind in {"contact", "share", "poll", "call"}:
+            notes.append(attachment_label(attach))
+            continue
+        if kind not in _MEDIA_KINDS or not _has_media(attach, kind):
+            continue
+        visual.append(
+            _present_attach(
+                message,
+                attach,
+                index,
+                kind,
+                media_chat_id=owner_chat,
+                media_message_id=owner_message,
+            )
+        )
+    text = human_text(str(getattr(message, "text", "") or ""))
+    if notes:
+        extra = "\n".join(notes)
+        text = f"{text}\n{extra}".strip() if text else extra
+    return text, visual, keyboard
+
+
+def _present_attach(
+    message: object,
+    attach: object,
+    index: int,
+    kind: str,
+    *,
+    media_chat_id: int | None = None,
+    media_message_id: int | None = None,
+) -> dict:
     """Описание вложения. Сам файл забирается отдельным запросом.
 
     Args:
@@ -381,12 +429,18 @@ def _present_attach(message: object, attach: object, index: int, kind: str) -> d
         attach: Вложение.
         index: Позиция во вложениях.
         kind: Уже определённый тип.
+        media_chat_id: Чат исходника пересылки для прокси.
+        media_message_id: id исходного сообщения для прокси.
 
     Returns:
         JSON вложения.
     """
-    chat_id = _int_or_none(getattr(message, "chat_id", None))
-    message_id = _int_or_none(getattr(message, "id", None))
+    chat_id = media_chat_id
+    message_id = media_message_id
+    if chat_id is None:
+        chat_id = _int_or_none(getattr(message, "chat_id", None))
+    if message_id is None:
+        message_id = _int_or_none(getattr(message, "id", None))
     path = None
     if chat_id is not None and message_id is not None:
         path = f"/api/media/{chat_id}/{message_id}/{index}"
@@ -475,8 +529,118 @@ def _wave(attach: object) -> str | None:
     return None
 
 
+def _link_kind(link: object) -> str | None:
+    """Тип связи REPLY или FORWARD строкой.
+
+    Args:
+        link: Поле message.link.
+
+    Returns:
+        Верхний регистр или None.
+    """
+    raw = getattr(link, "type", None)
+    value = getattr(raw, "value", raw)
+    if value is None:
+        return None
+    return str(value).upper()
+
+
+def _is_reply_link(link: object | None) -> bool:
+    """Связь ответа, а не пересылки.
+
+    Args:
+        link: Поле message.link.
+
+    Returns:
+        True только для REPLY.
+    """
+    if link is None:
+        return False
+    kind = _link_kind(link)
+    return kind == LinkType.REPLY.value
+
+
+def _is_forward_link(link: object | None) -> bool:
+    """Связь пересылки.
+
+    Args:
+        link: Поле message.link.
+
+    Returns:
+        True только для FORWARD.
+    """
+    if link is None:
+        return False
+    kind = _link_kind(link)
+    return kind == LinkType.FORWARD.value
+
+
+def _forward(message: object, client: object) -> dict | None:
+    """Полное содержимое пересылки, в том числе вложенное.
+
+    Поля ForwardLink из maxapi-python: chat_name, chat_id, message с текстом и
+    attaches; у вложенного сообщения свой link может снова быть FORWARD.
+
+    Args:
+        message: Сообщение с link.
+        client: Клиент для имён контактов.
+
+    Returns:
+        Блок пересылки или None.
+    """
+    link = getattr(message, "link", None)
+    if not _is_forward_link(link):
+        return None
+    return _forward_block(link, client)
+
+
+def _forward_block(link: object, client: object) -> dict | None:
+    """Один уровень пересланного сообщения.
+
+    Args:
+        link: ForwardLink.
+        client: Клиент MAX.
+
+    Returns:
+        JSON блока или None.
+    """
+    nested = getattr(link, "message", None)
+    if nested is None:
+        return None
+    media_chat = _int_or_none(getattr(link, "chat_id", None))
+    media_message = _int_or_none(getattr(nested, "id", None))
+    if media_chat is None:
+        media_chat = _int_or_none(getattr(nested, "chat_id", None))
+    if media_message is None:
+        media_message = _int_or_none(getattr(link, "message_id", None))
+    if media_message is None:
+        return None
+    text, attachments, _keyboard = _message_content(
+        nested,
+        media_chat_id=media_chat,
+        media_message_id=media_message,
+        with_keyboard=False,
+    )
+    inner = None
+    inner_link = getattr(nested, "link", None)
+    if _is_forward_link(inner_link):
+        inner = _forward_block(inner_link, client)
+    named = getattr(link, "chat_name", None)
+    if isinstance(named, str) and named.strip():
+        source = named.strip()
+    else:
+        source = _nested_author(nested, client) or "Сообщение"
+    block: dict = {
+        "sourceName": source,
+        "text": text,
+        "attachments": attachments,
+        "nested": inner,
+    }
+    return block
+
+
 def _reply(message: object, client: object) -> dict | None:
-    """Цитата ответа или пересылки.
+    """Короткая цитата ответа. Пересылка живёт в forward.
 
     У ответа MAX нет имени чата в связи: автор берётся из исходного сообщения.
     Своё сообщение подписывается «Вы», в том числе отправленное из Mini App.
@@ -489,7 +653,22 @@ def _reply(message: object, client: object) -> dict | None:
         Короткая цитата или None.
     """
     link = getattr(message, "link", None)
-    nested = getattr(link, "message", None) if link is not None else None
+    if not _is_reply_link(link):
+        return None
+    return _reply_from_link(link, client)
+
+
+def _reply_from_link(link: object, client: object) -> dict | None:
+    """Цитата из уже разобранной связи REPLY.
+
+    Args:
+        link: ReplyLink.
+        client: Клиент MAX.
+
+    Returns:
+        Короткая цитата или None.
+    """
+    nested = getattr(link, "message", None)
     if nested is None:
         return None
     text = human_text(str(getattr(nested, "text", "") or ""))

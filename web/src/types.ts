@@ -81,6 +81,14 @@ export interface ReplyQuoteInterface {
   senderName: string | null;
 }
 
+/** Один уровень пересланного сообщения. nested — вложенная пересылка. */
+export interface ForwardBlockInterface {
+  sourceName: string;
+  text: string;
+  attachments: AttachmentInterface[];
+  nested: ForwardBlockInterface | null;
+}
+
 /** Сообщение в ленте. */
 export interface ChatMessageInterface {
   id: string;
@@ -93,6 +101,7 @@ export interface ChatMessageInterface {
   read: boolean | null;
   edited: boolean;
   reply: ReplyQuoteInterface | null;
+  forward: ForwardBlockInterface | null;
   attachments: AttachmentInterface[];
   keyboard?: KeyButtonInterface[][];
 }

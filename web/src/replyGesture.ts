@@ -172,3 +172,32 @@ export const fillReply = <T extends { reply: unknown; }>(
   }
   return { ...current, reply: incoming.reply };
 };
+
+/**
+ * Оставляет уже показанную пересылку, пустую дополняет той, что пришла следом.
+ *
+ * @param current - Сообщение в ленте.
+ * @param incoming - То же из сокета.
+ * @returns Прежнее или копия с пересылкой.
+ */
+export const fillForward = <T extends { forward: unknown; }>(
+  current: T,
+  incoming: T,
+): T => {
+  if (current.forward || !incoming.forward) {
+    return current;
+  }
+  return { ...current, forward: incoming.forward };
+};
+
+/**
+ * Не затирает цитату и пересылку при повторной доставке.
+ *
+ * @param current - Сообщение в ленте.
+ * @param incoming - Обновление с сервера.
+ * @returns Объединённое сообщение.
+ */
+export const mergeLiveMessage = <T extends { reply: unknown; forward: unknown; }>(
+  current: T,
+  incoming: T,
+): T => fillForward(fillReply(current, incoming), incoming);
