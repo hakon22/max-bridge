@@ -1,12 +1,25 @@
-import { ArrowDownOutlined } from '@ant-design/icons';
+import {
+  ArrowDownOutlined,
+  CloseOutlined,
+  DownOutlined,
+  SearchOutlined,
+  UpOutlined,
+} from '@ant-design/icons';
 import { Badge, Spin } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { api } from '@/api';
 import { Avatar } from '@/components/Avatar';
 import { Composer } from '@/components/Composer';
 import { MessageList } from '@/components/MessageList';
 import { chatHeaderStatus, dialogPresenceLabel } from '@/format';
 import { optimisticPick } from '@/reactions';
+import {
+  SEARCH_DEBOUNCE_MS,
+  loadedMatchIds,
+  matchCountLabel,
+  nextMatchIndex,
+} from '@/search';
 import { bridgeApi } from '@/store/api';
 import {
   messageReactionsPatched,
@@ -17,6 +30,7 @@ import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { haptic } from '@/telegram';
 import { typingHeaderLabel } from '@/typing';
 
+import type { SearchPageInterface } from '@/search';
 import type {
   AttachmentInterface,
   ChatMessageInterface,
@@ -43,6 +57,7 @@ export const ChatScreen = ({
   onOpenMedia,
   onSend,
   onRetry,
+  focusMessageId,
 }: {
   chat: ChatSummaryInterface;
   thread: ThreadInterface | undefined;
@@ -62,6 +77,8 @@ export const ChatScreen = ({
     voice: { blob: Blob; durationMs: number; } | null,
   ) => void;
   onRetry: (pendingId: string) => void;
+  /** Сообщение из общего поиска, к которому открыли чат. */
+  focusMessageId?: string | null;
 }) => {
   const items = thread?.items ?? [];
   const screen = useRef<HTMLElement>(null);
@@ -112,6 +129,91 @@ export const ChatScreen = ({
       window.clearInterval(timer);
     };
   }, [chat.id, chat.type]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchDraft, setSearchDraft] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [matchIds, setMatchIds] = useState<string[]>([]);
+  const [matchIndex, setMatchIndex] = useState(-1);
+  const [matchTotal, setMatchTotal] = useState(0);
+  const [searchFocusId, setSearchFocusId] = useState<string | null>(
+    focusMessageId ?? null,
+  );
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  useEffect(() => {
+    setSearchFocusId(focusMessageId ?? null);
+  }, [focusMessageId, chat.id]);
+  useEffect(() => {
+    if (!searchOpen) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setSearchQuery(searchDraft.trim());
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchDraft, searchOpen]);
+  useEffect(() => {
+    if (!searchOpen || !searchQuery) {
+      setMatchIds([]);
+      setMatchIndex(-1);
+      setMatchTotal(0);
+      return;
+    }
+    const local = loadedMatchIds(itemsRef.current, searchQuery);
+    setMatchIds(local);
+    setMatchTotal(local.length);
+    setMatchIndex(local.length > 0 ? 0 : -1);
+    if (local[0]) {
+      setSearchFocusId(local[0]);
+    }
+    let cancel = false;
+    api<SearchPageInterface>(
+      `/api/search?q=${encodeURIComponent(searchQuery)}&chatId=${chat.id}&limit=50`,
+    )
+      .then(page => {
+        if (cancel) {
+          return;
+        }
+        const ids = page.hits.map(({ messageId }) => messageId);
+        setMatchIds(ids);
+        setMatchTotal(page.total);
+        setMatchIndex(ids.length > 0 ? 0 : -1);
+        if (ids[0]) {
+          setSearchFocusId(ids[0]);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancel = true;
+    };
+  }, [chat.id, searchOpen, searchQuery]);
+  /**
+   * Листает совпадения поиска и прокручивает ленту к выбранному.
+   *
+   * @param older - true — к более старому сообщению.
+   */
+  const stepMatch = (older: boolean): void => {
+    const next = nextMatchIndex(matchIndex, matchIds.length, older);
+    if (next < 0) {
+      return;
+    }
+    setMatchIndex(next);
+    const id = matchIds[next];
+    if (id) {
+      setSearchFocusId(id);
+    }
+  };
+  /**
+   * Закрывает поиск в шапке и снимает подсветку.
+   */
+  const closeSearch = (): void => {
+    setSearchOpen(false);
+    setSearchDraft('');
+    setSearchQuery('');
+    setMatchIds([]);
+    setMatchIndex(-1);
+    setMatchTotal(0);
+  };
   const typingLine = typingHeaderLabel(typers, chat.type === 'DIALOG');
   const statusLine =
     typingLine ??
@@ -183,43 +285,92 @@ export const ChatScreen = ({
   return (
     <section ref={screen} className="screen chat-screen">
       <header ref={floatHead} className="chat-float-head">
-        <div className="chat-float-head-side" aria-hidden="true" />
-        <div className="chat-float-head-pill">
-          <h1>{chat.title}</h1>
-          {statusLine ? (
-            <p
-              className={
-                typingLine
-                  ? 'chat-float-head-status chat-typing'
-                  : 'chat-float-head-status'
-              }
+        {searchOpen ? (
+          <div className="chat-search-bar">
+            <button
+              type="button"
+              className="chat-search-icon"
+              aria-label="закрыть поиск"
+              onClick={closeSearch}
             >
-              {typingLine ? (
-                <>
-                  {typingLine.replace(/…$/, '')}
-                  <span className="typing-dots" aria-hidden="true">
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                </>
-              ) : (
-                statusLine
-              )}
-            </p>
-          ) : null}
-        </div>
-        <div className="chat-float-head-trail">
-          <div className="chat-float-head-avatar">
-            <Avatar
-              title={chat.title}
-              chatId={chat.id}
-              hasAvatar={chat.hasAvatar}
-              version={chat.avatarVersion}
-              size={CHAT_FLOAT_AVATAR_PX}
+              <CloseOutlined />
+            </button>
+            <input
+              value={searchDraft}
+              placeholder="Поиск"
+              autoFocus
+              onChange={event => setSearchDraft(event.target.value)}
             />
+            <span className="chat-search-count">
+              {matchCountLabel(matchIndex, matchTotal)}
+            </span>
+            <button
+              type="button"
+              className="chat-search-icon"
+              aria-label="старше"
+              onClick={() => stepMatch(true)}
+            >
+              <UpOutlined />
+            </button>
+            <button
+              type="button"
+              className="chat-search-icon"
+              aria-label="новее"
+              onClick={() => stepMatch(false)}
+            >
+              <DownOutlined />
+            </button>
           </div>
-        </div>
+        ) : (
+          <>
+            <div className="chat-float-head-side">
+              <button
+                type="button"
+                className="chat-search-icon"
+                aria-label="поиск"
+                onClick={() => setSearchOpen(true)}
+              >
+                <SearchOutlined />
+              </button>
+            </div>
+            <div className="chat-float-head-pill">
+              <h1>{chat.title}</h1>
+              {statusLine ? (
+                <p
+                  className={
+                    typingLine
+                      ? 'chat-float-head-status chat-typing'
+                      : 'chat-float-head-status'
+                  }
+                >
+                  {typingLine ? (
+                    <>
+                      {typingLine.replace(/…$/, '')}
+                      <span className="typing-dots" aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    </>
+                  ) : (
+                    statusLine
+                  )}
+                </p>
+              ) : null}
+            </div>
+            <div className="chat-float-head-trail">
+              <div className="chat-float-head-avatar">
+                <Avatar
+                  title={chat.title}
+                  chatId={chat.id}
+                  hasAvatar={chat.hasAvatar}
+                  version={chat.avatarVersion}
+                  size={CHAT_FLOAT_AVATAR_PX}
+                />
+              </div>
+            </div>
+          </>
+        )}
       </header>
       <div className="chat-feed">
         {!thread || (thread.loading && items.length === 0) ? (
@@ -255,6 +406,8 @@ export const ChatScreen = ({
             onOpenMedia={(_message, attachment) => onOpenMedia(attachment)}
             onRetry={onRetry}
             busy={busy}
+            searchQuery={searchOpen ? searchQuery : ''}
+            focusMessageId={searchFocusId}
           />
         ) : null}
       </div>

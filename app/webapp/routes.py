@@ -18,6 +18,7 @@ def register_webapp(api_router: APIRouter) -> None:
     api_router.add_api_route("/api/contacts", contact_list, methods=["GET"])
     api_router.add_api_route("/api/chats/open", open_chat, methods=["POST"])
     api_router.add_api_route("/api/chats", chat_list, methods=["GET"])
+    api_router.add_api_route("/api/search", message_search, methods=["GET"])
     api_router.add_api_route("/api/chats/{chat_id}/presence", chat_presence, methods=["GET"])
     api_router.add_api_route("/api/chats/{chat_id}/messages", chat_messages, methods=["GET"])
     api_router.add_api_route("/api/chats/{chat_id}/messages", post_message, methods=["POST"])
@@ -234,6 +235,42 @@ async def chat_presence(chat_id: int, request: Request) -> dict:
     service = _service(request)
     try:
         return await service.dialog_presence(viewer.telegram_id, chat_id)
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def message_search(
+    request: Request,
+    q: str = Query(default=""),
+    chat_id: int | None = Query(default=None, alias="chatId"),
+    before_ms: int | None = Query(default=None, alias="beforeMs"),
+    before_id: int | None = Query(default=None, alias="beforeId"),
+    limit: int | None = Query(default=None),
+) -> dict:
+    """Поиск сообщений аккаунта, который открыл Mini App.
+
+    Args:
+        request: Запрос с initData.
+        q: Строка поиска.
+        chat_id: Чат или пусто для всех чатов.
+        before_ms: Курсор времени.
+        before_id: Курсор id.
+        limit: Размер страницы.
+
+    Returns:
+        hits, total, hasMore.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    try:
+        return await service.search_messages(
+            viewer.telegram_id,
+            q,
+            chat_id=chat_id,
+            before_ms=before_ms,
+            before_id=before_id,
+            limit=limit,
+        )
     except WebAppError as error:
         raise _http(error) from error
 

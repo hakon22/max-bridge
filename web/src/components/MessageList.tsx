@@ -7,6 +7,7 @@ import { fetchAuthedBlob, releaseBlobUrl } from '@/api';
 import { AuthedMedia } from '@/components/AuthedMedia';
 import { EntityAvatar } from '@/components/Avatar';
 import { MessageActionMenu } from '@/components/MessageActionMenu';
+import { SearchHighlight } from '@/components/SearchHighlight';
 import { isBackEdge } from '@/edgeBack';
 import { clockTime, dayLabel } from '@/format';
 import { ForwardAvatarKindEnum } from '@/ForwardAvatarKindEnum';
@@ -21,6 +22,7 @@ import {
   swipeLock,
   swipeShift,
 } from '@/replyGesture';
+import { shouldLoadOlderForJump } from '@/search';
 import { haptic } from '@/telegram';
 import { countMessagesBelowSeen } from '@/threadBelowCount';
 
@@ -335,6 +337,8 @@ export const MessageList = ({
   busy,
   bindJumpDown,
   onJumpVisibility,
+  searchQuery,
+  focusMessageId,
 }: {
   items: ChatMessageInterface[];
   hasMore: boolean;
@@ -356,6 +360,10 @@ export const MessageList = ({
   bindJumpDown?: (jump: () => void) => void;
   /** Сообщает экрану, показывать ли кнопку «вниз» и счётчик. */
   onJumpVisibility?: (away: boolean, below: number) => void;
+  /** Запрос поиска в этом чате: совпадения подсвечиваются. */
+  searchQuery?: string;
+  /** Сообщение, к которому нужно прокрутить ленту. */
+  focusMessageId?: string | null;
 }) => {
   const [away, setAway] = useState(false);
   const [below, setBelow] = useState(0);
@@ -440,7 +448,10 @@ export const MessageList = ({
     if (loading) {
       return;
     }
-    if (!hasMore || jumpGuard.current >= 15) {
+    if (
+      !shouldLoadOlderForJump(false, hasMore, loading) ||
+      jumpGuard.current >= 40
+    ) {
       jumpId.current = null;
       return;
     }
@@ -486,6 +497,20 @@ export const MessageList = ({
     revealRef.current();
   };
 
+  useEffect(() => {
+    if (
+      focusMessageId === null ||
+      focusMessageId === undefined ||
+      focusMessageId === ''
+    ) {
+      return;
+    }
+    jumpId.current = focusMessageId;
+    jumpGuard.current = 0;
+    stick.current = false;
+    revealRef.current();
+  }, [focusMessageId]);
+
   return (
     <div
       className="thread"
@@ -527,6 +552,7 @@ export const MessageList = ({
               follows={follows}
               kind={kindOf(message)}
               finePointer={finePointer.current}
+              searchQuery={searchQuery ?? ''}
               onContextMenu={(event, rowMessage) => {
                 if (!finePointer.current) {
                   return;
@@ -582,6 +608,7 @@ const MessageBubble = ({
   follows,
   kind,
   finePointer,
+  searchQuery,
   onContextMenu,
   onJump,
   onOpenMedia,
@@ -594,6 +621,7 @@ const MessageBubble = ({
   follows: boolean;
   kind: string;
   finePointer: boolean;
+  searchQuery: string;
   onContextMenu: (
     event: MouseEvent,
     message: ChatMessageInterface,
@@ -619,7 +647,11 @@ const MessageBubble = ({
         data-follow={place}
         data-message-id={message.id}
       >
-        {message.text}
+        {searchQuery ? (
+          <SearchHighlight text={message.text} query={searchQuery} />
+        ) : (
+          message.text
+        )}
       </p>
     );
   }
@@ -681,7 +713,15 @@ const MessageBubble = ({
             ))}
             {timeOnMedia ? stamp : null}
           </span>
-          {message.text ? <span className="text">{message.text}</span> : null}
+          {message.text ? (
+            <span className="text">
+              {searchQuery ? (
+                <SearchHighlight text={message.text} query={searchQuery} />
+              ) : (
+                message.text
+              )}
+            </span>
+          ) : null}
           {message.keyboard?.map((row, rowIndex) => (
             <span className="keys" key={rowIndex}>
               {row.map(button =>

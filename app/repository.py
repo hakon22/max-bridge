@@ -2,7 +2,8 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -13,10 +14,12 @@ from app.models import (
     MessageDirection,
     MessageLink,
     PendingInvite,
+    StoredMessage,
     TelegramUser,
     UserRole,
 )
 from app.telegram_username import storage_username
+from app.webapp.search import fold_search, like_needle
 
 
 class PhoneAlreadyLinkedError(Exception):
@@ -919,6 +922,153 @@ class Repository:
                 )
             )
             return _detach(session, result.scalar_one_or_none())
+
+    async def remember_search_messages(self, account_id: int, rows: list[dict]) -> None:
+        """Кладёт или обновляет текст сообщений одного аккаунта.
+
+        Args:
+            account_id: max_account.id. Чужой аккаунт сюда не передаётся.
+            rows: chat_id, message_id, sent_ms, text.
+        """
+        payload = []
+        for row in rows:
+            text = str(row.get("text") or "").strip()
+            if not text:
+                continue
+            payload.append(
+                {
+                    "max_account_id": account_id,
+                    "max_chat_id": int(row["chat_id"]),
+                    "max_message_id": int(row["message_id"]),
+                    "sent_ms": int(row.get("sent_ms") or 0),
+                    "text": text,
+                    "search_text": fold_search(text),
+                }
+            )
+        if not payload:
+            return
+        async with self._sessions() as session:
+            statement = pg_insert(StoredMessage).values(payload)
+            statement = statement.on_conflict_do_update(
+                constraint="stored_message__account_chat_message_uidx",
+                set_={
+                    "sent_ms": statement.excluded.sent_ms,
+                    "text": statement.excluded.text,
+                    "search_text": statement.excluded.search_text,
+                },
+            )
+            await session.execute(statement)
+            await session.commit()
+
+    async def forget_search_messages(
+        self,
+        account_id: int,
+        chat_id: int,
+        message_ids: list[int],
+    ) -> None:
+        """Убирает удалённые сообщения из индекса этого аккаунта.
+
+        Args:
+            account_id: max_account.id.
+            chat_id: Чат MAX.
+            message_ids: Какие сообщения удалили.
+        """
+        if not message_ids:
+            return
+        async with self._sessions() as session:
+            await session.execute(
+                delete(StoredMessage).where(
+                    StoredMessage.max_account_id == account_id,
+                    StoredMessage.max_chat_id == chat_id,
+                    StoredMessage.max_message_id.in_(message_ids),
+                )
+            )
+            await session.commit()
+
+    async def search_stored_messages(
+        self,
+        account_id: int,
+        query: str,
+        *,
+        chat_id: int | None,
+        before_ms: int | None,
+        before_id: int | None,
+        limit: int,
+    ) -> tuple[list[StoredMessage], int]:
+        """Ищет текст только внутри одного аккаунта, от новых к старым.
+
+        Args:
+            account_id: max_account.id владельца запроса.
+            query: Строка пользователя.
+            chat_id: Чат или None для поиска по всем чатам аккаунта.
+            before_ms: Курсор времени предыдущей страницы.
+            before_id: Курсор id при том же времени.
+            limit: Сколько строк вернуть.
+
+        Returns:
+            Страница и общее число совпадений.
+        """
+        needle = like_needle(query)
+        filters = [
+            StoredMessage.max_account_id == account_id,
+            StoredMessage.search_text.like(needle, escape="\\"),
+        ]
+        if chat_id is not None:
+            filters.append(StoredMessage.max_chat_id == chat_id)
+        async with self._sessions() as session:
+            total = await session.scalar(
+                select(func.count()).select_from(StoredMessage).where(*filters)
+            )
+            page_filters = list(filters)
+            if before_ms is not None and before_id is not None:
+                page_filters.append(
+                    or_(
+                        StoredMessage.sent_ms < before_ms,
+                        and_(
+                            StoredMessage.sent_ms == before_ms,
+                            StoredMessage.max_message_id < before_id,
+                        ),
+                    )
+                )
+            result = await session.execute(
+                select(StoredMessage)
+                .where(*page_filters)
+                .order_by(StoredMessage.sent_ms.desc(), StoredMessage.max_message_id.desc())
+                .limit(limit)
+            )
+            rows = list(result.scalars().all())
+            for row in rows:
+                session.expunge(row)
+            return rows, int(total or 0)
+
+    async def chat_titles_for_account(
+        self,
+        account_id: int,
+        chat_ids: list[int],
+    ) -> dict[int, str]:
+        """Имена чатов этого аккаунта для строк поиска.
+
+        Args:
+            account_id: max_account.id.
+            chat_ids: Чаты MAX.
+
+        Returns:
+            id чата MAX → название, если оно уже записано.
+        """
+        if not chat_ids:
+            return {}
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(MaxChat).where(
+                    MaxChat.max_account_id == account_id,
+                    MaxChat.max_chat_id.in_(chat_ids),
+                )
+            )
+            titles: dict[int, str] = {}
+            for row in result.scalars().all():
+                if row.title:
+                    titles[int(row.max_chat_id)] = row.title
+            return titles
 
 
 def _detach[T](session: AsyncSession, instance: T | None) -> T | None:

@@ -139,6 +139,7 @@ export const App = () => {
   const [initialChats, setInitialChats] = useState<{ fresh: boolean; } | null>(null);
   const [gate, setGate] = useState('');
   const [query, setQuery] = useState('');
+  const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
   const [folder, setFolder] = useState('all');
   const [reply, setReply] = useState<ChatMessageInterface | null>(null);
   const [editing, setEditing] = useState<ChatMessageInterface | null>(null);
@@ -417,7 +418,28 @@ export const App = () => {
     setEditing(null);
     setDeleting(null);
     setError('');
+    setFocusMessageId(null);
     await loadOlder(id, null);
+  };
+
+  /**
+   * Открывает чат и прокручивает ленту к найденному сообщению.
+   *
+   * @param chatId - Чат.
+   * @param messageId - Сообщение из поиска.
+   */
+  const openChatMessage = async (
+    chatId: string,
+    messageId: string,
+  ): Promise<void> => {
+    haptic('light');
+    dispatch(chatOpened(chatId));
+    setReply(null);
+    setEditing(null);
+    setDeleting(null);
+    setError('');
+    setFocusMessageId(messageId);
+    await loadOlder(chatId, null);
   };
 
   /**
@@ -665,10 +687,14 @@ export const App = () => {
             folderId={folder}
             chats={chats}
             query={query}
+            preview={preview}
             onQuery={setQuery}
             onFolder={setFolder}
             onOpen={id => {
               openChat(id).catch(() => undefined);
+            }}
+            onOpenMessage={(chatId, messageId) => {
+              openChatMessage(chatId, messageId).catch(() => undefined);
             }}
             onRefresh={() => {
               refreshList(true).catch(reason => setError(gateText(reason)));
@@ -724,6 +750,7 @@ export const App = () => {
             onRetry={pendingId => {
               retrySend(pendingId).catch(() => undefined);
             }}
+            focusMessageId={focusMessageId}
           />
           </Suspense>
           </div>

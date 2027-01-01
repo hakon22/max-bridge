@@ -107,6 +107,34 @@ class Desk:
             ],
         }
 
+    async def search_messages(
+        self,
+        telegram_id: int,
+        query: str,
+        *,
+        chat_id: int | None = None,
+        before_ms: int | None = None,
+        before_id: int | None = None,
+        limit: int | None = None,
+    ) -> dict:
+        self.search = (telegram_id, query, chat_id, before_ms, before_id, limit)
+        return {
+            "hits": [
+                {
+                    "chatId": "9",
+                    "messageId": "4",
+                    "time": NOW_MS,
+                    "text": query,
+                    "snippet": query,
+                    "chatTitle": "Анна",
+                    "hasAvatar": False,
+                    "avatarVersion": "",
+                }
+            ],
+            "total": 1,
+            "hasMore": False,
+        }
+
     async def messages(self, telegram_id: int, chat_id: int, before: int | None) -> dict:
         del telegram_id, before
         return {
@@ -211,6 +239,24 @@ def test_stranger_is_forbidden_and_each_user_sees_only_his_chats(
     assert other.status_code == 403
     assert stranger.status_code == 403
     assert desk.seen == [77]
+
+
+def test_search_uses_the_signed_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    desk = Desk()
+    app = _app(monkeypatch, {77}, desk)
+    with TestClient(app) as client:
+        found = client.get(
+            "/api/search?q=елка&chatId=9",
+            headers={"X-Telegram-Init-Data": _signed(77)},
+        )
+        stranger = client.get(
+            "/api/search?q=елка",
+            headers={"X-Telegram-Init-Data": _signed(3)},
+        )
+    assert found.status_code == 200
+    assert found.json()["hits"][0]["messageId"] == "4"
+    assert desk.search[0] == 77
+    assert stranger.status_code == 403
 
 
 def test_reactions_routes_use_signed_user(monkeypatch: pytest.MonkeyPatch) -> None:
