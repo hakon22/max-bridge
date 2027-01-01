@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import json
+import time
 
 from aiogram.types import Update
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -33,6 +34,33 @@ class ClientLogBody(BaseModel):
     """Строки, которые страница сохранила перед перезагрузкой."""
 
     lines: list[str] = []
+
+
+class ClientLogLimiter:
+    """Ведро запросов журнала страницы: около 10 штук в минуту на пользователя."""
+
+    def __init__(self) -> None:
+        self._buckets: dict[int, tuple[float, float]] = {}
+
+    def allow(self, telegram_id: int, now: float) -> bool:
+        """Списывает один запрос, если ведро не пустое.
+
+        Args:
+            telegram_id: Пользователь Telegram.
+            now: Монотонные секунды.
+
+        Returns:
+            Ложь, если лимит уже исчерпан.
+        """
+        capacity = 10.0
+        refill = capacity / 60.0
+        tokens, updated = self._buckets.get(telegram_id, (capacity, now))
+        tokens = min(capacity, tokens + max(0.0, now - updated) * refill)
+        if tokens < 1.0:
+            self._buckets[telegram_id] = (tokens, now)
+            return False
+        self._buckets[telegram_id] = (tokens - 1.0, now)
+        return True
 
 
 def register_http(api_router: APIRouter) -> None:
@@ -177,6 +205,8 @@ async def webapp_session(body: InitDataBody, request: Request) -> JSONResponse:
 async def client_log(body: ClientLogBody, request: Request) -> Response:
     """Пишет сбой страницы в лог. Текст переписки сюда не кладётся.
 
+    Сверх лимита пользователя запрос отбрасывается без записи.
+
     Args:
         body: Короткие строки с клиента.
         request: Подпись в заголовке.
@@ -193,6 +223,9 @@ async def client_log(body: ClientLogBody, request: Request) -> Response:
         )
     except WebAppAuthError as error:
         raise HTTPException(status_code=error.status, detail=error.detail) from error
+    limiter = request.app.state.client_log_limiter
+    if not limiter.allow(viewer.telegram_id, time.monotonic()):
+        return Response(status_code=429)
     lines = []
     for raw in body.lines[:24]:
         text = " ".join(str(raw).split())[:180]

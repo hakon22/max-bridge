@@ -21,7 +21,7 @@ import {
 } from 'react';
 
 import { warmAudio } from '@/audio';
-import { noteEditTap } from '@/clientLog';
+import { beginEditTap, failEditTap, noteEditTap, succeedEditTap } from '@/clientLog';
 import { durationLabel } from '@/format';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import {
@@ -211,6 +211,7 @@ export const Composer = ({
       if (point) {
         noteComposerTapPoint(editTap.current, point.x, point.y);
       }
+      beginEditTap();
       noteEditTap('touchstart save');
     };
     const moveSave = (event: Event) => {
@@ -232,6 +233,7 @@ export const Composer = ({
         }
         noteEditTap(`touchend reject ${reason}`);
         rejectComposerTap(editTap.current);
+        failEditTap();
         return;
       }
       noteEditTap('touchend save');
@@ -243,6 +245,7 @@ export const Composer = ({
       }
       noteEditTap('touchcancel save');
       cancelComposerTap(editTap.current);
+      failEditTap();
     };
     const holdCancel = (event: Event) => {
       armComposerTap(
@@ -254,6 +257,8 @@ export const Composer = ({
       if (point) {
         noteComposerTapPoint(cancelTap.current, point.x, point.y);
       }
+      beginEditTap();
+      noteEditTap('touchstart cancel');
     };
     const moveCancel = (event: Event) => {
       const point = pointOf(event);
@@ -274,15 +279,21 @@ export const Composer = ({
         }
         noteEditTap(`touchend cancel reject ${reason}`);
         rejectComposerTap(cancelTap.current);
+        failEditTap();
         return;
       }
-      releaseComposerTap(cancelTap.current, () => cancelEditRef.current());
+      releaseComposerTap(cancelTap.current, () => {
+        succeedEditTap();
+        cancelEditRef.current();
+      });
     };
     const dropCancel = (): void => {
       if (cancelTap.current.armed && !cancelTap.current.handled) {
         editBlockedRef.current('Отмена правки прервалась.');
       }
+      noteEditTap('touchcancel cancel');
       cancelComposerTap(cancelTap.current);
+      failEditTap();
     };
     if (saveNode instanceof HTMLElement) {
       saveNode.addEventListener('touchstart', holdSave, { passive: false });
@@ -638,11 +649,13 @@ export const Composer = ({
     if (editing) {
       if (busy) {
         noteEditTap('submit busy');
+        failEditTap();
         onEditBlocked('Правка уже сохраняется.');
         return;
       }
       if (!trimmed) {
         noteEditTap('submit empty');
+        failEditTap();
         onEditBlocked('Пустой текст сохранить нельзя.');
         return;
       }
@@ -707,6 +720,8 @@ export const Composer = ({
                 onPointerDown={event => {
                   armComposerTap(event, fieldFocused(), cancelTap.current);
                   noteComposerTapPoint(cancelTap.current, event.clientX, event.clientY);
+                  beginEditTap();
+                  noteEditTap('pointerdown cancel');
                 }}
                 onPointerMove={event => {
                   noteComposerTapMove(cancelTap.current, event.clientX, event.clientY);
@@ -730,9 +745,13 @@ export const Composer = ({
                     }
                     noteEditTap(`pointerup cancel reject ${reason}`);
                     rejectComposerTap(cancelTap.current);
+                    failEditTap();
                     return;
                   }
-                  releaseComposerTap(cancelTap.current, onCancelEdit);
+                  releaseComposerTap(cancelTap.current, () => {
+                    succeedEditTap();
+                    onCancelEdit();
+                  });
                 }}
                 onPointerCancel={() => {
                   if (cancelTap.current.armed && !cancelTap.current.handled) {
@@ -740,10 +759,14 @@ export const Composer = ({
                   }
                   noteEditTap('pointercancel cancel');
                   cancelComposerTap(cancelTap.current);
+                  failEditTap();
                 }}
                 onClick={() => {
                   noteEditTap(cancelTap.current.handled ? 'click cancel skip' : 'click cancel');
-                  clickComposerTap(cancelTap.current, onCancelEdit);
+                  clickComposerTap(cancelTap.current, () => {
+                    succeedEditTap();
+                    onCancelEdit();
+                  });
                 }}
               >
                 <CloseOutlined />
@@ -875,6 +898,7 @@ export const Composer = ({
                   onPointerDown={event => {
                     armComposerTap(event, fieldFocused(), editTap.current);
                     noteComposerTapPoint(editTap.current, event.clientX, event.clientY);
+                    beginEditTap();
                     noteEditTap('pointerdown save');
                   }}
                   onPointerMove={event => {
@@ -902,6 +926,7 @@ export const Composer = ({
                       }
                       noteEditTap(`pointerup reject ${reason}`);
                       rejectComposerTap(editTap.current);
+                      failEditTap();
                       return;
                     }
                     noteEditTap('pointerup save');
@@ -913,6 +938,7 @@ export const Composer = ({
                     }
                     noteEditTap('pointercancel save');
                     cancelComposerTap(editTap.current);
+                    failEditTap();
                   }}
                   onClick={() => {
                     noteEditTap(editTap.current.handled ? 'click save skip' : 'click save');

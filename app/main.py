@@ -10,7 +10,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.fsm.storage.memory import MemoryStorage
 from fastapi import APIRouter, FastAPI
 
-from app.api import register_http
+from app.api import ClientLogLimiter, register_http
 from app.bot.notifier import UserNotifier
 from app.bot.setup import register_handlers, setup_bot_commands
 from app.config import Settings, get_settings, warn_missing_ffmpeg
@@ -63,6 +63,7 @@ def create_app(settings: Settings, *, start_runtime: bool = True) -> FastAPI:
     app.state.webapp = None
     app.state.link = None
     app.state.telegram_sdk = TelegramWebAppScript(settings.telegram_sdk_cache_dir)
+    app.state.client_log_limiter = ClientLogLimiter()
     router = APIRouter()
     register_http(router)
     app.include_router(router)
