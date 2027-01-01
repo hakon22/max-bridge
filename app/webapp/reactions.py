@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from pymax.protocol.enums import Opcode
+import time
+
 from pymax.types.domain.message import ReactionCounter, ReactionInfo
 
 from app.logging import log
@@ -13,7 +14,8 @@ from app.max_runtime.max_resilience import (
 
 _TAG = "Bridge"
 
-# Набор по умолчанию, если сервер не ответил на Opcode 258.
+# PyMax 2.5.0 не экспортирует верифицированный кадр REACTIONS_SETTINGS (258);
+# сервер ждёт chatIds, не chatId — сырой invoke убран, используем этот список.
 DEFAULT_ALLOWED_REACTIONS: tuple[str, ...] = (
     "👍",
     "❤️",
@@ -90,6 +92,21 @@ def present_reaction_event(event: object) -> dict:
 
 
 _REACTIONS_CHUNK = 100
+_ALLOWED_CACHE_TTL_SECONDS = 3600.0
+_allowed_by_chat: dict[tuple[str, int], tuple[float, list[str]]] = {}
+
+
+def clear_allowed_reactions_cache() -> None:
+    """Сбрасывает кэш разрешённых реакций (тесты)."""
+    _allowed_by_chat.clear()
+
+
+def _allowed_scope(client: object) -> str:
+    run = getattr(client, "_bridge_run", None)
+    account_id = getattr(run, "account_id", None) if run is not None else None
+    if isinstance(account_id, int):
+        return f"acct:{account_id}"
+    return "anon"
 
 
 async def hydrate_message_reactions(
@@ -149,7 +166,9 @@ async def hydrate_message_reactions(
 
 
 async def allowed_reactions(client: object, chat_id: int) -> list[str]:
-    """Список emoji, разрешённых MAX в этом чате.
+    """Список emoji для панели реакций в чате.
+
+    Без сырого opcode 258: кэшированный статический набор DEFAULT.
 
     Args:
         client: Клиент PyMax.
@@ -158,10 +177,14 @@ async def allowed_reactions(client: object, chat_id: int) -> list[str]:
     Returns:
         Строки emoji или id реакции.
     """
-    parsed = await _fetch_allowed(client, chat_id)
-    if parsed:
-        return parsed
-    return list(DEFAULT_ALLOWED_REACTIONS)
+    key = (_allowed_scope(client), chat_id)
+    now = time.monotonic()
+    cached = _allowed_by_chat.get(key)
+    if cached is not None and now - cached[0] < _ALLOWED_CACHE_TTL_SECONDS:
+        return list(cached[1])
+    items = list(DEFAULT_ALLOWED_REACTIONS)
+    _allowed_by_chat[key] = (now, items)
+    return list(items)
 
 
 async def toggle_reaction(
@@ -204,37 +227,6 @@ async def toggle_reaction(
         return present_reactions(None)
     info = await add(chat_id=chat_id, message_id=message_id, reaction=cleaned)
     return present_reactions(info)
-
-
-async def _fetch_allowed(client: object, chat_id: int) -> list[str]:
-    """Читает Opcode.REACTIONS_SETTINGS_GET_BY_CHAT_ID (258).
-
-    Args:
-        client: Клиент PyMax.
-        chat_id: Чат.
-
-    Returns:
-        Список реакций или пустой, если разобрать не удалось.
-    """
-    app = getattr(client, "_app", None)
-    if app is None:
-        return []
-    invoke = getattr(app, "invoke", None)
-    if invoke is None:
-        return []
-    try:
-        frame = await run_idempotent_max_read(
-            client,
-            lambda: invoke(
-                Opcode.REACTIONS_SETTINGS_GET_BY_CHAT_ID,
-                {"chatId": chat_id},
-            ),
-        )
-    except Exception as error:
-        log.warning(_TAG, "разрешённые реакции не прочитались", error)
-        return []
-    payload = getattr(frame, "payload", None) or {}
-    return _parse_allowed_payload(payload)
 
 
 def _parse_allowed_payload(payload: dict) -> list[str]:

@@ -6,8 +6,10 @@ import pytest
 from pymax.types.domain.message import ReactionCounter, ReactionInfo
 
 from app.webapp.reactions import (
+    DEFAULT_ALLOWED_REACTIONS,
     _parse_allowed_payload,
     allowed_reactions,
+    clear_allowed_reactions_cache,
     present_reaction_event,
     present_reactions,
     toggle_reaction,
@@ -98,7 +100,26 @@ async def test_toggle_same_emoji_removes() -> None:
 
 
 @pytest.mark.asyncio
-async def test_allowed_reactions_fallback() -> None:
-    items = await allowed_reactions(SimpleNamespace(_app=None), 1)
+async def test_allowed_reactions_uses_default_without_network() -> None:
+    clear_allowed_reactions_cache()
+
+    class App:
+        async def invoke(self, *_args, **_kwargs):
+            raise AssertionError("REACTIONS_SETTINGS 258 must not be called")
+
+    client = SimpleNamespace(
+        _app=App(),
+        _bridge_run=SimpleNamespace(account_id=7),
+    )
+    items = await allowed_reactions(client, 42)
+    assert items == list(DEFAULT_ALLOWED_REACTIONS)
+    again = await allowed_reactions(client, 42)
+    assert again == items
+
+
+@pytest.mark.asyncio
+async def test_allowed_reactions_fallback_without_app() -> None:
+    clear_allowed_reactions_cache()
+    items = await allowed_reactions(SimpleNamespace(_bridge_run=None), 1)
     assert "👍" in items
     assert len(items) >= 5
