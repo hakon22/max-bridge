@@ -201,12 +201,17 @@ def message_preview(message: object, *, own: bool) -> str:
     """
     if message is None:
         return ""
-    text = human_text(str(getattr(message, "text", "") or ""))
-    if not text:
-        attaches = list(getattr(message, "attaches", None) or [])
-        preview_kinds = _MEDIA_KINDS | {"contact", "share", "poll", "call"}
-        if attaches and attachment_kind(attaches[0]) in preview_kinds:
-            text = attachment_label(attaches[0])
+    link = getattr(message, "link", None)
+    if _is_forward_link(link):
+        inner = _forward_preview_body(link)
+        text = f"Переслано: {inner}" if inner else "Переслано"
+    else:
+        text = human_text(str(getattr(message, "text", "") or ""))
+        if not text:
+            attaches = list(getattr(message, "attaches", None) or [])
+            preview_kinds = _MEDIA_KINDS | {"contact", "share", "poll", "call"}
+            if attaches and attachment_kind(attaches[0]) in preview_kinds:
+                text = attachment_label(attaches[0])
     text = " ".join(text.split())
     if own and text:
         text = f"Вы: {text}"
@@ -592,6 +597,32 @@ def _is_reply_link(link: object | None) -> bool:
         return False
     kind = _link_kind(link)
     return kind == LinkType.REPLY.value
+
+
+def _forward_preview_body(link: object) -> str:
+    """Короткий текст или подпись вложения из пересланного сообщения.
+
+    Args:
+        link: ForwardLink.
+
+    Returns:
+        Тело без префикса «Переслано» или пустая строка.
+    """
+    nested = getattr(link, "message", None)
+    if nested is None:
+        return ""
+    text = human_text(str(getattr(nested, "text", "") or ""))
+    text = " ".join(text.split())
+    if text:
+        return text[:100]
+    attaches = list(getattr(nested, "attaches", None) or [])
+    preview_kinds = _MEDIA_KINDS | {"contact", "share", "poll", "call"}
+    if attaches and attachment_kind(attaches[0]) in preview_kinds:
+        return attachment_label(attaches[0])
+    inner_link = getattr(nested, "link", None)
+    if _is_forward_link(inner_link):
+        return _forward_preview_body(inner_link)
+    return ""
 
 
 def _is_forward_link(link: object | None) -> bool:
