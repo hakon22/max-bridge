@@ -1,5 +1,6 @@
 import { api, blobUrlCount } from '@/api';
 import { liveAudioCount, liveStreamCount } from '@/audio';
+import { createEditTapLog } from '@/editTapLog';
 import { hideAfterHeartbeat } from '@/pageLife';
 
 const faultKey = 'mb-client-faults';
@@ -84,6 +85,60 @@ export const watchPageLife = (): void => {
   }
   bindLife();
   bindTelegram();
+};
+
+const editTapLog = createEditTapLog(
+  lines => {
+    api<void>('/api/client-log', {
+      method: 'POST',
+      body: JSON.stringify({ lines }),
+    }).catch(() => undefined);
+  },
+  {
+    schedule: (run, delayMs) => window.setTimeout(run, delayMs),
+    cancel: id => window.clearTimeout(id),
+  },
+);
+
+/**
+ * Начинает журнал касания галочки или отмены.
+ *
+ * Повторный вызов того же касания строки не сбрасывает.
+ */
+export const beginEditTap = (): void => {
+  editTapLog.begin();
+};
+
+/**
+ * Кладёт решение касания в журнал этого нажатия.
+ *
+ * На сервер строка сама не уходит. Текст сообщения сюда не кладётся.
+ *
+ * @param line - Короткая причина без префикса.
+ */
+export const noteEditTap = (line: string): void => {
+  const text = `[EditTap] ${line}`.replace(/\s+/g, ' ').trim().slice(0, 180);
+  if (text === '[EditTap]') {
+    return;
+  }
+  console.info(text);
+  editTapLog.note(line);
+};
+
+/**
+ * Касание не сохранилось: отказ, ранний выход или ошибка.
+ *
+ * Строки уходят одним запросом после короткой паузы.
+ */
+export const failEditTap = (): void => {
+  editTapLog.fail();
+};
+
+/**
+ * Касание дошло до сохранения или отмены. Журнал этого нажатия не отправляется.
+ */
+export const succeedEditTap = (): void => {
+  editTapLog.succeed();
 };
 
 /**

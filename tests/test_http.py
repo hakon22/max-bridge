@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from app.api import ClientLogLimiter
 from app.config import Settings
 from app.init_data import validate_init_data
 from app.main import create_app
@@ -113,12 +114,94 @@ def test_client_log_is_a_warning_and_rejects_a_bad_signature(
                 json={"lines": ["gesture 1 down", "TypeError x"]},
                 headers={"X-Telegram-Init-Data": _signed(77)},
             )
+            tapped = client.post(
+                "/api/client-log",
+                json={"lines": ["[EditTap] pointerup reject NODE"]},
+                headers={"X-Telegram-Init-Data": _signed(77)},
+            )
     assert denied.status_code == 401
     assert accepted.status_code == 204
+    assert tapped.status_code == 204
     assert any(
         "сбой страницы" in record.message and "user=77" in record.message
         for record in caplog.records
     )
+    assert any(
+        "правка" in record.message and "[EditTap] pointerup reject NODE" in record.message
+        for record in caplog.records
+    )
+
+
+def test_client_log_rate_limit_is_per_user_and_keeps_size_caps(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr("app.webapp.auth.validate_init_data", _validate_at_fixed_time)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr("app.api.time.monotonic", lambda: clock["now"])
+    app = create_app(_settings(), start_runtime=False)
+    app.state.repository = Members({77, 78})
+    headers = {"X-Telegram-Init-Data": _signed(77)}
+    with TestClient(app) as client:
+        with caplog.at_level("WARNING", logger="max_bridge"):
+            for index in range(10):
+                accepted = client.post(
+                    "/api/client-log",
+                    json={"lines": [f"ok {index}"]},
+                    headers=headers,
+                )
+                assert accepted.status_code == 204
+            blocked = client.post(
+                "/api/client-log",
+                json={"lines": ["too many"]},
+                headers=headers,
+            )
+            other = client.post(
+                "/api/client-log",
+                json={"lines": ["other user"]},
+                headers={"X-Telegram-Init-Data": _signed(78)},
+            )
+            clock["now"] = 1006.0
+            later = client.post(
+                "/api/client-log",
+                json={"lines": ["after refill"]},
+                headers=headers,
+            )
+            long_line = "я" * 200
+            capped = client.post(
+                "/api/client-log",
+                json={"lines": [long_line, *[f"line {index}" for index in range(30)]]},
+                headers={"X-Telegram-Init-Data": _signed(78)},
+            )
+    assert blocked.status_code == 429
+    assert other.status_code == 204
+    assert later.status_code == 204
+    assert capped.status_code == 204
+    assert not any("too many" in record.message for record in caplog.records)
+    assert any("after refill" in record.message for record in caplog.records)
+    capped_record = next(record.message for record in caplog.records if "line 0" in record.message)
+    assert "я" * 180 in capped_record
+    assert "я" * 181 not in capped_record
+    assert "line 22" in capped_record
+    assert "line 23" not in capped_record
+
+
+def test_client_log_limiter_evicts_idle_buckets_and_caps_size() -> None:
+    limiter = ClientLogLimiter()
+    assert limiter.allow(1, 0.0)
+    assert limiter.allow(2, 10.0)
+    assert limiter.allow(3, 121.0)
+    assert 1 not in limiter._buckets
+    assert 2 in limiter._buckets
+    assert 3 in limiter._buckets
+
+    capped = ClientLogLimiter()
+    for user_id in range(1001):
+        assert capped.allow(user_id, 0.0)
+    assert len(capped._buckets) == 1000
+    assert 0 not in capped._buckets
+    assert 1 in capped._buckets
+    assert 1000 in capped._buckets
 
 
 def test_socket_closes_on_bad_init_data() -> None:

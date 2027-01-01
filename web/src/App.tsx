@@ -3,7 +3,7 @@ import ruRU from 'antd/locale/ru_RU';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
 import { ApiError, api, gateText, setInitData, toApiError } from '@/api';
-import { flushClientLog } from '@/clientLog';
+import { failEditTap, flushClientLog, noteEditTap, succeedEditTap } from '@/clientLog';
 import { DeleteConfirm } from '@/components/DeleteConfirm';
 import { LoginScreen } from '@/components/LoginScreen';
 import { MediaViewer } from '@/components/MediaViewer';
@@ -483,20 +483,28 @@ export const App = () => {
    */
   const saveEdit = async (text: string): Promise<void> => {
     if (openId === null || openId === undefined || editing === null) {
+      noteEditTap('save missing');
+      failEditTap();
       setError('Не удалось изменить сообщение.');
       return;
     }
     const previous = editing;
     const cleaned = text.trim();
     if (!cleaned) {
+      noteEditTap('save empty');
+      failEditTap();
       setError('Пустой текст сохранить нельзя.');
       return;
     }
     if (previous.id.startsWith('pending:')) {
+      noteEditTap('save pending');
+      failEditTap();
       setError('Сообщение ещё отправляется.');
       return;
     }
     if (!claimEditLock(editingIds.current, previous.id)) {
+      noteEditTap('save locked');
+      failEditTap();
       setError('Правка уже сохраняется.');
       return;
     }
@@ -508,6 +516,7 @@ export const App = () => {
           edited: true,
         }));
         setEditing(null);
+        succeedEditTap();
         return;
       }
       dispatch(messagePatched({
@@ -530,8 +539,11 @@ export const App = () => {
         dispatch(messagePatched(saved));
         setEditing(null);
         haptic('success');
+        succeedEditTap();
       } catch (reason) {
         dispatch(messagePatched(previous));
+        noteEditTap('save error');
+        failEditTap();
         setError(gateText(reason));
       } finally {
         setBusy(false);
@@ -787,7 +799,11 @@ export const App = () => {
             }}
             onSend={(text, files, voice) => {
               if (editing) {
-                saveEdit(text).catch(() => undefined);
+                saveEdit(text).catch(() => {
+                  noteEditTap('save throw');
+                  failEditTap();
+                  setError('Не удалось изменить сообщение.');
+                });
                 return;
               }
               send(text, files, voice).catch(() => undefined);
