@@ -27,6 +27,9 @@ _MISS_TTL_SECONDS = 600.0
 _MSG_FETCH_TTL_SECONDS = 45.0
 _MSG_FETCH_CACHE_MAX = 256
 _HYDRATE_TIMEOUT_SECONDS = 3.0
+_HYDRATE_LIVE_TIMEOUT_SECONDS = 1.5
+_MAX_FORWARD_HYDRATE_DEPTH = 5
+_MAX_HYDRATE_PASSES = 5
 _MISS = ""
 _resolved_urls: dict[tuple[str, int, int, int], tuple[float, str]] = {}
 _inflight: dict[tuple[str, int, int, int], asyncio.Task[str | None]] = {}
@@ -117,6 +120,8 @@ async def attachment_source_forward(
     forward_depth: int,
     index: int,
     role: str,
+    *,
+    cache_scope: str | None = None,
 ) -> str | None:
     """Ссылка на вложение внутри пересылки в текущем чате.
 
@@ -129,11 +134,18 @@ async def attachment_source_forward(
         forward_depth: Сколько уровней FORWARD пройти от корня.
         index: Индекс во вложениях вложенного сообщения.
         role: file, poster или lottie.
+        cache_scope: Область кэша MSG_GET; без неё client_fetch_scope(client).
 
     Returns:
         Ссылка или None.
     """
-    nested = await _forward_nested_for_media(client, envelope, forward_depth)
+    scope = cache_scope or client_fetch_scope(client)
+    nested = await _forward_nested_for_media(
+        client,
+        envelope,
+        forward_depth,
+        cache_scope=scope,
+    )
     if nested is None:
         return None
     attaches = list(getattr(nested, "attaches", None) or [])
@@ -328,6 +340,7 @@ async def resolve_forward_nested(
     forward_depth: int,
     *,
     cache_scope: str,
+    include_envelope: bool = True,
 ) -> object | None:
     """Догружает вложенную пересылку и патчит link.message на месте.
 
@@ -338,6 +351,7 @@ async def resolve_forward_nested(
         envelope: Сообщение-обёртка.
         forward_depth: Уровень FORWARD.
         cache_scope: Область кэша MSG_GET.
+        include_envelope: Разрешить чтение по id обёртки (второй раунд).
 
     Returns:
         Актуальное вложенное сообщение или None.
@@ -345,7 +359,12 @@ async def resolve_forward_nested(
     current = forward_nested_message(envelope, forward_depth)
     if current is None or not forward_level_needs_hydration(envelope, forward_depth):
         return current
-    for chat_id, message_id in forward_message_fetch_candidates(envelope, forward_depth):
+    candidates = forward_message_fetch_candidates(
+        envelope,
+        forward_depth,
+        include_envelope=include_envelope,
+    )
+    for chat_id, message_id in candidates:
         if not forward_level_needs_hydration(envelope, forward_depth):
             return forward_nested_message(envelope, forward_depth)
         full = _cache_get_snapshot(cache_scope, chat_id, message_id)
@@ -376,32 +395,38 @@ def _collect_hydration_work(messages: list) -> list[tuple[object, int]]:
     for message in messages:
         if not is_forward_link(getattr(message, "link", None)):
             continue
-        depth = 0
-        while forward_nested_message(message, depth) is not None:
+        for depth in range(_MAX_FORWARD_HYDRATE_DEPTH):
+            if forward_nested_message(message, depth) is None:
+                break
             token = (id(message), depth)
             if token not in seen and forward_level_needs_hydration(message, depth):
                 seen.add(token)
                 work.append((message, depth))
-            depth += 1
     return work
 
 
-async def _prefetch_hydration_messages(
+async def _prefetch_hydration_work(
     client: object,
-    messages: list,
+    work: list[tuple[object, int]],
     cache_scope: str,
+    *,
+    include_envelope: bool,
 ) -> None:
-    """Пакетный MSG_GET по чатам перед патчем пересылок.
+    """Пакетный MSG_GET по чатам для списка уровней пересылки.
 
     Args:
         client: Клиент MAX.
-        messages: Сообщения ленты.
+        work: Пары (обёртка, глубина).
         cache_scope: Область кэша.
+        include_envelope: Подмешивать id обёртки в пакет.
     """
-    work = _collect_hydration_work(messages)
     by_chat: dict[int, set[int]] = {}
     for envelope, depth in work:
-        for chat_id, message_id in forward_message_fetch_candidates(envelope, depth):
+        for chat_id, message_id in forward_message_fetch_candidates(
+            envelope,
+            depth,
+            include_envelope=include_envelope,
+        ):
             by_chat.setdefault(chat_id, set()).add(message_id)
     for chat_id, message_ids in by_chat.items():
         await _batch_prefetch_messages(client, cache_scope, chat_id, sorted(message_ids))
@@ -415,22 +440,51 @@ async def _hydrate_forward_attachments_inner(
 ) -> None:
     """Гидратация без общего таймаута.
 
+    После каждого прохода пересчитывает глубины: вложенный FORWARD может
+    появиться только после MSG_GET внешней оболочки.
+
     Args:
         client: Клиент MAX.
         messages: Одно или несколько сообщений.
         cache_scope: Область кэша MSG_GET.
     """
-    if len(messages) > 1:
-        await _prefetch_hydration_messages(client, messages, cache_scope)
-    work = _collect_hydration_work(messages)
-    for envelope, depth in work:
-        await resolve_forward_nested(
+    for _pass in range(_MAX_HYDRATE_PASSES):
+        work = _collect_hydration_work(messages)
+        if not work:
+            return
+        await _prefetch_hydration_work(
             client,
-            envelope,
-            depth,
-            cache_scope=cache_scope,
+            work,
+            cache_scope,
+            include_envelope=False,
         )
-        await asyncio.sleep(0)
+        for envelope, depth in work:
+            await resolve_forward_nested(
+                client,
+                envelope,
+                depth,
+                cache_scope=cache_scope,
+                include_envelope=False,
+            )
+            await asyncio.sleep(0)
+        follow_up = _collect_hydration_work(messages)
+        if not follow_up:
+            return
+        await _prefetch_hydration_work(
+            client,
+            follow_up,
+            cache_scope,
+            include_envelope=True,
+        )
+        for envelope, depth in follow_up:
+            await resolve_forward_nested(
+                client,
+                envelope,
+                depth,
+                cache_scope=cache_scope,
+                include_envelope=True,
+            )
+            await asyncio.sleep(0)
 
 
 async def hydrate_forward_attachments(
@@ -438,7 +492,7 @@ async def hydrate_forward_attachments(
     message: object,
     *,
     cache_scope: str,
-    timeout: float = _HYDRATE_TIMEOUT_SECONDS,
+    timeout: float = _HYDRATE_LIVE_TIMEOUT_SECONDS,
 ) -> None:
     """Перед present_message подтягивает baseUrl пересланных фото через MSG_GET.
 

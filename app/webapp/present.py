@@ -767,39 +767,74 @@ def forward_media_owner(envelope: object, forward_depth: int) -> tuple[int | Non
     return chat_id, message_id
 
 
-def forward_message_fetch_candidates(
+def forward_message_source_candidate(
     envelope: object,
     forward_depth: int,
-) -> list[tuple[int, int]]:
-    """Куда сходить MSG_GET, чтобы добрать вложения пересылки.
+) -> tuple[int, int] | None:
+    """Исходный чат и id вложенного сообщения пересылки.
 
     Args:
         envelope: Обёртка в открытом чате.
         forward_depth: Уровень FORWARD.
 
     Returns:
+        Пара (chat_id, message_id) или None.
+    """
+    nested = forward_nested_message(envelope, forward_depth)
+    if nested is None:
+        return None
+    nested_chat = int_or_none(getattr(nested, "chat_id", None))
+    nested_message = int_or_none(getattr(nested, "id", None))
+    link = forward_link_at(envelope, forward_depth)
+    link_chat = int_or_none(getattr(link, "chat_id", None)) if link is not None else None
+    source_chat = nested_chat if nested_chat is not None else link_chat
+    if source_chat in (None, 0) or nested_message is None:
+        return None
+    return (source_chat, nested_message)
+
+
+def forward_message_envelope_candidate(envelope: object) -> tuple[int, int] | None:
+    """Чат и id обёртки в открытом диалоге.
+
+    Args:
+        envelope: Сообщение-обёртка.
+
+    Returns:
+        Пара или None.
+    """
+    envelope_chat = int_or_none(getattr(envelope, "chat_id", None))
+    envelope_message = int_or_none(getattr(envelope, "id", None))
+    if envelope_chat is None or envelope_message is None:
+        return None
+    return (envelope_chat, envelope_message)
+
+
+def forward_message_fetch_candidates(
+    envelope: object,
+    forward_depth: int,
+    *,
+    include_envelope: bool = True,
+) -> list[tuple[int, int]]:
+    """Куда сходить MSG_GET, чтобы добрать вложения пересылки.
+
+    Args:
+        envelope: Обёртка в открытом чате.
+        forward_depth: Уровень FORWARD.
+        include_envelope: Добавлять пару обёртки (второй раунд).
+
+    Returns:
         Уникальные пары (chat_id, message_id) в порядке приоритета.
     """
     found: list[tuple[int, int]] = []
     seen: set[tuple[int, int]] = set()
-    nested = forward_nested_message(envelope, forward_depth)
-    if nested is not None:
-        nested_chat = int_or_none(getattr(nested, "chat_id", None))
-        nested_message = int_or_none(getattr(nested, "id", None))
-        link = forward_link_at(envelope, forward_depth)
-        link_chat = int_or_none(getattr(link, "chat_id", None)) if link is not None else None
-        source_chat = nested_chat if nested_chat is not None else link_chat
-        if source_chat not in (None, 0) and nested_message is not None:
-            pair = (source_chat, nested_message)
-            if pair not in seen:
-                seen.add(pair)
-                found.append(pair)
-    envelope_chat = int_or_none(getattr(envelope, "chat_id", None))
-    envelope_message = int_or_none(getattr(envelope, "id", None))
-    if envelope_chat is not None and envelope_message is not None:
-        pair = (envelope_chat, envelope_message)
-        if pair not in seen:
-            found.append(pair)
+    source = forward_message_source_candidate(envelope, forward_depth)
+    if source is not None:
+        seen.add(source)
+        found.append(source)
+    if include_envelope:
+        envelope_pair = forward_message_envelope_candidate(envelope)
+        if envelope_pair is not None and envelope_pair not in seen:
+            found.append(envelope_pair)
     return found
 
 

@@ -514,6 +514,7 @@ class MiniAppService:
             self._sent.remember(account_id, message)
             if client is not None:
                 touch_last_message(client, message)
+        await self.prepare_live_message(run, client, message)
         pushed = await self._push_message(run, client, message, kind)
         target = "socket" if pushed else "history"
         self._log_feed(message, origin, True, target=target)
@@ -701,6 +702,7 @@ class MiniAppService:
                     message.chat_id = chat_id
                 except Exception:
                     pass
+            hydrate_scope = _hydrate_scope(run, run.client)
             if forward_depth is not None:
                 url = await attachment_source_forward(
                     run.client,
@@ -708,6 +710,7 @@ class MiniAppService:
                     forward_depth,
                     index,
                     role,
+                    cache_scope=hydrate_scope,
                 )
             else:
                 url = await attachment_source(run.client, message, index, role)
@@ -718,6 +721,7 @@ class MiniAppService:
                         0,
                         index,
                         role,
+                        cache_scope=hydrate_scope,
                     )
         if not url:
             log.info(
@@ -738,6 +742,26 @@ class MiniAppService:
             url,
             lottie=role == "lottie",
         )
+
+    async def prepare_live_message(self, run: object, client: object, message: object) -> None:
+        """Гидратация пересылок для live-события до захвата run.lock.
+
+        Args:
+            run: Прогон.
+            client: Клиент MAX.
+            message: Событие ленты.
+        """
+        if client is None:
+            return
+        await self._ensure_forward_senders(client, [message])
+        try:
+            await hydrate_forward_attachments(
+                client,
+                message,
+                cache_scope=_hydrate_scope(run, client),
+            )
+        except Exception as error:
+            log.warning(self._tag, "гидратация пересылки в сокете пропущена", error)
 
     async def on_message(self, run: object, client: object, message: object) -> None:
         """Новое сообщение в сокет. Вызывается уже под замком прогона.
@@ -1164,15 +1188,6 @@ class MiniAppService:
         feed_kind = kind if kind in {"message", "edit"} else "message"
         chat_id = getattr(message, "chat_id", None)
         chat = _find_chat(client, chat_id) if chat_id is not None else None
-        await self._ensure_forward_senders(client, [message])
-        try:
-            await hydrate_forward_attachments(
-                client,
-                message,
-                cache_scope=_hydrate_scope(run, client),
-            )
-        except Exception as error:
-            log.warning(self._tag, "гидратация пересылки в сокете пропущена", error)
         try:
             body = present_message(message, client, chat)
         except Exception as error:
