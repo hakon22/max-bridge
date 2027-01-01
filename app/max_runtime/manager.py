@@ -19,7 +19,6 @@ from app.delivery import Bridge
 from app.logging import log
 from app.max_runtime.login_flow import auth_request_details, login_failure_kind
 from app.max_runtime.providers import BotPasswordProvider, BotSmsCodeProvider, RefusingCodeProvider
-from app.max_runtime.max_resilience import install_max_resilience
 from app.max_runtime.reply_wire import install_reply_wire, log_inbound_reply, message_from_notice
 from app.max_runtime.store import DatabaseSessionStore, RepositorySessionBlob
 from app.models import MaxAccount
@@ -179,7 +178,6 @@ class MaxManager:
         self._live_seen: deque[tuple[int, int]] = deque(maxlen=200)
         self._tag = "MaxManager"
         install_reply_wire()
-        install_max_resilience()
 
     def attach_link_tracker(self, tracker: object) -> None:
         """Подключает трекер шага входа Mini App.
@@ -239,27 +237,23 @@ class MaxManager:
             return None
         return run
 
-    def connection_health(self) -> list[dict[str, object]]:
-        """Состояние сокета MAX по активным прогонам для /api/health.
+    def connection_health(self) -> dict[str, int]:
+        """Сводка сокетов MAX для /api/health без идентификаторов аккаунтов.
 
         Returns:
-            Список записей accountId, phase, connected.
+            Число подключённых и всего активных прогонов.
         """
         from app.max_runtime.max_resilience import client_connection_ready
 
-        rows: list[dict[str, object]] = []
+        total = 0
+        connected = 0
         for run in self._runs.values():
             if run.stopping:
                 continue
-            rows.append(
-                {
-                    "accountId": run.account_id,
-                    "alive": run.alive,
-                    "phase": run.max_phase.value,
-                    "connected": client_connection_ready(run.client),
-                }
-            )
-        return rows
+            total += 1
+            if client_connection_ready(run.client):
+                connected += 1
+        return {"connected": connected, "total": total}
 
     def alive_runs(self) -> list[AccountRun]:
         """Клиенты, которые сейчас на связи.

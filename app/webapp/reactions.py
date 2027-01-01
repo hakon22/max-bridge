@@ -6,6 +6,10 @@ from pymax.protocol.enums import Opcode
 from pymax.types.domain.message import ReactionCounter, ReactionInfo
 
 from app.logging import log
+from app.max_runtime.max_resilience import (
+    run_idempotent_max_read,
+    wait_max_session_before_send,
+)
 
 _TAG = "Bridge"
 
@@ -118,7 +122,10 @@ async def hydrate_message_reactions(
     for offset in range(0, len(need), _REACTIONS_CHUNK):
         chunk = need[offset : offset + _REACTIONS_CHUNK]
         try:
-            batch = await getter(chat_id, chunk)
+            batch = await run_idempotent_max_read(
+                client,
+                lambda: getter(chat_id, chunk),
+            )
         except Exception as error:
             log.warning(_TAG, "реакции истории не прочитались", error)
             return
@@ -181,6 +188,9 @@ async def toggle_reaction(
     remove = getattr(client, "remove_reaction", None)
     if add is None or remove is None:
         return None
+    if not await wait_max_session_before_send(client):
+        log.warning(_TAG, "реакция не отправлена: MAX не на связи")
+        return None
     cleaned = (emoji or "").strip()
     if cleaned and current_mine == cleaned:
         info = await remove(chat_id=chat_id, message_id=message_id)
@@ -213,9 +223,12 @@ async def _fetch_allowed(client: object, chat_id: int) -> list[str]:
     if invoke is None:
         return []
     try:
-        frame = await invoke(
-            Opcode.REACTIONS_SETTINGS_GET_BY_CHAT_ID,
-            {"chatId": chat_id},
+        frame = await run_idempotent_max_read(
+            client,
+            lambda: invoke(
+                Opcode.REACTIONS_SETTINGS_GET_BY_CHAT_ID,
+                {"chatId": chat_id},
+            ),
         )
     except Exception as error:
         log.warning(_TAG, "разрешённые реакции не прочитались", error)
