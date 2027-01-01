@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import json
 import time
+from collections import OrderedDict
 
 from aiogram.types import Update
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -37,10 +38,13 @@ class ClientLogBody(BaseModel):
 
 
 class ClientLogLimiter:
-    """Ведро запросов журнала страницы: около 10 штук в минуту на пользователя."""
+    """Ведро запросов журнала страницы: около 10 штук в минуту на пользователя.
+
+    Простаивающие вёдра снимаются, число записей не больше 1000.
+    """
 
     def __init__(self) -> None:
-        self._buckets: dict[int, tuple[float, float]] = {}
+        self._buckets: OrderedDict[int, tuple[float, float]] = OrderedDict()
 
     def allow(self, telegram_id: int, now: float) -> bool:
         """Списывает один запрос, если ведро не пустое.
@@ -52,15 +56,33 @@ class ClientLogLimiter:
         Returns:
             Ложь, если лимит уже исчерпан.
         """
+        self._prune(now)
         capacity = 10.0
         refill = capacity / 60.0
         tokens, updated = self._buckets.get(telegram_id, (capacity, now))
         tokens = min(capacity, tokens + max(0.0, now - updated) * refill)
-        if tokens < 1.0:
-            self._buckets[telegram_id] = (tokens, now)
-            return False
-        self._buckets[telegram_id] = (tokens - 1.0, now)
-        return True
+        allowed = tokens >= 1.0
+        left = tokens - 1.0 if allowed else tokens
+        self._buckets[telegram_id] = (left, now)
+        self._buckets.move_to_end(telegram_id)
+        while len(self._buckets) > 1000:
+            self._buckets.popitem(last=False)
+        return allowed
+
+    def _prune(self, now: float) -> None:
+        """Снимает вёдра, которые не трогали дольше двух окон пополнения.
+
+        Обход идёт с самого давнего касания и останавливается на живой записи.
+
+        Args:
+            now: Монотонные секунды.
+        """
+        idle = 120.0
+        while self._buckets:
+            _telegram_id, (_tokens, updated) = next(iter(self._buckets.items()))
+            if now - updated <= idle:
+                return
+            self._buckets.popitem(last=False)
 
 
 def register_http(api_router: APIRouter) -> None:
