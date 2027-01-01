@@ -19,6 +19,7 @@ from pymax.types.domain.login import LoginResponse
 from pymax.types.domain.message import Message
 from pymax.types.events.message import MessageDeleteEvent
 
+from app.max_runtime.max_resilience import install_max_resilience
 from app.max_runtime.reply_wire import install_reply_wire
 
 _PATCHED = False
@@ -57,3 +58,4 @@ def relax_incoming_models() -> None:
 
 relax_incoming_models()
 install_reply_wire()
+install_max_resilience()

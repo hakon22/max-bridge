@@ -55,13 +55,18 @@ def register_http(api_router: APIRouter) -> None:
     register_webapp(api_router)
 
 
-async def health() -> dict[str, str]:
+async def health(request: Request) -> dict[str, object]:
     """Проверка, что процесс жив. Базу и бота здесь не трогаем.
 
     Returns:
-        Короткий JSON.
+        Короткий JSON и при поднятом runtime — состояние сокетов MAX.
     """
-    return {"status": "ok"}
+    body: dict[str, object] = {"status": "ok"}
+    context = getattr(request.app.state, "context", None)
+    manager = getattr(context, "max_manager", None) if context is not None else None
+    if manager is not None:
+        body["max"] = manager.connection_health()
+    return body
 
 
 async def telegram_webapp_script(request: Request) -> Response:
