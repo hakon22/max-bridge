@@ -7,23 +7,27 @@ import time
 from app.logging import log
 from app.webapp.cache import http_url
 from app.webapp.present import (
-    _attach_field,
-    _int_or_none,
     attachment_kind,
     chat_avatar_url,
     forward_link_at,
     forward_media_owner,
+    forward_message_fetch_candidates,
     forward_nested_message,
+    int_or_none,
+    photo_direct_url,
     sticker_lottie_url,
     user_avatar_url,
 )
 
 _URL_TTL_SECONDS = 90.0
 _MISS_TTL_SECONDS = 600.0
+_MSG_FETCH_TTL_SECONDS = 45.0
 _MISS = ""
 _resolved_urls: dict[tuple[str, int, int, int], tuple[float, str]] = {}
 _inflight: dict[tuple[str, int, int, int], asyncio.Task[str | None]] = {}
+_message_fetch_cache: dict[tuple[int, int], tuple[float, object | None]] = {}
 _url_lock = asyncio.Lock()
+_fetch_lock = asyncio.Lock()
 
 
 def avatar_source(client: object, kind: str, entity_id: int) -> str | None:
@@ -62,7 +66,7 @@ async def attachment_source_forward(
     """Ссылка на вложение внутри пересылки в текущем чате.
 
     Берёт attach из link.message (и вложенных FORWARD). Файлы и видео
-    запрашиваются с chat_id и id исходного вложенного сообщения.
+    сначала спрашиваются с id исходника, при неудаче — с id обёртки.
 
     Args:
         client: Клиент MAX.
@@ -84,12 +88,65 @@ async def attachment_source_forward(
     return await attachment_source(client, proxy, index, role)
 
 
+def _nested_needs_refresh(nested: object) -> bool:
+    """Нужен ли MSG_GET, чтобы добрать baseUrl или список вложений.
+
+    Args:
+        nested: Вложенное сообщение пересылки.
+
+    Returns:
+        True, если прокси фото сейчас не сможет взять URL.
+    """
+    attaches = list(getattr(nested, "attaches", None) or [])
+    if not attaches:
+        return True
+    for attach in attaches:
+        if attachment_kind(attach) == "photo" and photo_direct_url(attach) is None:
+            return True
+    return False
+
+
+async def _cached_get_message(client: object, chat_id: int, message_id: int) -> object | None:
+    """Короткий кэш MSG_GET на несколько вложений одного сообщения.
+
+    Args:
+        client: Клиент MAX.
+        chat_id: Чат.
+        message_id: Сообщение.
+
+    Returns:
+        Сообщение или None.
+    """
+    key = (chat_id, message_id)
+    async with _fetch_lock:
+        row = _message_fetch_cache.get(key)
+        if row is not None and time.monotonic() - row[0] < _MSG_FETCH_TTL_SECONDS:
+            return row[1]
+    getter = getattr(client, "get_message", None)
+    if getter is None:
+        return None
+    try:
+        full = await getter(chat_id, message_id)
+    except Exception as error:
+        log.info(
+            "Media",
+            "MSG_GET не прочитался",
+            f"chat={chat_id}",
+            f"message={message_id}",
+            f"error={getattr(error, 'error', None) or type(error).__name__}",
+        )
+        full = None
+    async with _fetch_lock:
+        _message_fetch_cache[key] = (time.monotonic(), full)
+    return full
+
+
 async def _forward_nested_for_media(
     client: object,
     envelope: object,
     forward_depth: int,
 ) -> object | None:
-    """Вложенное сообщение пересылки; при пустых attaches догружает исходник.
+    """Вложенное сообщение пересылки; при необходимости догружает через MSG_GET.
 
     Args:
         client: Клиент MAX.
@@ -102,24 +159,27 @@ async def _forward_nested_for_media(
     nested = forward_nested_message(envelope, forward_depth)
     if nested is None:
         return None
-    if list(getattr(nested, "attaches", None) or []):
+    if not _nested_needs_refresh(nested):
         return nested
-    chat_id, message_id = forward_media_owner(envelope, forward_depth)
-    getter = getattr(client, "get_message", None)
-    if getter is None or chat_id is None or message_id is None:
-        return nested
-    try:
-        full = await getter(chat_id, message_id)
-    except Exception as error:
-        log.info(
-            "Media",
-            "исходник пересылки не прочитался",
-            f"chat={chat_id}",
-            f"message={message_id}",
-            f"error={getattr(error, 'error', None) or type(error).__name__}",
-        )
-        return nested
-    return full if full is not None else nested
+    for chat_id, message_id in forward_message_fetch_candidates(envelope, forward_depth):
+        full = await _cached_get_message(client, chat_id, message_id)
+        if full is None:
+            continue
+        if (
+            chat_id == int_or_none(getattr(envelope, "chat_id", None))
+            and int_or_none(
+                getattr(envelope, "id", None),
+            )
+            == message_id
+        ):
+            refreshed = forward_nested_message(full, forward_depth)
+        else:
+            refreshed = full
+        if refreshed is not None and not _nested_needs_refresh(refreshed):
+            return refreshed
+        if refreshed is not None and list(getattr(refreshed, "attaches", None) or []):
+            return refreshed
+    return nested
 
 
 def _forward_proxy_message(
@@ -135,17 +195,20 @@ def _forward_proxy_message(
         attaches: Полный список attaches вложенного сообщения.
 
     Returns:
-        Объект с chat_id, id и attaches.
+        Объект с chat_id, id, attaches и id обёртки для повтора.
     """
     from types import SimpleNamespace
 
     chat_id, message_id = forward_media_owner(envelope, forward_depth)
-    link = forward_link_at(envelope, forward_depth)
+    envelope_chat = int_or_none(getattr(envelope, "chat_id", None))
+    envelope_message = int_or_none(getattr(envelope, "id", None))
     return SimpleNamespace(
         chat_id=chat_id,
         id=message_id,
-        link=link,
+        link=forward_link_at(envelope, forward_depth),
         attaches=attaches,
+        envelope_chat_id=envelope_chat,
+        envelope_message_id=envelope_message,
     )
 
 
@@ -166,8 +229,6 @@ async def attachment_source(
     Returns:
         Ссылка или None, если файла нет.
     """
-    chat_id = getattr(message, "chat_id", None)
-    message_id = getattr(message, "id", None)
     attaches = list(getattr(message, "attaches", None) or [])
     if index < 0 or index >= len(attaches):
         return None
@@ -178,25 +239,34 @@ async def attachment_source(
     if role == "lottie" and kind == "sticker":
         return sticker_lottie_url(attach)
     if kind == "photo":
-        direct = http_url(_attach_field(attach, "base_url", "baseUrl"))
-        if direct is not None:
-            return direct
-        photo_id = _int_or_none(_attach_field(attach, "photo_id", "photoId"))
-        if photo_id is not None:
-            return await _remote_url(
-                client,
-                "get_file_by_id",
-                chat_id,
-                message_id,
-                photo_id,
-            )
-        return None
+        return photo_direct_url(attach)
     if kind in {"voice", "audio", "file", "video"}:
         return await _media_url(client, message, attach, kind)
     if kind == "sticker":
         direct = http_url(getattr(attach, "url", None))
         return direct or http_url(getattr(attach, "lottie_url", None))
     return None
+
+
+def _media_owner_pairs(message: object) -> list[tuple[object, object]]:
+    """Пары chat_id и message_id для запроса файла или видео.
+
+    Args:
+        message: Сообщение или прокси пересылки.
+
+    Returns:
+        Список кандидатов: сначала исходник, затем обёртка.
+    """
+    chat_id = getattr(message, "chat_id", None)
+    message_id = getattr(message, "id", None)
+    pairs: list[tuple[object, object]] = [(chat_id, message_id)]
+    alt_chat = getattr(message, "envelope_chat_id", None)
+    alt_message = getattr(message, "envelope_message_id", None)
+    if alt_chat is not None and alt_message is not None:
+        alt = (alt_chat, alt_message)
+        if alt not in pairs:
+            pairs.append(alt)
+    return pairs
 
 
 async def _media_url(client: object, message: object, attach: object, kind: str) -> str | None:
@@ -214,8 +284,6 @@ async def _media_url(client: object, message: object, attach: object, kind: str)
     Returns:
         Ссылка или None.
     """
-    chat_id = getattr(message, "chat_id", None)
-    message_id = getattr(message, "id", None)
     file_id = getattr(attach, "file_id", None)
     video_id = getattr(attach, "video_id", None)
     audio_id = getattr(attach, "audio_id", None)
@@ -229,23 +297,26 @@ async def _media_url(client: object, message: object, attach: object, kind: str)
     else:
         primary = ("get_file_by_id", file_id or audio_id)
         secondary = ("get_video_by_id", video_id)
-    url = await _remote_url(client, primary[0], chat_id, message_id, primary[1])
-    if url is None and secondary[1] is not None and secondary[1] != primary[1]:
-        url = await _remote_url(client, secondary[0], chat_id, message_id, secondary[1])
-    if url is None and primary[1] is not None:
-        log.info(
-            "Media",
-            "вложения нет",
-            f"chat={chat_id}",
-            f"message={message_id}",
-            f"kind={kind}",
-            f"type={getattr(attach, 'type', None)}",
-            f"file_id={file_id}",
-            f"video_id={video_id}",
-            f"audio_id={audio_id}",
-            f"asked={primary[0]}",
-        )
-    return url
+    for chat_id, message_id in _media_owner_pairs(message):
+        url = await _remote_url(client, primary[0], chat_id, message_id, primary[1])
+        if url is None and secondary[1] is not None and secondary[1] != primary[1]:
+            url = await _remote_url(client, secondary[0], chat_id, message_id, secondary[1])
+        if url is not None:
+            return url
+        if primary[1] is not None:
+            log.info(
+                "Media",
+                "вложения нет",
+                f"chat={chat_id}",
+                f"message={message_id}",
+                f"kind={kind}",
+                f"type={getattr(attach, 'type', None)}",
+                f"file_id={file_id}",
+                f"video_id={video_id}",
+                f"audio_id={audio_id}",
+                f"asked={primary[0]}",
+            )
+    return None
 
 
 async def _remote_url(

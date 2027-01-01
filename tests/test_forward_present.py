@@ -107,7 +107,7 @@ def test_forward_text_only() -> None:
     assert forward["nested"] is None
 
 
-def test_forward_photo_shows_without_base_url_when_photo_id_present() -> None:
+def test_forward_photo_without_base_url_is_unavailable_note() -> None:
     nested = SimpleNamespace(
         id=51,
         chat_id=200,
@@ -137,8 +137,8 @@ def test_forward_photo_shows_without_base_url_when_photo_id_present() -> None:
         attaches=[],
     )
     body = present_message(message, _client(), chat=None)
-    assert len(body["forward"]["attachments"]) == 1
-    assert body["forward"]["attachments"][0]["kind"] == "photo"
+    assert body["forward"]["attachments"] == []
+    assert "Фото недоступно" in body["forward"]["text"]
 
 
 def test_forward_photo_uses_envelope_media_path() -> None:
