@@ -38,7 +38,7 @@ export const MessageActionMenu = ({
   onClose: () => void;
 }) => {
   const kind = message.attachments[0]?.kind ?? null;
-  const copyText = snippetOf(message.text, kind);
+  const copyText = snippetOf(message.text, kind, message.attachments[0]?.name ?? null);
 
   /**
    * Копирует текст сообщения в буфер.

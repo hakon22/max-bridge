@@ -890,6 +890,7 @@ const pendingMessage = (
           reply.own,
           reply.senderName,
           reply.attachments[0] ? reply.attachments[0].kind : null,
+          reply.attachments[0] ? reply.attachments[0].name : null,
         )
       : null,
     forward: null,

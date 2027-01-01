@@ -495,7 +495,11 @@ export const Composer = ({
               <span className="reply-copy">
                 <span className="reply-author">Редактирование</span>
                 <span className="reply-snippet">
-                  {snippetOf(visibleEdit.text, visibleEdit.attachments[0]?.kind ?? null)}
+                  {snippetOf(
+                    visibleEdit.text,
+                    visibleEdit.attachments[0]?.kind ?? null,
+                    visibleEdit.attachments[0]?.name ?? null,
+                  )}
                 </span>
               </span>
               <button
@@ -528,7 +532,11 @@ export const Composer = ({
                   {replyAuthor(visibleReply.own, visibleReply.senderName)}
                 </span>
                 <span className="reply-snippet">
-                  {snippetOf(visibleReply.text, visibleReply.attachments[0]?.kind ?? null)}
+                  {snippetOf(
+                    visibleReply.text,
+                    visibleReply.attachments[0]?.kind ?? null,
+                    visibleReply.attachments[0]?.name ?? null,
+                  )}
                 </span>
               </span>
               <button
