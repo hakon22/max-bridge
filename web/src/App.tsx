@@ -472,10 +472,8 @@ export const App = () => {
   return (
     <ConfigProvider locale={ruRU} theme={antdTheme(colors)}>
       <main className="app">
-        <div
-          className="app-pane"
-          hidden={Boolean(openChatRow) || drafting}
-        >
+        {!openChatRow && !drafting ? (
+        <div className="app-pane">
           <Suspense fallback={<p className="older">загрузка</p>}>
           <ChatList
             folders={folders}
@@ -494,7 +492,9 @@ export const App = () => {
           />
           </Suspense>
         </div>
+        ) : null}
         {openChatRow ? (
+          <div className="app-overlay">
           <Suspense fallback={<p className="gate">Открываю чат…</p>}>
           <ChatScreen
             chat={openChatRow}
@@ -523,6 +523,7 @@ export const App = () => {
             }}
           />
           </Suspense>
+          </div>
         ) : null}
         {drafting && !openChatRow ? (
           <NewChat preview={preview} onStart={beginChat} />

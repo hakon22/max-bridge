@@ -840,6 +840,9 @@ const ForwardBlock = ({
         </span>
       ) : null}
       {block.text ? <CollapsibleText text={block.text} /> : null}
+      {!block.text && block.attachments.length === 0 && !block.nested ? (
+        <span className="text forward-text forward-empty">Сообщение</span>
+      ) : null}
     </span>
   </span>
 );

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from pymax.types.domain.enums import LinkType
 
 from app.webapp.media import attachment_source_forward
-from app.webapp.present import forward_nested_message, present_message
+from app.webapp.present import forward_nested_message, message_preview, present_message
 
 
 def _client() -> SimpleNamespace:
@@ -53,6 +53,27 @@ def _forward_link(
         chat_icon_url=chat_icon_url,
         message=nested,
     )
+
+
+def test_message_preview_forward_photo() -> None:
+    nested = SimpleNamespace(
+        id=50,
+        chat_id=100,
+        sender=8,
+        text="",
+        attaches=[SimpleNamespace(type="PHOTO")],
+        link=None,
+    )
+    link = _forward_link(chat_id=100, chat_name="Татьяна", nested=nested)
+    message = SimpleNamespace(
+        id=9,
+        chat_id=3,
+        sender=8,
+        text="",
+        link=link,
+        attaches=[],
+    )
+    assert message_preview(message, own=False) == "Переслано: Фото"
 
 
 def test_forward_text_only() -> None:

@@ -1,5 +1,6 @@
 import { createEntityAdapter, createSelector, createSlice } from '@reduxjs/toolkit';
 
+import { chatRowPreview } from '@/chatPreview';
 import { emptyReactions } from '@/reactions';
 import { mergeLiveMessage } from '@/replyGesture';
 
@@ -736,37 +737,7 @@ const newestMessage = (
  * @param message - Последнее сообщение чата.
  * @returns Короткая строка или пустая, если показывать нечего.
  */
-const listPreview = (message: ChatMessageInterface): string => {
-  const text = message.text.replace(/\s+/g, ' ').trim();
-  const kind = message.attachments[0]?.kind;
-  const body = text || (kind ? mediaLabel(kind) : '');
-  if (!body) {
-    return '';
-  }
-  const clipped = body.length > 140 ? body.slice(0, 140) : body;
-  if (message.own) {
-    return `Вы: ${clipped}`;
-  }
-  return clipped;
-};
-
-/**
- * Короткая подпись вложения в превью.
- *
- * @param kind - Вид вложения.
- * @returns Подпись или пустая строка.
- */
-const mediaLabel = (kind: string): string => {
-  const labels: Record<string, string> = {
-    photo: 'Фото',
-    video: 'Видео',
-    file: 'Файл',
-    voice: 'Голосовое',
-    audio: 'Аудио',
-    sticker: 'Стикер',
-  };
-  return labels[kind] ?? '';
-};
+const listPreview = (message: ChatMessageInterface): string => chatRowPreview(message);
 
 /**
  * Накладывает превью сообщения на строку чата, если сообщение не старее списка.
