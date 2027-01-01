@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+import pytest
 from pymax.types.domain.enums import LinkType
 
 from app.webapp.media import attachment_source_forward
@@ -105,6 +106,77 @@ def test_forward_text_only() -> None:
     assert forward["text"] == "длинный текст пересылки"
     assert forward["attachments"] == []
     assert forward["nested"] is None
+
+
+def _forward_photo_message(*, base_url: str) -> SimpleNamespace:
+    nested = SimpleNamespace(
+        id=51,
+        chat_id=200,
+        sender=8,
+        text="",
+        attaches=[
+            SimpleNamespace(
+                type="PHOTO",
+                base_url=base_url,
+                photo_id=5,
+                photo_token="t",
+                width=10,
+                height=10,
+            )
+        ],
+        link=None,
+    )
+    link = _forward_link(chat_id=200, chat_name="Татьяна", nested=nested)
+    return SimpleNamespace(
+        id=10,
+        chat_id=3,
+        sender=7,
+        text="",
+        time=1,
+        status=None,
+        link=link,
+        attaches=[],
+    )
+
+
+def test_forward_photo_without_base_url_shows_unavailable_after_present_only() -> None:
+    body = present_message(_forward_photo_message(base_url=""), _client(), chat=None)
+    assert body["forward"]["attachments"] == []
+    assert "Фото недоступно" in body["forward"]["text"]
+
+
+@pytest.mark.asyncio
+async def test_forward_photo_hydrated_before_present_gets_media_path() -> None:
+    from app.webapp.media import clear_message_fetch_cache, hydrate_forward_attachments
+
+    clear_message_fetch_cache()
+    message = _forward_photo_message(base_url="")
+
+    async def get_message(chat_id: int, message_id: int):
+        assert chat_id == 200 and message_id == 51
+        return SimpleNamespace(
+            id=51,
+            chat_id=200,
+            attaches=[
+                SimpleNamespace(
+                    type="PHOTO",
+                    base_url="https://cdn.example/fixed.jpg",
+                    width=10,
+                    height=10,
+                )
+            ],
+            link=None,
+        )
+
+    await hydrate_forward_attachments(
+        SimpleNamespace(get_message=get_message),
+        message,
+        cache_scope="t-present",
+    )
+    body = present_message(message, _client(), chat=None)
+    assert body["forward"]["attachments"][0]["kind"] == "photo"
+    assert body["forward"]["attachments"][0]["path"] == "/api/media/3/10/0?forward=0"
+    assert "Фото недоступно" not in body["forward"]["text"]
 
 
 def test_forward_photo_uses_envelope_media_path() -> None:

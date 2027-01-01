@@ -13,10 +13,10 @@ migrate:
 	python -m app.migrate
 
 check:
-	ruff check app tests && ruff format --check app tests && pytest
+	python3 -m ruff check app tests && python3 -m ruff format --check app tests && python3 -m pytest
 
 lint:
-	ruff check app tests && ruff format --check app tests
+	python3 -m ruff check app tests && python3 -m ruff format --check app tests
 
 test:
-	pytest
+	python3 -m pytest

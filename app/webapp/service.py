@@ -28,7 +28,14 @@ from app.phone import normalize_phone
 from app.voice import looks_like_ogg
 from app.webapp.auth import account_is_linked
 from app.webapp.cache import cached_download, sniff_media_type
-from app.webapp.media import attachment_source, attachment_source_forward, avatar_source
+from app.webapp.media import (
+    attachment_source,
+    attachment_source_forward,
+    avatar_source,
+    client_fetch_scope,
+    hydrate_forward_attachments,
+    hydrate_forward_attachments_many,
+)
 from app.webapp.presence import (
     affected_dialogs,
     dialog_peer_id,
@@ -48,6 +55,7 @@ from app.webapp.present import (
 from app.webapp.profiles import ProfileRefresher, replace_chat
 from app.webapp.reactions import (
     allowed_reactions,
+    hydrate_message_reactions,
     present_reaction_event,
     toggle_reaction,
 )
@@ -241,6 +249,8 @@ class MiniAppService:
             point = None if before is None else next_history_from_time(before, before)
             history = await self._history(run.client, chat_id, point)
             chat = _find_chat(run.client, chat_id)
+            client = run.client
+            hydrate_scope = _hydrate_scope(run, client)
             account_id = getattr(run, "account_id", None)
             if isinstance(account_id, int):
                 self._sent.forget(account_id, chat_id, _history_ids(history))
@@ -264,7 +274,10 @@ class MiniAppService:
                     f"added={len(extra)}",
                 )
             merged = [*history, *extra]
-            await self._ensure_forward_senders(run.client, merged)
+            await self._ensure_forward_senders(client, merged)
+        await hydrate_forward_attachments_many(client, merged, cache_scope=hydrate_scope)
+        async with run.lock:
+            await hydrate_message_reactions(client, chat_id, merged)
             items = []
             for message in merged:
                 if getattr(message, "chat_id", None) is None:
@@ -272,7 +285,7 @@ class MiniAppService:
                         message.chat_id = chat_id
                     except Exception:
                         pass
-                items.append(present_message(message, run.client, chat))
+                items.append(present_message(message, client, chat))
         items.sort(key=lambda item: (item["time"], int(item["id"])))
         return {"messages": items, "hasMore": len(history) >= HISTORY_UI_PAGE_SIZE}
 
@@ -673,12 +686,22 @@ class MiniAppService:
         async with run.lock:
             message = await self._one_message(run.client, chat_id, message_id)
             if message is None:
+                log.info(
+                    "Media",
+                    "прокси не разрешилось",
+                    "reason=no_message",
+                    f"chat={chat_id}",
+                    f"message={message_id}",
+                    f"index={index}",
+                    f"forward={forward_depth}",
+                )
                 return None
             if getattr(message, "chat_id", None) is None:
                 try:
                     message.chat_id = chat_id
                 except Exception:
                     pass
+            hydrate_scope = _hydrate_scope(run, run.client)
             if forward_depth is not None:
                 url = await attachment_source_forward(
                     run.client,
@@ -686,6 +709,7 @@ class MiniAppService:
                     forward_depth,
                     index,
                     role,
+                    cache_scope=hydrate_scope,
                 )
             else:
                 url = await attachment_source(run.client, message, index, role)
@@ -696,8 +720,19 @@ class MiniAppService:
                         0,
                         index,
                         role,
+                        cache_scope=hydrate_scope,
                     )
         if not url:
+            log.info(
+                "Media",
+                "прокси не разрешилось",
+                "reason=no_url",
+                f"chat={chat_id}",
+                f"message={message_id}",
+                f"index={index}",
+                f"role={role}",
+                f"forward={forward_depth}",
+            )
             return None
         forward_tag = f":f{forward_depth}" if forward_depth is not None else ""
         return await cached_download(
@@ -706,6 +741,26 @@ class MiniAppService:
             url,
             lottie=role == "lottie",
         )
+
+    async def prepare_live_message(self, run: object, client: object, message: object) -> None:
+        """Гидратация пересылок для live-события (вызывается под run.lock).
+
+        Args:
+            run: Прогон.
+            client: Клиент MAX.
+            message: Событие ленты.
+        """
+        if client is None:
+            return
+        await self._ensure_forward_senders(client, [message])
+        try:
+            await hydrate_forward_attachments(
+                client,
+                message,
+                cache_scope=_hydrate_scope(run, client),
+            )
+        except Exception as error:
+            log.warning(self._tag, "гидратация пересылки в сокете пропущена", error)
 
     async def on_message(self, run: object, client: object, message: object) -> None:
         """Новое сообщение в сокет. Вызывается уже под замком прогона.
@@ -1132,7 +1187,7 @@ class MiniAppService:
         feed_kind = kind if kind in {"message", "edit"} else "message"
         chat_id = getattr(message, "chat_id", None)
         chat = _find_chat(client, chat_id) if chat_id is not None else None
-        await self._ensure_forward_senders(client, [message])
+        await self.prepare_live_message(run, client, message)
         try:
             body = present_message(message, client, chat)
         except Exception as error:
@@ -1140,6 +1195,22 @@ class MiniAppService:
             return False
         await self._hub.publish(run.telegram_id, {"type": feed_kind, "message": body})
         return True
+
+
+def _hydrate_scope(run: object, client: object) -> str:
+    """Область кэша MSG_GET для прогона Mini App.
+
+    Args:
+        run: Прогон с account_id.
+        client: Клиент MAX.
+
+    Returns:
+        Строка области.
+    """
+    account_id = getattr(run, "account_id", None)
+    if isinstance(account_id, int):
+        return client_fetch_scope(client, account_id)
+    return client_fetch_scope(client)
 
 
 def _history_ids(history: list) -> set[int]:

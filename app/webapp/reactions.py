@@ -85,6 +85,62 @@ def present_reaction_event(event: object) -> dict:
     }
 
 
+_REACTIONS_CHUNK = 100
+
+
+async def hydrate_message_reactions(
+    client: object,
+    chat_id: int,
+    messages: list,
+) -> None:
+    """Подмешивает reaction_info из Opcode.MSG_GET_REACTIONS (180).
+
+    История MAX часто приходит без counters в теле сообщения; без отдельного
+    запроса после перезагрузки Mini App реакции пустые.
+
+    Args:
+        client: Клиент PyMax.
+        chat_id: Чат страницы.
+        messages: Сообщения той же страницы, мутируются на месте.
+    """
+    getter = getattr(client, "get_reactions", None)
+    if getter is None or not messages:
+        return
+    need: list[int] = []
+    for message in messages:
+        raw_id = getattr(message, "id", None)
+        try:
+            need.append(int(raw_id))
+        except (TypeError, ValueError):
+            continue
+    if not need:
+        return
+    for offset in range(0, len(need), _REACTIONS_CHUNK):
+        chunk = need[offset : offset + _REACTIONS_CHUNK]
+        try:
+            batch = await getter(chat_id, chunk)
+        except Exception as error:
+            log.warning(_TAG, "реакции истории не прочитались", error)
+            return
+        if not batch:
+            continue
+        for message in messages:
+            raw_id = getattr(message, "id", None)
+            try:
+                message_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            info = batch.get(str(message_id))
+            if info is None:
+                info = batch.get(message_id)
+            if info is None:
+                continue
+            try:
+                message.reaction_info = info
+            except Exception:
+                pass
+
+
 async def allowed_reactions(client: object, chat_id: int) -> list[str]:
     """Список emoji, разрешённых MAX в этом чате.
 
