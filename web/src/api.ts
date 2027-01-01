@@ -65,6 +65,12 @@ export const gateText = (error: unknown): string => {
   if (parsed.detail === 'send_failed') {
     return 'Сообщение не доставлено. Нажмите, чтобы отправить ещё раз.';
   }
+  if (parsed.detail === 'edit_failed') {
+    return 'Не удалось изменить сообщение.';
+  }
+  if (parsed.detail === 'delete_failed') {
+    return 'Не удалось удалить сообщение.';
+  }
   return 'Не удалось загрузить чаты.';
 };
 

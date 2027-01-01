@@ -327,6 +327,8 @@ export const MessageList = ({
   allowedReactions,
   onLoadOlder,
   onReply,
+  onEdit,
+  onDelete,
   onPickReaction,
   onOpenMedia,
   onRetry,
@@ -341,6 +343,8 @@ export const MessageList = ({
   allowedReactions: string[];
   onLoadOlder: () => void;
   onReply: (message: ChatMessageInterface) => void;
+  onEdit: (message: ChatMessageInterface) => void;
+  onDelete: (message: ChatMessageInterface) => void;
   onPickReaction: (message: ChatMessageInterface, emoji: string) => void;
   onOpenMedia: (
     message: ChatMessageInterface,
@@ -556,6 +560,13 @@ export const MessageList = ({
           onReply={() => {
             onReplyRef.current(menu.message);
             jumpDownRef.current();
+          }}
+          onEdit={() => {
+            onEdit(menu.message);
+            jumpDownRef.current();
+          }}
+          onDelete={() => {
+            onDelete(menu.message);
           }}
           onClose={() => setMenu(null)}
         />

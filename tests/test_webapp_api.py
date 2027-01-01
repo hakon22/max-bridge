@@ -114,6 +114,20 @@ class Desk:
             "hasMore": False,
         }
 
+    async def edit(self, telegram_id, chat_id, message_id, text):
+        self.edited = (telegram_id, chat_id, message_id, text)
+        return {
+            "id": str(message_id),
+            "chatId": str(chat_id),
+            "text": text,
+            "own": True,
+            "edited": True,
+        }
+
+    async def delete(self, telegram_id, chat_id, message_id, for_me):
+        self.deleted = (telegram_id, chat_id, message_id, for_me)
+        return {"ok": True}
+
     async def send(self, telegram_id, chat_id, text, reply_to, files, voice, voice_duration):
         self.sent = (
             telegram_id,
@@ -234,6 +248,28 @@ def test_send_uses_the_signed_user_not_a_body_field(monkeypatch: pytest.MonkeyPa
     assert desk.sent[1] == 9
     assert desk.sent[2] == "привет"
     assert desk.sent[3] == 4
+
+
+def test_edit_and_delete_use_the_signed_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    desk = Desk()
+    app = _app(monkeypatch, {77}, desk)
+    with TestClient(app) as client:
+        edited = client.patch(
+            "/api/chats/9/messages/4",
+            headers={"X-Telegram-Init-Data": _signed(77)},
+            json={"text": "новый", "telegramUserId": 3},
+        )
+        removed = client.request(
+            "DELETE",
+            "/api/chats/9/messages/4",
+            headers={"X-Telegram-Init-Data": _signed(77)},
+            json={"forMe": True},
+        )
+    assert edited.status_code == 200
+    assert edited.json()["edited"] is True
+    assert desk.edited == (77, 9, 4, "новый")
+    assert removed.status_code == 200
+    assert desk.deleted == (77, 9, 4, True)
 
 
 _SNOW = 117729962288508103

@@ -21,6 +21,16 @@ def register_webapp(api_router: APIRouter) -> None:
     api_router.add_api_route("/api/chats/{chat_id}/presence", chat_presence, methods=["GET"])
     api_router.add_api_route("/api/chats/{chat_id}/messages", chat_messages, methods=["GET"])
     api_router.add_api_route("/api/chats/{chat_id}/messages", post_message, methods=["POST"])
+    api_router.add_api_route(
+        "/api/chats/{chat_id}/messages/{message_id}",
+        patch_message,
+        methods=["PATCH"],
+    )
+    api_router.add_api_route(
+        "/api/chats/{chat_id}/messages/{message_id}",
+        remove_message,
+        methods=["DELETE"],
+    )
     api_router.add_api_route("/api/chats/{chat_id}/read", mark_read, methods=["POST"])
     api_router.add_api_route(
         "/api/chats/{chat_id}/reactions/allowed",
@@ -274,6 +284,55 @@ async def post_message(chat_id: int, request: Request) -> dict:
             voice,
             duration,
         )
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def patch_message(chat_id: int, message_id: int, request: Request) -> dict:
+    """Правит своё сообщение.
+
+    Args:
+        chat_id: Чат MAX.
+        message_id: Сообщение.
+        request: JSON с text.
+
+    Returns:
+        Обновлённое сообщение.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    body = await request.json()
+    try:
+        return await service.edit(
+            viewer.telegram_id,
+            chat_id,
+            message_id,
+            str(body.get("text") or ""),
+        )
+    except WebAppError as error:
+        raise _http(error) from error
+
+
+async def remove_message(chat_id: int, message_id: int, request: Request) -> dict:
+    """Удаляет своё сообщение у всех или только у себя.
+
+    Args:
+        chat_id: Чат MAX.
+        message_id: Сообщение.
+        request: JSON с forMe.
+
+    Returns:
+        ok.
+    """
+    viewer = await _viewer(request)
+    service = _service(request)
+    for_me = False
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        body = await request.json()
+        for_me = bool(body.get("forMe"))
+    try:
+        return await service.delete(viewer.telegram_id, chat_id, message_id, for_me)
     except WebAppError as error:
         raise _http(error) from error
 

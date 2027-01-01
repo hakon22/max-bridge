@@ -93,6 +93,21 @@ class _Links:
         ]
         return min(found) if found else None
 
+    async def list_links_for_max_message(self, chat_row_id, max_message_id):
+        del chat_row_id
+        found = []
+        for max_id, chat_id, message_id, direction in self.pairs:
+            if max_id != int(max_message_id):
+                continue
+            found.append(
+                SimpleNamespace(
+                    telegram_chat_id=chat_id,
+                    telegram_message_id=message_id,
+                    direction=direction,
+                )
+            )
+        return found
+
     async def find_link_by_telegram(self, telegram_chat_id, telegram_message_id):
         for max_id, chat_id, message_id, direction in self.pairs:
             if chat_id == telegram_chat_id and message_id == telegram_message_id:
@@ -137,6 +152,20 @@ class _Bot:
 
     async def send_document(self, **kwargs):
         return await self.send_message(**kwargs)
+
+    async def edit_message_text(self, text, chat_id=None, message_id=None, **kwargs):
+        del kwargs
+        self.sent.append({"edit": text, "chat_id": chat_id, "message_id": message_id})
+        return SimpleNamespace(message_id=message_id)
+
+    async def edit_message_caption(self, caption=None, chat_id=None, message_id=None, **kwargs):
+        del kwargs
+        self.sent.append({"caption": caption, "chat_id": chat_id, "message_id": message_id})
+        return SimpleNamespace(message_id=message_id)
+
+    async def delete_message(self, chat_id, message_id):
+        self.sent.append({"delete": message_id, "chat_id": chat_id})
+        return True
 
 
 def _bridge(links: _Links | None = None, bot: _Bot | None = None) -> tuple[Bridge, _Links, _Bot]:

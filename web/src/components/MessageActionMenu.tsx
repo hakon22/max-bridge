@@ -1,5 +1,6 @@
 import { createPortal } from 'react-dom';
 
+import { canDeleteOwnMessage, canEditOwnMessage } from '@/messageEdit';
 import { snippetOf } from '@/replyGesture';
 import { haptic } from '@/telegram';
 
@@ -23,6 +24,8 @@ export const MessageActionMenu = ({
   allowed,
   onPick,
   onReply,
+  onEdit,
+  onDelete,
   onClose,
 }: {
   message: ChatMessageInterface;
@@ -30,6 +33,8 @@ export const MessageActionMenu = ({
   allowed: string[];
   onPick: (emoji: string) => void;
   onReply: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
   onClose: () => void;
 }) => {
   const kind = message.attachments[0]?.kind ?? null;
@@ -63,7 +68,7 @@ export const MessageActionMenu = ({
     left = window.innerWidth - 8 - width;
   }
   let top = anchor.y - 12;
-  const maxTop = window.innerHeight - 200;
+  const maxTop = window.innerHeight - 280;
   if (top > maxTop) {
     top = maxTop;
   }
@@ -118,6 +123,31 @@ export const MessageActionMenu = ({
         >
           Скопировать текст
         </button>
+        {canEditOwnMessage(message) ? (
+          <button
+            type="button"
+            onClick={() => {
+              haptic('medium');
+              onEdit();
+              onClose();
+            }}
+          >
+            Изменить
+          </button>
+        ) : null}
+        {canDeleteOwnMessage(message) ? (
+          <button
+            type="button"
+            className="msg-menu-danger"
+            onClick={() => {
+              haptic('medium');
+              onDelete();
+              onClose();
+            }}
+          >
+            Удалить
+          </button>
+        ) : null}
       </div>
     </div>
   </div>,

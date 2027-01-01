@@ -190,6 +190,26 @@ export const bridgeApi = createApi({
         { method: 'POST', body: sendBody(arg) },
       ),
     }),
+    editMessage: build.mutation<
+      ChatMessageInterface,
+      { chatId: string; messageId: string; text: string; }
+    >({
+      queryFn: ({ chatId, messageId, text }) =>
+        request<ChatMessageInterface>(`/api/chats/${chatId}/messages/${messageId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ text }),
+        }),
+    }),
+    deleteMessage: build.mutation<
+      { ok: boolean; },
+      { chatId: string; messageId: string; forMe: boolean; }
+    >({
+      queryFn: ({ chatId, messageId, forMe }) =>
+        request<{ ok: boolean; }>(`/api/chats/${chatId}/messages/${messageId}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ forMe }),
+        }),
+    }),
     markRead: build.mutation<{ ok: boolean; }, ReadArgInterface>({
       queryFn: ({ chatId, messageId }) =>
         request<{ ok: boolean; }>(`/api/chats/${chatId}/read`, {
