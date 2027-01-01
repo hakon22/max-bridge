@@ -52,6 +52,7 @@ import type {
   AttachmentInterface,
   ChatMessageInterface,
   ChatSummaryInterface,
+  HistoryPageInterface,
   LiveEvent,
 } from '@/types';
 
@@ -195,6 +196,36 @@ export const App = () => {
       if (last && !last.id.startsWith('pending:')) {
         rememberRead(dispatch, id, last.id);
       }
+    } catch (reason) {
+      dispatch(pageFailed(id));
+      setError(gateText(reason));
+    }
+  }, [dispatch]);
+
+  /**
+   * Догружает окно истории вокруг сообщения из поиска.
+   *
+   * @param id - Чат.
+   * @param messageId - Сообщение, которого нет в уже открытой ленте.
+   */
+  const loadAround = useCallback(async (id: string, messageId: string) => {
+    dispatch(pageRequested(id));
+    try {
+      const page = await api<HistoryPageInterface>(
+        `/api/chats/${id}/messages?around=${encodeURIComponent(messageId)}`,
+      );
+      const threadNow = selectThread(store.getState(), id);
+      const oldest = threadNow?.items[0]?.time;
+      const pageOldest = page.messages[0]?.time;
+      const keepTail =
+        oldest !== undefined &&
+        pageOldest !== undefined &&
+        pageOldest >= oldest;
+      dispatch(pageArrived({
+        chatId: id,
+        messages: page.messages,
+        hasMore: keepTail ? (threadNow?.hasMore ?? page.hasMore) : page.hasMore,
+      }));
     } catch (reason) {
       dispatch(pageFailed(id));
       setError(gateText(reason));
@@ -726,6 +757,12 @@ export const App = () => {
                 return;
               }
               loadOlder(openChatRow.id, oldest.time).catch(() => undefined);
+            }}
+            onLoadAround={messageId => {
+              loadAround(openChatRow.id, messageId).catch(() => undefined);
+            }}
+            onJumpMissed={() => {
+              setError('Сообщение не нашлось в истории.');
             }}
             onReply={message => {
               haptic('selection');

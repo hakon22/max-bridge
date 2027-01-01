@@ -72,7 +72,7 @@ from app.repository import Repository
 from app.text_chunks import split_text
 from app.titles import is_max_service_chat, resolve_chat_title, topic_title
 from app.voice import VoiceReceivePlan, looks_like_ogg, plan_voice_receive, telegram_voice_is_ogg
-from app.webapp.search import index_row_from_max
+from app.webapp.search import index_row_from_max, message_index_ids
 
 
 class HistoryImportNotice(Protocol):
@@ -937,6 +937,13 @@ class Bridge:
             return
         row = index_row_from_max(message, chat_id)
         if row is None:
+            ids = message_index_ids(message, chat_id)
+            eraser = getattr(self._repository, "forget_search_messages", None)
+            if ids is not None and eraser is not None:
+                try:
+                    await eraser(account_id, ids[0], [ids[1]])
+                except Exception as error:
+                    log.warning(self._tag, "индекс поиска не очистился", error)
             return
         try:
             await writer(account_id, [row])
@@ -987,9 +994,11 @@ class Bridge:
             client: Клиент события.
             message: Новая версия сообщения.
         """
-        if message.chat_id is None or not message.text:
+        if message.chat_id is None:
             return
         await self._remember_search(account_id, message, message.chat_id)
+        if not message.text:
+            return
         user = await self._owner(account_id)
         if user is None or user.forum_chat_id is None:
             return

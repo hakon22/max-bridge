@@ -6,7 +6,12 @@ from types import SimpleNamespace
 import pytest
 
 from app.media_cache import MediaCache
-from app.webapp.search import fold_search, like_needle, snippet_of
+from app.webapp.search import (
+    fold_search,
+    like_needle,
+    retained_search_rows,
+    snippet_of,
+)
 from app.webapp.service import MiniAppService, WebAppError
 
 
@@ -29,6 +34,23 @@ class _Index:
 
     async def get_max_account_by_user_id(self, user_id: int):
         return self.accounts.get(user_id)
+
+    async def forget_search_messages(
+        self,
+        account_id: int,
+        chat_id: int,
+        message_ids: list[int],
+    ) -> None:
+        drop = set(message_ids)
+        self.rows = [
+            row
+            for row in self.rows
+            if not (
+                row["account_id"] == account_id
+                and row["chat_id"] == chat_id
+                and row["message_id"] in drop
+            )
+        ]
 
     async def remember_search_messages(self, account_id: int, rows: list[dict]) -> None:
         for row in rows:
@@ -107,8 +129,14 @@ class _Run:
         self.account_id = account_id
         self.telegram_id = 5 if account_id == 1 else 8
 
-    async def _history(self, chat_id: int, backward: int = 40, from_time=None):
-        del chat_id, backward, from_time
+    async def _history(
+        self,
+        chat_id: int,
+        backward: int = 40,
+        from_time=None,
+        forward: int = 0,
+    ):
+        del chat_id, backward, from_time, forward
         return []
 
 
@@ -204,3 +232,109 @@ async def test_empty_query_is_rejected(tmp_path) -> None:
     with pytest.raises(WebAppError) as error:
         await service.search_messages(5, "   ")
     assert error.value.status == 400
+
+
+def _message(message_id: int, moment: int, text: str, chat_id: int = 100):
+    return SimpleNamespace(id=message_id, chat_id=chat_id, time=moment, text=text, attaches=[])
+
+
+class _PagedRun(_Run):
+    """История страницами: ключ — from_time запроса."""
+
+    def __init__(self, pages: dict) -> None:
+        super().__init__(1)
+        self.pages = pages
+        self.calls: list = []
+        self.client = SimpleNamespace(
+            chats=[],
+            fetch_history=self._history,
+            get_message=self._one,
+        )
+        self.by_id = {}
+        for page in pages.values():
+            for message in page:
+                self.by_id[message.id] = message
+
+    async def _history(
+        self,
+        chat_id: int,
+        backward: int = 40,
+        from_time=None,
+        forward: int = 0,
+    ):
+        del chat_id, backward, forward
+        self.calls.append(from_time)
+        return list(self.pages.get(from_time, []))
+
+    async def _one(self, chat_id: int, message_id: int):
+        del chat_id
+        return self.by_id.get(message_id)
+
+
+@pytest.mark.asyncio
+async def test_chat_search_reads_history_once_and_advances_empty_pages(tmp_path) -> None:
+    blank = [_message(index, 1_700_000_000_000 - index, "") for index in range(40)]
+    found = [_message(100, 1_699_999_999_000, "нужная елка")]
+    run = _PagedRun({None: blank, 1_699_999_999_961: found})
+    index = _Index()
+    service = MiniAppService(
+        index,
+        _Manager({5: run}),
+        None,
+        _Hub(),
+        MediaCache(str(tmp_path)),
+    )
+    first = await service.search_messages(5, "елка", chat_id=100)
+    assert [hit["messageId"] for hit in first["hits"]] == ["100"]
+    calls = list(run.calls)
+    assert calls[0] is None
+    assert len(calls) == 2
+    second = await service.search_messages(5, "елка", chat_id=100)
+    assert second["total"] == 1
+    assert run.calls == calls
+
+
+@pytest.mark.asyncio
+async def test_edit_without_text_drops_the_search_row(tmp_path) -> None:
+    index = _Index()
+    service = MiniAppService(
+        index,
+        _Manager({5: _Run(1)}),
+        None,
+        _Hub(),
+        MediaCache(str(tmp_path)),
+    )
+    run = SimpleNamespace(account_id=1)
+    await service._remember_max(run, _message(7, 50, "старый текст"))
+    assert len(index.rows) == 1
+    await service._remember_max(run, _message(7, 50, ""))
+    assert index.rows == []
+
+
+@pytest.mark.asyncio
+async def test_history_around_loads_the_anchor(tmp_path) -> None:
+    anchor = _message(4, 1_700_000_000_040, "далеко")
+    run = _PagedRun({1_700_000_000_040: [anchor, _message(5, 1_700_000_000_050, "рядом")]})
+    service = MiniAppService(
+        _Index(),
+        _Manager({5: run}),
+        None,
+        _Hub(),
+        MediaCache(str(tmp_path)),
+    )
+    window = await service._history_around(run.client, 100, 4)
+    assert [item.id for item in window] == [4, 5]
+    assert run.calls == [1_700_000_000_040]
+
+
+def test_retention_drops_old_rows_and_overflow() -> None:
+    now = 2_000_000_000_000
+    year = 365 * 24 * 60 * 60 * 1000
+    rows = [
+        {"message_id": 1, "sent_ms": now - year - 1},
+        {"message_id": 2, "sent_ms": now - 10},
+        {"message_id": 3, "sent_ms": now - 5},
+        {"message_id": 4, "sent_ms": now - 1},
+    ]
+    kept = retained_search_rows(rows, now_ms=now, cap=2)
+    assert [row["message_id"] for row in kept] == [3, 4]

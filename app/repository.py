@@ -19,7 +19,12 @@ from app.models import (
     UserRole,
 )
 from app.telegram_username import storage_username
-from app.webapp.search import fold_search, like_needle
+from app.webapp.search import (
+    SEARCH_ACCOUNT_CAP,
+    SEARCH_MAX_AGE_MS,
+    fold_search,
+    like_needle,
+)
 
 
 class PhoneAlreadyLinkedError(Exception):
@@ -958,6 +963,51 @@ class Repository:
                 },
             )
             await session.execute(statement)
+            await session.commit()
+        await self.trim_search_messages(account_id)
+
+    async def trim_search_messages(
+        self,
+        account_id: int,
+        *,
+        now_ms: int | None = None,
+        cap: int = SEARCH_ACCOUNT_CAP,
+        max_age_ms: int = SEARCH_MAX_AGE_MS,
+    ) -> None:
+        """Убирает старые и лишние строки индекса одного аккаунта.
+
+        Потолок — 20 000 сообщений, срок — год от времени сообщения.
+
+        Args:
+            account_id: max_account.id.
+            now_ms: Текущее время или None, чтобы взять часы процесса.
+            cap: Сколько строк оставить.
+            max_age_ms: Возраст, после которого строка удаляется.
+        """
+        moment = int(datetime.now(UTC).timestamp() * 1000) if now_ms is None else now_ms
+        cutoff = moment - max_age_ms
+        async with self._sessions() as session:
+            await session.execute(
+                delete(StoredMessage).where(
+                    StoredMessage.max_account_id == account_id,
+                    StoredMessage.sent_ms > 0,
+                    StoredMessage.sent_ms < cutoff,
+                )
+            )
+            total = await session.scalar(
+                select(func.count())
+                .select_from(StoredMessage)
+                .where(StoredMessage.max_account_id == account_id)
+            )
+            extra = int(total or 0) - cap
+            if extra > 0:
+                oldest = (
+                    select(StoredMessage.id)
+                    .where(StoredMessage.max_account_id == account_id)
+                    .order_by(StoredMessage.sent_ms.asc(), StoredMessage.max_message_id.asc())
+                    .limit(extra)
+                )
+                await session.execute(delete(StoredMessage).where(StoredMessage.id.in_(oldest)))
             await session.commit()
 
     async def forget_search_messages(

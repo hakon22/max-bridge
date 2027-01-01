@@ -135,7 +135,13 @@ class Desk:
             "hasMore": False,
         }
 
-    async def messages(self, telegram_id: int, chat_id: int, before: int | None) -> dict:
+    async def messages(
+        self,
+        telegram_id: int,
+        chat_id: int,
+        before: int | None,
+        around: int | None = None,
+    ) -> dict:
         del telegram_id, before
         return {
             "messages": [{"id": 1, "chatId": chat_id, "text": "привет", "own": False}],
@@ -323,7 +329,13 @@ _SNOW = 117729962288508103
 
 def test_snowflake_id_survives_api_json(monkeypatch: pytest.MonkeyPatch) -> None:
     class Snow(Desk):
-        async def messages(self, telegram_id: int, chat_id: int, before: int | None) -> dict:
+        async def messages(
+            self,
+            telegram_id: int,
+            chat_id: int,
+            before: int | None,
+            around: int | None = None,
+        ) -> dict:
             del telegram_id, before
             client = SimpleNamespace(me=SimpleNamespace(contact=SimpleNamespace(id=7)), contacts=[])
             incoming = _snow_message(_SNOW, sender=8, reply_to=_SNOW - 7, reply_sender=7)

@@ -12,7 +12,7 @@ from pathlib import Path
 from pymax.files import File, Photo, Video, Voice
 
 import app.webapp.pymax_compat  # noqa: F401
-from app.catch_up import next_history_from_time
+from app.catch_up import history_time_millis, next_history_from_time
 from app.config import configured_ffmpeg_binary
 from app.constants import (
     HISTORY_UI_PAGE_SIZE,
@@ -66,11 +66,14 @@ from app.webapp.reactions import (
     toggle_reaction,
 )
 from app.webapp.search import (
+    SEARCH_AROUND_SIDE,
     SEARCH_QUERY_MAX,
     SEARCH_SCAN_PAGES,
     clamp_limit,
     index_row_from_max,
     index_row_from_presented,
+    message_index_ids,
+    presented_index_ids,
     snippet_of,
 )
 from app.webapp.sent import SentLog, as_int, touch_last_message
@@ -119,6 +122,8 @@ class MiniAppService:
         self._cache = cache
         self._profiles = ProfileRefresher(bridge, hub)
         self._sent = SentLog()
+        self._search_scans: dict[tuple[int, int], dict] = {}
+        self._search_scan_locks: dict[tuple[int, int], asyncio.Lock] = {}
         self._task: asyncio.Task | None = None
         self._tag = "MiniApp"
         attach = getattr(bridge, "attach_sent", None)
@@ -244,7 +249,13 @@ class MiniAppService:
             }
         }
 
-    async def messages(self, telegram_id: int, chat_id: int, before: int | None) -> dict:
+    async def messages(
+        self,
+        telegram_id: int,
+        chat_id: int,
+        before: int | None,
+        around: int | None = None,
+    ) -> dict:
         """Страница истории. before — миллисекунды, старше которых нужна следующая страница.
 
         Свои отправки этой сессии, которых ещё нет в ответе MAX, дописываются
@@ -255,19 +266,23 @@ class MiniAppService:
             telegram_id: Владелец.
             chat_id: Чат MAX.
             before: Точка from_time или None для хвоста.
+            around: Id сообщения, вокруг которого нужна страница.
 
         Returns:
             Сообщения от старых к новым и признак, что выше ещё есть.
         """
         run = self._require(telegram_id)
         async with run.lock:
-            point = None if before is None else next_history_from_time(before, before)
-            history = await self._history(run.client, chat_id, point)
+            if around is not None:
+                history = await self._history_around(run.client, chat_id, around)
+            else:
+                point = None if before is None else next_history_from_time(before, before)
+                history = await self._history(run.client, chat_id, point)
             chat = _find_chat(run.client, chat_id)
             client = run.client
             hydrate_scope = _hydrate_scope(run, client)
             account_id = getattr(run, "account_id", None)
-            if isinstance(account_id, int):
+            if isinstance(account_id, int) and around is None:
                 self._sent.forget(account_id, chat_id, _history_ids(history))
                 extra = self._sent.pending(
                     account_id,
@@ -317,8 +332,9 @@ class MiniAppService:
     ) -> dict:
         """Ищет сохранённый текст только у аккаунта этого человека.
 
-        Внутри чата сначала дочитывает историю MAX через fetch_history и
-        кладёт её в индекс. Глобальный поиск ходит только в уже записанное.
+        Внутри чата один раз за сессию дочитывает историю MAX и кладёт её
+        в индекс. Следующие запросы этого чата читают только базу.
+        Глобальный поиск ходит только в уже записанное.
 
         Args:
             telegram_id: Кто открыл Mini App.
@@ -1252,6 +1268,13 @@ class MiniAppService:
                             await self._refresh_locked(run, force=False)
                     except Exception as error:
                         log.error(self._tag, "профиль не обновился", error)
+                    trim = getattr(self._repository, "trim_search_messages", None)
+                    account_id = getattr(run, "account_id", None)
+                    if trim is not None and isinstance(account_id, int):
+                        try:
+                            await trim(account_id)
+                        except Exception as error:
+                            log.warning(self._tag, "индекс поиска не обрезался", error)
         except asyncio.CancelledError:
             return
 
@@ -1361,10 +1384,17 @@ class MiniAppService:
         if not isinstance(account_id, int) or writer is None:
             return
         rows = []
+        empty_ids: list[int] = []
         for item in items:
             row = index_row_from_presented(item, chat_id)
             if row is not None:
                 rows.append(row)
+                continue
+            ids = presented_index_ids(item, chat_id)
+            if ids is not None and ids[0] == chat_id:
+                empty_ids.append(ids[1])
+        if empty_ids:
+            await self._forget_messages(run, chat_id, empty_ids)
         if not rows:
             return
         try:
@@ -1385,6 +1415,9 @@ class MiniAppService:
             return
         row = index_row_from_max(message)
         if row is None:
+            ids = message_index_ids(message)
+            if ids is not None:
+                await self._forget_messages(run, ids[0], [ids[1]])
             return
         try:
             await writer(account_id, [row])
@@ -1416,17 +1449,46 @@ class MiniAppService:
             log.warning(self._tag, "индекс поиска не очистился", error)
 
     async def _scan_chat_history(self, run: object, chat_id: int) -> None:
-        """Дочитывает историю чата через fetch_history и кладёт текст в индекс.
+        """Один раз за сессию дочитывает историю чата и кладёт текст в индекс.
+
+        Курсор двигается по времени любого сообщения страницы, даже если
+        текста в нём нет. Повторный поиск того же чата историю не читает.
 
         Args:
             run: Прогон с клиентом.
             chat_id: Чат MAX.
         """
+        account_id = getattr(run, "account_id", None)
+        if not isinstance(account_id, int):
+            return
+        key = (account_id, chat_id)
+        lock = self._search_scan_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            state = self._search_scans.get(key)
+            if state is not None and state.get("done"):
+                return
+            await self._scan_chat_history_locked(run, chat_id, key)
+
+    async def _scan_chat_history_locked(
+        self,
+        run: object,
+        chat_id: int,
+        key: tuple[int, int],
+    ) -> None:
+        """Читает ограниченное число страниц и запоминает курсор чата.
+
+        Args:
+            run: Прогон с клиентом.
+            chat_id: Чат MAX.
+            key: Аккаунт и чат в памяти сессии.
+        """
         client = getattr(run, "client", None)
         fetch = getattr(client, "fetch_history", None)
         if fetch is None:
+            self._search_scans[key] = {"done": True, "before": None}
             return
-        before = None
+        state = self._search_scans.get(key) or {"done": False, "before": None}
+        before = state.get("before")
         for _ in range(SEARCH_SCAN_PAGES):
             try:
                 page = await run_idempotent_max_read(
@@ -1439,19 +1501,21 @@ class MiniAppService:
                 )
             except Exception as error:
                 log.warning(self._tag, "история для поиска не прочиталась", error)
+                self._search_scans[key] = {"done": False, "before": before}
                 return
             messages = list(page or [])
             if not messages:
+                self._search_scans[key] = {"done": True, "before": before}
                 return
             rows = []
             oldest = None
             for message in messages:
+                moment = _message_moment(message)
+                if moment is not None and (oldest is None or moment < oldest):
+                    oldest = moment
                 row = index_row_from_max(message, chat_id)
                 if row is not None:
                     rows.append(row)
-                    moment = row["sent_ms"]
-                    if oldest is None or moment < oldest:
-                        oldest = moment
             account_id = getattr(run, "account_id", None)
             writer = getattr(self._repository, "remember_search_messages", None)
             if isinstance(account_id, int) and writer is not None and rows:
@@ -1460,8 +1524,14 @@ class MiniAppService:
                 except Exception as error:
                     log.warning(self._tag, "индекс поиска не записался", error)
             if len(messages) < HISTORY_UI_PAGE_SIZE or oldest is None:
+                self._search_scans[key] = {"done": True, "before": before}
                 return
-            before = next_history_from_time(oldest, oldest)
+            before = next_history_from_time(oldest, before if isinstance(before, int) else None)
+            if before is None:
+                self._search_scans[key] = {"done": True, "before": None}
+                return
+            self._search_scans[key] = {"done": False, "before": before}
+        self._search_scans[key] = {"done": True, "before": before}
 
     async def _present_search_hits(
         self,
@@ -1581,6 +1651,53 @@ class MiniAppService:
             log.error(self._tag, "история не прочиталась", f"chat={chat_id}", error)
             raise WebAppError(502, "max_unavailable") from error
         return list(page or [])
+
+    async def _history_around(self, client: object, chat_id: int, message_id: int) -> list:
+        """Страница истории вокруг одного сообщения.
+
+        Args:
+            client: Клиент.
+            chat_id: Чат.
+            message_id: Сообщение, которое нужно показать.
+
+        Returns:
+            Сообщения окна, включая само найденное.
+
+        Raises:
+            WebAppError: Сообщения нет или MAX не ответил.
+        """
+        getter = getattr(client, "get_message", None)
+        fetch = getattr(client, "fetch_history", None)
+        if getter is None or fetch is None:
+            raise WebAppError(502, "max_unavailable")
+        try:
+            anchor = await run_idempotent_max_read(
+                client,
+                lambda: getter(chat_id, message_id),
+            )
+        except Exception as error:
+            log.error(self._tag, "сообщение для перехода не прочиталось", error)
+            raise WebAppError(502, "max_unavailable") from error
+        if anchor is None:
+            raise WebAppError(404, "missing")
+        moment = _message_moment(anchor)
+        try:
+            page = await run_idempotent_max_read(
+                client,
+                lambda: fetch(
+                    chat_id,
+                    backward=SEARCH_AROUND_SIDE,
+                    forward=SEARCH_AROUND_SIDE,
+                    from_time=moment,
+                ),
+            )
+        except Exception as error:
+            log.error(self._tag, "окно истории не прочиталось", f"chat={chat_id}", error)
+            raise WebAppError(502, "max_unavailable") from error
+        messages = list(page or [])
+        if not any(getattr(item, "id", None) == message_id for item in messages):
+            messages.append(anchor)
+        return messages
 
     async def _fallback_quote(self, client: object, chat_id: int, message_id: int) -> str:
         """Цитата исходного сообщения, если связь ответа MAX не принял.
@@ -1788,6 +1905,25 @@ def _hydrate_scope(run: object, client: object) -> str:
     if isinstance(account_id, int):
         return client_fetch_scope(client, account_id)
     return client_fetch_scope(client)
+
+
+def _message_moment(message: object) -> int | None:
+    """Время сообщения MAX в миллисекундах.
+
+    Args:
+        message: Сообщение PyMax.
+
+    Returns:
+        Миллисекунды или None, если времени нет.
+    """
+    raw = getattr(message, "time", None)
+    try:
+        moment = history_time_millis(int(raw or 0))
+    except (TypeError, ValueError):
+        return None
+    if moment <= 0:
+        return None
+    return moment
 
 
 def _history_ids(history: list) -> set[int]:

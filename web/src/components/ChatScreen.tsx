@@ -19,6 +19,7 @@ import {
   loadedMatchIds,
   matchCountLabel,
   nextMatchIndex,
+  shouldLoadMoreMatches,
 } from '@/search';
 import { bridgeApi } from '@/store/api';
 import {
@@ -30,7 +31,7 @@ import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { haptic } from '@/telegram';
 import { typingHeaderLabel } from '@/typing';
 
-import type { SearchPageInterface } from '@/search';
+import type { SearchHitInterface, SearchPageInterface } from '@/search';
 import type {
   AttachmentInterface,
   ChatMessageInterface,
@@ -49,6 +50,8 @@ export const ChatScreen = ({
   editing,
   busy,
   onLoadOlder,
+  onLoadAround,
+  onJumpMissed,
   onReply,
   onCancelReply,
   onEdit,
@@ -66,6 +69,8 @@ export const ChatScreen = ({
   editing: ChatMessageInterface | null;
   busy: boolean;
   onLoadOlder: () => void;
+  onLoadAround: (messageId: string) => void;
+  onJumpMissed: () => void;
   onReply: (message: ChatMessageInterface) => void;
   onCancelReply: () => void;
   onEdit: (message: ChatMessageInterface) => void;
@@ -137,6 +142,10 @@ export const ChatScreen = ({
   const [matchIds, setMatchIds] = useState<string[]>([]);
   const [matchIndex, setMatchIndex] = useState(-1);
   const [matchTotal, setMatchTotal] = useState(0);
+  const [matchHasMore, setMatchHasMore] = useState(false);
+  const matchCursor = useRef<SearchHitInterface | null>(null);
+  const matchLoading = useRef(false);
+  const matchSeq = useRef(0);
   const [searchFocusId, setSearchFocusId] = useState<string | null>(
     focusMessageId ?? null,
   );
@@ -159,16 +168,22 @@ export const ChatScreen = ({
       setMatchIds([]);
       setMatchIndex(-1);
       setMatchTotal(0);
+      setMatchHasMore(false);
+      matchCursor.current = null;
       return;
     }
     const local = loadedMatchIds(itemsRef.current, searchQuery);
     setMatchIds(local);
     setMatchTotal(local.length);
     setMatchIndex(local.length > 0 ? 0 : -1);
+    setMatchHasMore(false);
+    matchCursor.current = null;
     if (local[0]) {
       setSearchFocusId(local[0]);
     }
     let cancel = false;
+    const seq = matchSeq.current + 1;
+    matchSeq.current = seq;
     api<SearchPageInterface>(
       `/api/search?q=${encodeURIComponent(searchQuery)}&chatId=${chat.id}&limit=50`,
     )
@@ -179,6 +194,8 @@ export const ChatScreen = ({
         const ids = page.hits.map(({ messageId }) => messageId);
         setMatchIds(ids);
         setMatchTotal(page.total);
+        setMatchHasMore(page.hasMore);
+        matchCursor.current = page.hits.at(-1) ?? null;
         setMatchIndex(ids.length > 0 ? 0 : -1);
         if (ids[0]) {
           setSearchFocusId(ids[0]);
@@ -204,6 +221,33 @@ export const ChatScreen = ({
     if (id) {
       setSearchFocusId(id);
     }
+    if (!shouldLoadMoreMatches(next, matchIds.length, matchHasMore)) {
+      return;
+    }
+    const cursor = matchCursor.current;
+    if (!cursor || matchLoading.current) {
+      return;
+    }
+    matchLoading.current = true;
+    const seq = matchSeq.current;
+    const path =
+      `/api/search?q=${encodeURIComponent(searchQuery)}` +
+      `&chatId=${chat.id}&limit=50` +
+      `&beforeMs=${cursor.time}&beforeId=${cursor.messageId}`;
+    api<SearchPageInterface>(path)
+      .then(page => {
+        if (seq !== matchSeq.current) {
+          return;
+        }
+        const ids = page.hits.map(({ messageId }) => messageId);
+        setMatchIds(current => [...current, ...ids]);
+        setMatchHasMore(page.hasMore);
+        matchCursor.current = page.hits.at(-1) ?? cursor;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        matchLoading.current = false;
+      });
   };
   /**
    * Закрывает поиск в шапке и снимает подсветку.
@@ -215,6 +259,8 @@ export const ChatScreen = ({
     setMatchIds([]);
     setMatchIndex(-1);
     setMatchTotal(0);
+    setMatchHasMore(false);
+    matchCursor.current = null;
   };
   const typingLine = typingHeaderLabel(typers, chat.type === 'DIALOG');
   const statusLine =
@@ -391,6 +437,8 @@ export const ChatScreen = ({
             group={chat.type !== 'DIALOG'}
             allowedReactions={allowedReactions}
             onLoadOlder={onLoadOlder}
+            onLoadAround={onLoadAround}
+            onJumpMissed={onJumpMissed}
             bindJumpDown={bindJumpDown}
             onJumpVisibility={onJumpVisibility}
             onReply={message => {

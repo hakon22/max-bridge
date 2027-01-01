@@ -3,9 +3,12 @@ import { test } from 'node:test';
 
 import {
   foldSearch,
+  isCurrentSearch,
   loadedMatchIds,
   matchCountLabel,
   nextMatchIndex,
+  shouldLoadAroundForJump,
+  shouldLoadMoreMatches,
   shouldLoadOlderForJump,
   splitHighlight,
   textMatches,
@@ -49,4 +52,21 @@ test('прыжок к сообщению просит старую страни�
   assert.equal(shouldLoadOlderForJump(true, true, false), false);
   assert.equal(shouldLoadOlderForJump(false, false, false), false);
   assert.equal(shouldLoadOlderForJump(false, true, true), false);
+});
+
+test('устаревший ответ поиска не подменяет новый запрос', () => {
+  assert.equal(isCurrentSearch(2, 2), true);
+  assert.equal(isCurrentSearch(1, 2), false);
+});
+
+test('стрелка поиска догружает страницу у края списка', () => {
+  assert.equal(shouldLoadMoreMatches(47, 50, true), true);
+  assert.equal(shouldLoadMoreMatches(10, 50, true), false);
+  assert.equal(shouldLoadMoreMatches(49, 50, false), false);
+});
+
+test('переход к сообщению просит окно истории, а не хвост', () => {
+  assert.equal(shouldLoadAroundForJump(false, false), true);
+  assert.equal(shouldLoadAroundForJump(true, false), false);
+  assert.equal(shouldLoadAroundForJump(false, true), false);
 });

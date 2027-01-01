@@ -161,3 +161,49 @@ export const matchCountLabel = (index: number, total: number): string => {
   }
   return `${index + 1} из ${total}`;
 };
+
+/**
+ * Ответ поиска ещё относится к текущему запросу.
+ *
+ * @param started - Номер запроса, который ушёл на сервер.
+ * @param current - Номер последнего запроса.
+ * @returns true, если ответ можно показать.
+ */
+export const isCurrentSearch = (started: number, current: number): boolean =>
+  started === current;
+
+/**
+ * Пора догрузить следующую страницу совпадений.
+ *
+ * @param index - Текущее совпадение с нуля.
+ * @param loaded - Сколько id уже лежит в панели.
+ * @param hasMore - Сервер обещал ещё страницу.
+ * @returns true, если стрелка подошла к концу загруженного.
+ */
+export const shouldLoadMoreMatches = (
+  index: number,
+  loaded: number,
+  hasMore: boolean,
+): boolean => {
+  if (!hasMore || loaded <= 0 || index < 0) {
+    return false;
+  }
+  return index >= loaded - 3;
+};
+
+/**
+ * Сообщения нет в ленте, и окно вокруг него ещё не просили.
+ *
+ * @param found - Сообщение уже есть среди загруженных.
+ * @param alreadyAsked - Окно вокруг этого id уже запрашивали.
+ * @returns true, если надо загрузить историю вокруг сообщения.
+ */
+export const shouldLoadAroundForJump = (
+  found: boolean,
+  alreadyAsked: boolean,
+): boolean => {
+  if (found || alreadyAsked) {
+    return false;
+  }
+  return true;
+};

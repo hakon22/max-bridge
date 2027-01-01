@@ -279,6 +279,7 @@ async def chat_messages(
     chat_id: int,
     request: Request,
     before: int | None = Query(default=None),
+    around: int | None = Query(default=None),
 ) -> dict:
     """Страница истории чата.
 
@@ -286,6 +287,7 @@ async def chat_messages(
         chat_id: Чат MAX.
         request: Запрос с initData.
         before: Миллисекунды, старше которых нужна страница.
+        around: Сообщение, вокруг которого нужна страница.
 
     Returns:
         Сообщения и hasMore.
@@ -293,7 +295,12 @@ async def chat_messages(
     viewer = await _viewer(request)
     service = _service(request)
     try:
-        return await service.messages(viewer.telegram_id, chat_id, before)
+        return await service.messages(
+            viewer.telegram_id,
+            chat_id,
+            before,
+            around=around,
+        )
     except WebAppError as error:
         raise _http(error) from error
 

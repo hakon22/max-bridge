@@ -11,6 +11,9 @@ SEARCH_PAGE_MAX = 50
 SEARCH_QUERY_MAX = 200
 SEARCH_SCAN_PAGES = 25
 SEARCH_SNIPPET_RADIUS = 42
+SEARCH_ACCOUNT_CAP = 20_000
+SEARCH_MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000
+SEARCH_AROUND_SIDE = 20
 
 
 def fold_search(text: str) -> str:
@@ -116,6 +119,47 @@ def text_from_presented(item: dict) -> str:
     return " ".join(parts)
 
 
+def message_index_ids(
+    message: object,
+    chat_id: int | None = None,
+) -> tuple[int, int] | None:
+    """Чат и id сообщения MAX, если их можно прочитать.
+
+    Args:
+        message: Сообщение PyMax.
+        chat_id: Чат, если в сообщении его нет.
+
+    Returns:
+        Пара chat_id, message_id или None.
+    """
+    raw_chat = getattr(message, "chat_id", None)
+    if raw_chat is None:
+        raw_chat = chat_id
+    raw_id = getattr(message, "id", None)
+    try:
+        return int(raw_chat), int(raw_id)
+    except (TypeError, ValueError):
+        return None
+
+
+def presented_index_ids(item: dict, chat_id: int) -> tuple[int, int] | None:
+    """Чат и id уже собранного JSON ленты.
+
+    Args:
+        item: Сообщение Mini App.
+        chat_id: Чат, если в JSON его нет.
+
+    Returns:
+        Пара chat_id, message_id или None.
+    """
+    raw_id = item.get("id")
+    raw_chat = item.get("chatId") or chat_id
+    try:
+        return int(raw_chat), int(raw_id)
+    except (TypeError, ValueError):
+        return None
+
+
 def index_row_from_max(message: object, chat_id: int | None = None) -> dict | None:
     """Строка индекса из сообщения MAX.
 
@@ -195,3 +239,35 @@ def clamp_limit(limit: int | None) -> int:
     if limit is None or limit <= 0:
         return SEARCH_PAGE_SIZE
     return min(limit, SEARCH_PAGE_MAX)
+
+
+def retained_search_rows(
+    rows: list[dict],
+    *,
+    now_ms: int,
+    cap: int = SEARCH_ACCOUNT_CAP,
+    max_age_ms: int = SEARCH_MAX_AGE_MS,
+) -> list[dict]:
+    """Оставляет свежие строки индекса в пределах потолка аккаунта.
+
+    Сначала отбрасывает сообщения старше года, затем самые старые сверх потолка.
+
+    Args:
+        rows: Строки с sent_ms и message_id.
+        now_ms: Текущее время, миллисекунды.
+        cap: Сколько строк можно хранить у одного аккаунта.
+        max_age_ms: Возраст, после которого строка больше не нужна.
+
+    Returns:
+        Строки, которые остаются в индексе.
+    """
+    cutoff = now_ms - max_age_ms
+    fresh = [
+        row
+        for row in rows
+        if int(row.get("sent_ms") or 0) <= 0 or int(row.get("sent_ms") or 0) >= cutoff
+    ]
+    fresh.sort(key=lambda row: (int(row.get("sent_ms") or 0), int(row.get("message_id") or 0)))
+    if len(fresh) <= cap:
+        return fresh
+    return fresh[-cap:]

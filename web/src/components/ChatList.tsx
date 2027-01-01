@@ -6,7 +6,7 @@ import { api } from '@/api';
 import { Avatar } from '@/components/Avatar';
 import { SearchHighlight } from '@/components/SearchHighlight';
 import { clockLabel } from '@/format';
-import { SEARCH_DEBOUNCE_MS, foldSearch } from '@/search';
+import { SEARCH_DEBOUNCE_MS, foldSearch, isCurrentSearch } from '@/search';
 
 import type { SearchHitInterface, SearchPageInterface } from '@/search';
 import type { ChatSummaryInterface, FolderInterface } from '@/types';
@@ -43,6 +43,7 @@ export const ChatList = ({
   onNew: () => void;
 }) => {
   const startY = useRef(0);
+  const searchSeq = useRef(0);
   const visible = filterChats(chats, folders, folderId, query);
   const [hits, setHits] = useState<SearchHitInterface[]>([]);
   const [hitsMore, setHitsMore] = useState(false);
@@ -68,6 +69,8 @@ export const ChatList = ({
 
   useEffect(() => {
     const needle = query.trim();
+    const seq = searchSeq.current + 1;
+    searchSeq.current = seq;
     if (!needle) {
       setHits([]);
       setHitsMore(false);
@@ -83,14 +86,23 @@ export const ChatList = ({
       setHitsBusy(true);
       api<SearchPageInterface>(`/api/search?q=${encodeURIComponent(needle)}`)
         .then(page => {
+          if (!isCurrentSearch(seq, searchSeq.current)) {
+            return;
+          }
           setHits(page.hits);
           setHitsMore(page.hasMore);
         })
         .catch(() => {
+          if (!isCurrentSearch(seq, searchSeq.current)) {
+            return;
+          }
           setHits([]);
           setHitsMore(false);
         })
         .finally(() => {
+          if (!isCurrentSearch(seq, searchSeq.current)) {
+            return;
+          }
           setHitsBusy(false);
         });
     }, SEARCH_DEBOUNCE_MS);
@@ -107,16 +119,23 @@ export const ChatList = ({
       return;
     }
     setHitsBusy(true);
+    const seq = searchSeq.current;
     const path =
       `/api/search?q=${encodeURIComponent(needle)}` +
       `&beforeMs=${last.time}&beforeId=${last.messageId}`;
     api<SearchPageInterface>(path)
       .then(page => {
+        if (!isCurrentSearch(seq, searchSeq.current)) {
+          return;
+        }
         setHits(current => [...current, ...page.hits]);
         setHitsMore(page.hasMore);
       })
       .catch(() => undefined)
       .finally(() => {
+        if (!isCurrentSearch(seq, searchSeq.current)) {
+          return;
+        }
         setHitsBusy(false);
       });
   };
