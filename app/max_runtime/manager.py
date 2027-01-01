@@ -503,11 +503,9 @@ class MaxManager:
 
         async def on_message(message, started: Client) -> None:
             self._remember_live(message)
-            await self._prepare_webapp_live(run, started, message)
             await self._guard(run, lambda: self._forward_message(run, started, message))
 
         async def on_edit(message, started: Client) -> None:
-            await self._prepare_webapp_live(run, started, message)
             await self._guard(run, lambda: self._forward_edit(run, started, message))
 
         async def on_delete(event, started: Client) -> None:
@@ -541,7 +539,6 @@ class MaxManager:
                     f"chat={getattr(notice, 'chat_id', None)}",
                     f"max_message={getattr(notice, 'id', None)}",
                 )
-                await self._prepare_webapp_live(run, started, notice)
                 await self._guard(run, lambda: self._forward_message(run, started, notice))
                 return
             if notice is None and _opcode(frame) == 128:
@@ -580,30 +577,6 @@ class MaxManager:
         """
         key = _live_key(message)
         return key is not None and key in self._live_seen
-
-    async def _prepare_webapp_live(
-        self,
-        run: AccountRun,
-        client: Client,
-        message: object,
-    ) -> None:
-        """Гидратация пересылок для сокета до захвата run.lock.
-
-        Args:
-            run: Прогон.
-            client: Клиент MAX.
-            message: Live-сообщение.
-        """
-        await run.ready.wait()
-        if not run.alive or self._webapp is None:
-            return
-        prepare = getattr(self._webapp, "prepare_live_message", None)
-        if prepare is None:
-            return
-        try:
-            await prepare(run, client, message)
-        except Exception as error:
-            log.error(self._tag, "гидратация live-сообщения не завершилась", error)
 
     async def _forward_message(self, run: AccountRun, client: Client, message: object) -> None:
         """Сначала форум, потом Mini App. Сбой одного не глушит второй.

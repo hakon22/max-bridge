@@ -276,7 +276,6 @@ async def test_push_message_hydrate_failure_still_publishes() -> None:
 
     service = MiniAppService(None, None, None, Hub(), None)
     run = SimpleNamespace(telegram_id=1, account_id=7, lock=asyncio.Lock())
-    await service.prepare_live_message(run, Client(), message)
     pushed = await service._push_message(run, Client(), message, "message")
     assert pushed is True
     assert published and published[0]["type"] == "message"

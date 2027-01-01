@@ -66,6 +66,44 @@ def clear_message_fetch_cache() -> None:
     _message_fetch_inflight.clear()
 
 
+_PassMissKey = tuple[str, int, int]
+
+
+def _pass_miss_key(scope: str, chat_id: int, message_id: int) -> _PassMissKey:
+    return (scope, chat_id, message_id)
+
+
+async def _hydration_fetch_message(
+    client: object,
+    scope: str,
+    chat_id: int,
+    message_id: int,
+    pass_misses: set[_PassMissKey] | None,
+) -> object | None:
+    """MSG_GET с кэшем и без повторов промахов в одном проходе гидратации.
+
+    Args:
+        client: Клиент MAX.
+        scope: Область кэша.
+        chat_id: Чат.
+        message_id: Сообщение.
+        pass_misses: Пары, уже давшие None в этом проходе.
+
+    Returns:
+        Сообщение или None.
+    """
+    cached = _cache_get_snapshot(scope, chat_id, message_id)
+    if cached is not None:
+        return cached
+    key = _pass_miss_key(scope, chat_id, message_id)
+    if pass_misses is not None and key in pass_misses:
+        return None
+    full = await _cached_get_message(client, scope, chat_id, message_id)
+    if full is None and pass_misses is not None:
+        pass_misses.add(key)
+    return full
+
+
 def _fetch_cache_key(scope: str, chat_id: int, message_id: int) -> tuple[str, int, int]:
     return (scope, chat_id, message_id)
 
@@ -263,6 +301,8 @@ async def _batch_prefetch_messages(
     scope: str,
     chat_id: int,
     message_ids: list[int],
+    *,
+    pass_misses: set[_PassMissKey] | None = None,
 ) -> None:
     """Один или несколько MSG_GET на чат перед гидратацией страницы.
 
@@ -271,11 +311,13 @@ async def _batch_prefetch_messages(
         scope: Область кэша.
         chat_id: Чат.
         message_ids: id сообщений.
+        pass_misses: Промахи текущего прохода гидратации.
     """
     missing = [
         message_id
         for message_id in message_ids
         if _cache_get_snapshot(scope, chat_id, message_id) is None
+        and (pass_misses is None or _pass_miss_key(scope, chat_id, message_id) not in pass_misses)
     ]
     if not missing:
         return
@@ -303,8 +345,14 @@ async def _batch_prefetch_messages(
                 if int_or_none(getattr(message, "id", None)) is not None
             }
             missing = [message_id for message_id in missing if message_id not in found]
+            for message_id in missing:
+                key = _pass_miss_key(scope, chat_id, message_id)
+                if pass_misses is not None:
+                    pass_misses.add(key)
     for message_id in missing:
-        await _cached_get_message(client, scope, chat_id, message_id)
+        if pass_misses is not None and _pass_miss_key(scope, chat_id, message_id) in pass_misses:
+            continue
+        await _hydration_fetch_message(client, scope, chat_id, message_id, pass_misses)
         await asyncio.sleep(0)
 
 
@@ -341,6 +389,7 @@ async def resolve_forward_nested(
     *,
     cache_scope: str,
     include_envelope: bool = True,
+    pass_misses: set[_PassMissKey] | None = None,
 ) -> object | None:
     """Догружает вложенную пересылку и патчит link.message на месте.
 
@@ -352,6 +401,7 @@ async def resolve_forward_nested(
         forward_depth: Уровень FORWARD.
         cache_scope: Область кэша MSG_GET.
         include_envelope: Разрешить чтение по id обёртки (второй раунд).
+        pass_misses: Промахи одного прохода гидратации (без повторных MSG_GET).
 
     Returns:
         Актуальное вложенное сообщение или None.
@@ -367,9 +417,13 @@ async def resolve_forward_nested(
     for chat_id, message_id in candidates:
         if not forward_level_needs_hydration(envelope, forward_depth):
             return forward_nested_message(envelope, forward_depth)
-        full = _cache_get_snapshot(cache_scope, chat_id, message_id)
-        if full is None:
-            full = await _cached_get_message(client, cache_scope, chat_id, message_id)
+        full = await _hydration_fetch_message(
+            client,
+            cache_scope,
+            chat_id,
+            message_id,
+            pass_misses,
+        )
         if full is None:
             continue
         refreshed = _nested_from_fetch(full, envelope, forward_depth, chat_id, message_id)
@@ -411,6 +465,7 @@ async def _prefetch_hydration_work(
     cache_scope: str,
     *,
     include_envelope: bool,
+    pass_misses: set[_PassMissKey] | None = None,
 ) -> None:
     """Пакетный MSG_GET по чатам для списка уровней пересылки.
 
@@ -419,6 +474,7 @@ async def _prefetch_hydration_work(
         work: Пары (обёртка, глубина).
         cache_scope: Область кэша.
         include_envelope: Подмешивать id обёртки в пакет.
+        pass_misses: Промахи текущего прохода гидратации.
     """
     by_chat: dict[int, set[int]] = {}
     for envelope, depth in work:
@@ -429,7 +485,13 @@ async def _prefetch_hydration_work(
         ):
             by_chat.setdefault(chat_id, set()).add(message_id)
     for chat_id, message_ids in by_chat.items():
-        await _batch_prefetch_messages(client, cache_scope, chat_id, sorted(message_ids))
+        await _batch_prefetch_messages(
+            client,
+            cache_scope,
+            chat_id,
+            sorted(message_ids),
+            pass_misses=pass_misses,
+        )
         await asyncio.sleep(0)
 
 
@@ -448,6 +510,7 @@ async def _hydrate_forward_attachments_inner(
         messages: Одно или несколько сообщений.
         cache_scope: Область кэша MSG_GET.
     """
+    pass_misses: set[_PassMissKey] = set()
     for _pass in range(_MAX_HYDRATE_PASSES):
         work = _collect_hydration_work(messages)
         if not work:
@@ -457,6 +520,7 @@ async def _hydrate_forward_attachments_inner(
             work,
             cache_scope,
             include_envelope=False,
+            pass_misses=pass_misses,
         )
         for envelope, depth in work:
             await resolve_forward_nested(
@@ -465,6 +529,7 @@ async def _hydrate_forward_attachments_inner(
                 depth,
                 cache_scope=cache_scope,
                 include_envelope=False,
+                pass_misses=pass_misses,
             )
             await asyncio.sleep(0)
         follow_up = _collect_hydration_work(messages)
@@ -475,6 +540,7 @@ async def _hydrate_forward_attachments_inner(
             follow_up,
             cache_scope,
             include_envelope=True,
+            pass_misses=pass_misses,
         )
         for envelope, depth in follow_up:
             await resolve_forward_nested(
@@ -483,6 +549,7 @@ async def _hydrate_forward_attachments_inner(
                 depth,
                 cache_scope=cache_scope,
                 include_envelope=True,
+                pass_misses=pass_misses,
             )
             await asyncio.sleep(0)
 

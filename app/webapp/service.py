@@ -514,7 +514,6 @@ class MiniAppService:
             self._sent.remember(account_id, message)
             if client is not None:
                 touch_last_message(client, message)
-        await self.prepare_live_message(run, client, message)
         pushed = await self._push_message(run, client, message, kind)
         target = "socket" if pushed else "history"
         self._log_feed(message, origin, True, target=target)
@@ -744,7 +743,7 @@ class MiniAppService:
         )
 
     async def prepare_live_message(self, run: object, client: object, message: object) -> None:
-        """Гидратация пересылок для live-события до захвата run.lock.
+        """Гидратация пересылок для live-события (вызывается под run.lock).
 
         Args:
             run: Прогон.
@@ -1188,6 +1187,7 @@ class MiniAppService:
         feed_kind = kind if kind in {"message", "edit"} else "message"
         chat_id = getattr(message, "chat_id", None)
         chat = _find_chat(client, chat_id) if chat_id is not None else None
+        await self.prepare_live_message(run, client, message)
         try:
             body = present_message(message, client, chat)
         except Exception as error:
