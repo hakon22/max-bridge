@@ -16,13 +16,11 @@ export const canDeleteOwnMessage = (message: ChatMessageInterface): boolean => {
   return !message.id.startsWith('pending:');
 };
 
-/** Вложения, которые правка подписи умеет оставить на месте. */
-const EDITABLE_ATTACH_KINDS = new Set(['photo', 'video', 'file', 'voice', 'audio', 'poll']);
-
 /**
- * Править можно только свой текст или подпись.
+ * Править можно только свой текст без вложений.
  *
- * Стикер и прочие вложения, которые кадр правки не возвращает, кнопку прячут.
+ * Подпись у фото, файла, опроса и прочих вложений MAX через правку не меняем:
+ * кадр без вложений снимает медиа.
  *
  * @param message - Строка ленты.
  * @returns true, если в меню нужна кнопка «Изменить».
@@ -34,7 +32,10 @@ export const canEditOwnMessage = (message: ChatMessageInterface): boolean => {
   if (message.text.trim() === '') {
     return false;
   }
-  return message.attachments.every(item => EDITABLE_ATTACH_KINDS.has(item.kind));
+  if (message.attachments.length > 0) {
+    return false;
+  }
+  return message.keyboard === undefined || message.keyboard.length === 0;
 };
 
 /**

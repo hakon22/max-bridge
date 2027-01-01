@@ -1139,6 +1139,22 @@ const AttachmentView = ({
   onOpen: () => void;
 }) => {
   if (!attachment.path) {
+    if (
+      attachment.kind === 'poll' ||
+      attachment.kind === 'contact' ||
+      attachment.kind === 'share' ||
+      attachment.kind === 'call'
+    ) {
+      const fallback =
+        attachment.kind === 'poll'
+          ? 'Опрос'
+          : attachment.kind === 'contact'
+            ? 'Контакт'
+            : attachment.kind === 'share'
+              ? 'Ссылка'
+              : 'Звонок';
+      return <span className="file">{attachment.name || fallback}</span>;
+    }
     return null;
   }
   if (attachment.kind === 'file') {

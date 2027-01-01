@@ -32,6 +32,10 @@ const mediaLabels: Record<string, string> = {
   voice: 'Голосовое',
   audio: 'Аудио',
   sticker: 'Стикер',
+  poll: 'Опрос',
+  contact: 'Контакт',
+  share: 'Ссылка',
+  call: 'Звонок',
 };
 
 /**

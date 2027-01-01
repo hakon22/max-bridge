@@ -46,7 +46,21 @@ test('править можно свой текст, удалить — любо
         lottie: false,
       }],
     })),
-    true,
+    false,
+  );
+  assert.equal(
+    canEditOwnMessage(row({
+      attachments: [{
+        kind: 'poll',
+        path: null,
+        name: 'Опрос',
+        width: null,
+        height: null,
+        durationMs: null,
+        lottie: false,
+      }],
+    })),
+    false,
   );
   assert.equal(
     canEditOwnMessage(row({

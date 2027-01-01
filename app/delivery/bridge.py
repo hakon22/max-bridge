@@ -57,10 +57,7 @@ from app.constants import (
 )
 from app.logging import log
 from app.max_chats import chat_for_incoming, load_account_chats
-from app.max_runtime.message_edit import (
-    EditAttachmentsUnsupported,
-    edit_message_keeping_attachments,
-)
+from app.max_runtime.message_edit import message_has_attachments
 from app.max_runtime.reply_wire import fallback_quote, send_message_keeping_text
 from app.media_cache import (
     MediaCache,
@@ -135,6 +132,7 @@ class Bridge:
         self._last_target = "-"
         self._topic_names: dict[tuple[int, int], str] = {}
         self._echo_ids: set[tuple[int, int]] = set()
+        self._caption_edit_notices: set[tuple[int, int]] = set()
         self._sent_listener = None
         self._pending_refill: set[int] = set()
         self._importing = 0
@@ -1161,7 +1159,7 @@ class Bridge:
         account_id: int,
         message: TelegramMessage,
     ) -> None:
-        """Правит в MAX сообщение, которое ушло туда из этой темы.
+        """Правит в MAX текстовое сообщение без вложений из этой темы.
 
         Args:
             client: Клиент аккаунта.
@@ -1188,17 +1186,19 @@ class Bridge:
             return
         if current is None:
             return
+        if message_has_attachments(current):
+            await self._refuse_topic_caption_edit(message)
+            return
+        editor = getattr(client, "edit_message", None)
+        if editor is None:
+            log.warning(self._tag, "правку темы не отправили: нет edit_message")
+            return
         try:
-            edited = await edit_message_keeping_attachments(
-                client,
+            edited = await editor(
                 row.max_chat_id,
                 int(link.max_message_id),
-                text,
-                current,
+                text=text,
             )
-        except EditAttachmentsUnsupported:
-            log.warning(self._tag, "правку темы с такими вложениями MAX не сохраняем")
-            return
         except Exception as error:
             log.warning(self._tag, "MAX не принял правку", error)
             return
@@ -1212,6 +1212,28 @@ class Bridge:
             origin="topic_edit",
             kind="edit",
         )
+
+    async def _refuse_topic_caption_edit(self, message: TelegramMessage) -> None:
+        """Пишет в тему, что подпись у медиа в MAX не правится. Один раз на сообщение.
+
+        Args:
+            message: Отредактированное сообщение Telegram.
+        """
+        key = (int(message.chat.id), int(message.message_id))
+        if key in self._caption_edit_notices:
+            return
+        try:
+            await self._send_text(
+                message.chat.id,
+                message.message_thread_id,
+                "Подпись у медиа в MAX изменить нельзя — правка не отправлена.",
+                message.message_id,
+                False,
+            )
+        except Exception as error:
+            log.warning(self._tag, "отказ правки подписи не ушёл в тему", error)
+            return
+        self._caption_edit_notices.add(key)
 
     async def set_muted(self, account_id: int, topic_id: int, muted: bool) -> bool:
         """Меняет звук темы. Сообщения при этом продолжают приходить.
