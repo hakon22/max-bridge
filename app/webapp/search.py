@@ -95,7 +95,9 @@ def text_from_max_message(message: object) -> str:
 
 
 def text_from_presented(item: dict) -> str:
-    """Текст и имена вложений уже собранного JSON ленты.
+    """Текст и подписи вложений уже собранного JSON ленты.
+
+    Подпись та же, что у сообщения MAX: фото без имени даёт «Фото».
 
     Args:
         item: Сообщение Mini App.
@@ -103,14 +105,19 @@ def text_from_presented(item: dict) -> str:
     Returns:
         Строка для индекса.
     """
+    from app.webapp.present import presented_attachment_label
+
     parts: list[str] = []
     text = str(item.get("text") or "").strip()
     if text:
         parts.append(text)
+
     for attach in list(item.get("attachments") or []):
-        name = attach.get("name") if isinstance(attach, dict) else None
-        if isinstance(name, str) and name.strip():
-            parts.append(name.strip())
+        if not isinstance(attach, dict):
+            continue
+        label = presented_attachment_label(attach)
+        if label.strip():
+            parts.append(label.strip())
     forward = item.get("forward")
     if isinstance(forward, dict):
         nested = str(forward.get("text") or "").strip()
@@ -136,24 +143,6 @@ def message_index_ids(
     if raw_chat is None:
         raw_chat = chat_id
     raw_id = getattr(message, "id", None)
-    try:
-        return int(raw_chat), int(raw_id)
-    except (TypeError, ValueError):
-        return None
-
-
-def presented_index_ids(item: dict, chat_id: int) -> tuple[int, int] | None:
-    """Чат и id уже собранного JSON ленты.
-
-    Args:
-        item: Сообщение Mini App.
-        chat_id: Чат, если в JSON его нет.
-
-    Returns:
-        Пара chat_id, message_id или None.
-    """
-    raw_id = item.get("id")
-    raw_chat = item.get("chatId") or chat_id
     try:
         return int(raw_chat), int(raw_id)
     except (TypeError, ValueError):

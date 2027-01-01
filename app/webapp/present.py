@@ -119,6 +119,36 @@ def attachment_label(attach: object) -> str:
     return _KIND_LABEL.get(kind, "Вложение")
 
 
+def presented_attachment_label(attach: dict) -> str:
+    """Та же подпись вложения, что уходит в индекс с сообщения MAX.
+
+    В JSON ленты у фото, видео и стикера имя часто пустое. Тогда берётся
+    общее слово вида «Фото», как у `attachment_label`.
+
+    Args:
+        attach: Вложение уже собранного сообщения Mini App.
+
+    Returns:
+        Подпись для индекса.
+    """
+    kind = str(attach.get("kind") or "")
+    raw_name = attach.get("name")
+    name = raw_name.strip() if isinstance(raw_name, str) else ""
+    if kind == "file" and name:
+        return name
+    if kind == "contact":
+        if name.startswith("Контакт:"):
+            return name
+        if name:
+            return f"Контакт: {name}"
+        return "Контакт"
+    if kind in {"share", "poll"} and name:
+        return name
+    if name and kind not in {"photo", "video", "sticker", "voice", "audio"}:
+        return name
+    return _KIND_LABEL.get(kind, "Вложение")
+
+
 def human_text(raw: str) -> str:
     """Переводит служебный ключ MAX или оставляет обычный текст.
 

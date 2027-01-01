@@ -8,9 +8,12 @@ import pytest
 from app.media_cache import MediaCache
 from app.webapp.search import (
     fold_search,
+    index_row_from_presented,
     like_needle,
     retained_search_rows,
     snippet_of,
+    text_from_max_message,
+    text_from_presented,
 )
 from app.webapp.service import MiniAppService, WebAppError
 
@@ -308,6 +311,8 @@ async def test_edit_without_text_drops_the_search_row(tmp_path) -> None:
     await service._remember_max(run, _message(7, 50, "старый текст"))
     assert len(index.rows) == 1
     await service._remember_max(run, _message(7, 50, ""))
+    assert len(index.rows) == 1
+    await service._remember_max(run, _message(7, 50, ""), drop_empty=True)
     assert index.rows == []
 
 
@@ -325,6 +330,62 @@ async def test_history_around_loads_the_anchor(tmp_path) -> None:
     window = await service._history_around(run.client, 100, 4)
     assert [item.id for item in window] == [4, 5]
     assert run.calls == [1_700_000_000_040]
+
+
+def test_presented_photo_keeps_the_same_label_as_max() -> None:
+    photo = SimpleNamespace(
+        id=8,
+        chat_id=100,
+        time=1_700_000_000_000,
+        text="",
+        attaches=[SimpleNamespace(type="PHOTO", name=None)],
+    )
+    presented = {
+        "id": "8",
+        "chatId": "100",
+        "text": "",
+        "time": 1_700_000_000_000,
+        "attachments": [{"kind": "photo", "name": None}],
+        "forward": None,
+    }
+    assert text_from_max_message(photo) == "Фото"
+    assert text_from_presented(presented) == "Фото"
+    row = index_row_from_presented(presented, 100)
+    assert row is not None
+    assert row["text"] == "Фото"
+
+
+@pytest.mark.asyncio
+async def test_opening_chat_does_not_drop_indexed_photo(tmp_path) -> None:
+    index = _Index()
+    await index.remember_search_messages(
+        1,
+        [{"chat_id": 100, "message_id": 8, "sent_ms": 10, "text": "Фото"}],
+    )
+    service = MiniAppService(
+        index,
+        _Manager({5: _Run(1)}),
+        None,
+        _Hub(),
+        MediaCache(str(tmp_path)),
+    )
+    run = SimpleNamespace(account_id=1)
+    await service._remember_presented(
+        run,
+        100,
+        [
+            {
+                "id": "8",
+                "chatId": "100",
+                "text": "",
+                "time": 10,
+                "attachments": [{"kind": "photo", "name": None}],
+            }
+        ],
+    )
+    assert [row["text"] for row in index.rows] == ["Фото"]
+    found = await service.search_messages(5, "фото", chat_id=100)
+    assert [hit["messageId"] for hit in found["hits"]] == ["8"]
 
 
 def test_retention_drops_old_rows_and_overflow() -> None:

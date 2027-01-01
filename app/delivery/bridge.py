@@ -924,19 +924,29 @@ class Bridge:
         self._log_live(message, "delivered", delivered_reason, live=live)
         return True
 
-    async def _remember_search(self, account_id: int, message: object, chat_id: int) -> None:
+    async def _remember_search(
+        self,
+        account_id: int,
+        message: object,
+        chat_id: int,
+        *,
+        drop_empty: bool = False,
+    ) -> None:
         """Кладёт текст сообщения в индекс поиска этого аккаунта.
 
         Args:
             account_id: max_account.id.
             message: Сообщение MAX.
             chat_id: Чат MAX.
+            drop_empty: True только для правки, после которой искать нечего.
         """
         writer = getattr(self._repository, "remember_search_messages", None)
         if writer is None:
             return
         row = index_row_from_max(message, chat_id)
         if row is None:
+            if not drop_empty:
+                return
             ids = message_index_ids(message, chat_id)
             eraser = getattr(self._repository, "forget_search_messages", None)
             if ids is not None and eraser is not None:
@@ -996,7 +1006,12 @@ class Bridge:
         """
         if message.chat_id is None:
             return
-        await self._remember_search(account_id, message, message.chat_id)
+        await self._remember_search(
+            account_id,
+            message,
+            message.chat_id,
+            drop_empty=True,
+        )
         if not message.text:
             return
         user = await self._owner(account_id)

@@ -71,10 +71,24 @@ export const keepComposerFocus = (
   }
 };
 
+/** Сдвиг пальца, после которого касание уже не считается нажатием, в пикселях. */
+export const COMPOSER_TAP_SLOP_PX = 12;
+
 /** Одно касание галочки или отмены правки. */
 export interface ComposerTapInterface {
   armed: boolean;
   handled: boolean;
+  startX: number;
+  startY: number;
+  travel: number;
+}
+
+/** Прямоугольник кнопки в координатах окна. */
+export interface ComposerTapRectInterface {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
 }
 
 /**
@@ -94,9 +108,88 @@ export const armComposerTap = (
 ): void => {
   if (!tap.armed) {
     tap.handled = false;
+    tap.travel = 0;
   }
   tap.armed = true;
   keepComposerFocus(event, fieldFocused);
+};
+
+/**
+ * Запоминает точку, с которой началось касание.
+ *
+ * @param tap - Состояние текущего касания.
+ * @param x - Координата по горизонтали.
+ * @param y - Координата по вертикали.
+ */
+export const noteComposerTapPoint = (
+  tap: ComposerTapInterface,
+  x: number,
+  y: number,
+): void => {
+  tap.startX = x;
+  tap.startY = y;
+  tap.travel = 0;
+};
+
+/**
+ * Копит наибольший сдвиг пальца от начала касания.
+ *
+ * @param tap - Состояние текущего касания.
+ * @param x - Текущая координата по горизонтали.
+ * @param y - Текущая координата по вертикали.
+ */
+export const noteComposerTapMove = (
+  tap: ComposerTapInterface,
+  x: number,
+  y: number,
+): void => {
+  const shift = Math.hypot(x - tap.startX, y - tap.startY);
+  if (shift > tap.travel) {
+    tap.travel = shift;
+  }
+};
+
+/**
+ * Отпускание ещё считается нажатием этой кнопки.
+ *
+ * Палец должен остаться над кнопкой, а сдвиг — не выйти за порог.
+ * Иначе iOS шлёт touchend исходной кнопке, даже если жест ушёл в сторону.
+ *
+ * @param tap - Состояние касания с точкой старта и сдвигом.
+ * @param endX - Координата отпускания по горизонтали.
+ * @param endY - Координата отпускания по вертикали.
+ * @param rect - Прямоугольник кнопки.
+ * @param hitInside - Точка отпускания попала в кнопку или её содержимое.
+ * @returns true, если можно сохранить или отменить правку.
+ */
+export const composerTapReleaseAccepted = (
+  tap: ComposerTapInterface,
+  endX: number,
+  endY: number,
+  rect: ComposerTapRectInterface,
+  hitInside: boolean,
+): boolean => {
+  if (!hitInside) {
+    return false;
+  }
+  if (endX < rect.left || endX > rect.right || endY < rect.top || endY > rect.bottom) {
+    return false;
+  }
+  const shift = Math.hypot(endX - tap.startX, endY - tap.startY);
+  if (tap.travel > COMPOSER_TAP_SLOP_PX || shift > COMPOSER_TAP_SLOP_PX) {
+    return false;
+  }
+  return true;
+};
+
+/**
+ * Отпускание не над кнопкой: правку не трогает и глушит последующий click.
+ *
+ * @param tap - Состояние текущего касания.
+ */
+export const rejectComposerTap = (tap: ComposerTapInterface): void => {
+  tap.armed = false;
+  tap.handled = true;
 };
 
 /**

@@ -27,6 +27,10 @@ import {
   armComposerTap,
   cancelComposerTap,
   clickComposerTap,
+  composerTapReleaseAccepted,
+  noteComposerTapMove,
+  noteComposerTapPoint,
+  rejectComposerTap,
   releaseComposerTap,
 } from '@/messageEdit';
 import { replyAuthor, snippetOf } from '@/replyGesture';
@@ -102,8 +106,20 @@ export const Composer = ({
   const noticeTimer = useRef(0);
   const gesture = useRef<GestureInterface | null>(null);
   const micCleanup = useRef<(() => void) | null>(null);
-  const editTap = useRef<ComposerTapInterface>({ armed: false, handled: false });
-  const cancelTap = useRef<ComposerTapInterface>({ armed: false, handled: false });
+  const editTap = useRef<ComposerTapInterface>({
+    armed: false,
+    handled: false,
+    startX: 0,
+    startY: 0,
+    travel: 0,
+  });
+  const cancelTap = useRef<ComposerTapInterface>({
+    armed: false,
+    handled: false,
+    startX: 0,
+    startY: 0,
+    travel: 0,
+  });
   const saveButton = useRef<ComponentRef<typeof Button>>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const submitRef = useRef<() => void>(() => undefined);
@@ -157,14 +173,58 @@ export const Composer = ({
     }
     const saveNode = saveButton.current;
     const cancelNode = cancelButton.current;
+    const pointOf = (event: Event): { x: number; y: number; } | null => {
+      if (!(event instanceof TouchEvent)) {
+        return null;
+      }
+      const touch = event.changedTouches[0] ?? event.touches[0];
+      if (!touch) {
+        return null;
+      }
+      return { x: touch.clientX, y: touch.clientY };
+    };
+    const stillOn = (
+      node: HTMLElement,
+      tap: ComposerTapInterface,
+      point: { x: number; y: number; },
+    ): boolean => {
+      const hit = document.elementFromPoint(point.x, point.y);
+      const hitInside = hit instanceof Node && node.contains(hit);
+      return composerTapReleaseAccepted(
+        tap,
+        point.x,
+        point.y,
+        node.getBoundingClientRect(),
+        hitInside,
+      );
+    };
     const holdSave = (event: Event) => {
       armComposerTap(
         event,
         document.activeElement === sender.current?.inputElement,
         editTap.current,
       );
+      const point = pointOf(event);
+      if (point) {
+        noteComposerTapPoint(editTap.current, point.x, point.y);
+      }
     };
-    const liftSave = (): void => {
+    const moveSave = (event: Event) => {
+      const point = pointOf(event);
+      if (point) {
+        noteComposerTapMove(editTap.current, point.x, point.y);
+      }
+    };
+    const liftSave = (event: Event) => {
+      const point = pointOf(event);
+      if (
+        !(saveNode instanceof HTMLElement) ||
+        !point ||
+        !stillOn(saveNode, editTap.current, point)
+      ) {
+        rejectComposerTap(editTap.current);
+        return;
+      }
       releaseComposerTap(editTap.current, () => submitRef.current());
     };
     const dropSave = (): void => {
@@ -176,8 +236,23 @@ export const Composer = ({
         document.activeElement === sender.current?.inputElement,
         cancelTap.current,
       );
+      const point = pointOf(event);
+      if (point) {
+        noteComposerTapPoint(cancelTap.current, point.x, point.y);
+      }
     };
-    const liftCancel = (): void => {
+    const moveCancel = (event: Event) => {
+      const point = pointOf(event);
+      if (point) {
+        noteComposerTapMove(cancelTap.current, point.x, point.y);
+      }
+    };
+    const liftCancel = (event: Event) => {
+      const point = pointOf(event);
+      if (!cancelNode || !point || !stillOn(cancelNode, cancelTap.current, point)) {
+        rejectComposerTap(cancelTap.current);
+        return;
+      }
       releaseComposerTap(cancelTap.current, () => cancelEditRef.current());
     };
     const dropCancel = (): void => {
@@ -185,22 +260,26 @@ export const Composer = ({
     };
     if (saveNode instanceof HTMLElement) {
       saveNode.addEventListener('touchstart', holdSave, { passive: false });
+      saveNode.addEventListener('touchmove', moveSave);
       saveNode.addEventListener('touchend', liftSave);
       saveNode.addEventListener('touchcancel', dropSave);
     }
     if (cancelNode) {
       cancelNode.addEventListener('touchstart', holdCancel, { passive: false });
+      cancelNode.addEventListener('touchmove', moveCancel);
       cancelNode.addEventListener('touchend', liftCancel);
       cancelNode.addEventListener('touchcancel', dropCancel);
     }
     return () => {
       if (saveNode instanceof HTMLElement) {
         saveNode.removeEventListener('touchstart', holdSave);
+        saveNode.removeEventListener('touchmove', moveSave);
         saveNode.removeEventListener('touchend', liftSave);
         saveNode.removeEventListener('touchcancel', dropSave);
       }
       if (cancelNode) {
         cancelNode.removeEventListener('touchstart', holdCancel);
+        cancelNode.removeEventListener('touchmove', moveCancel);
         cancelNode.removeEventListener('touchend', liftCancel);
         cancelNode.removeEventListener('touchcancel', dropCancel);
       }
@@ -598,8 +677,28 @@ export const Composer = ({
                 }}
                 onPointerDown={event => {
                   armComposerTap(event, fieldFocused(), cancelTap.current);
+                  noteComposerTapPoint(cancelTap.current, event.clientX, event.clientY);
                 }}
-                onPointerUp={() => {
+                onPointerMove={event => {
+                  noteComposerTapMove(cancelTap.current, event.clientX, event.clientY);
+                }}
+                onPointerUp={event => {
+                  const node = cancelButton.current;
+                  const hit = document.elementFromPoint(event.clientX, event.clientY);
+                  const hitInside = node !== null && hit instanceof Node && node.contains(hit);
+                  if (
+                    !node ||
+                    !composerTapReleaseAccepted(
+                      cancelTap.current,
+                      event.clientX,
+                      event.clientY,
+                      node.getBoundingClientRect(),
+                      hitInside,
+                    )
+                  ) {
+                    rejectComposerTap(cancelTap.current);
+                    return;
+                  }
                   releaseComposerTap(cancelTap.current, onCancelEdit);
                 }}
                 onPointerCancel={() => {
@@ -738,8 +837,31 @@ export const Composer = ({
                   }}
                   onPointerDown={event => {
                     armComposerTap(event, fieldFocused(), editTap.current);
+                    noteComposerTapPoint(editTap.current, event.clientX, event.clientY);
                   }}
-                  onPointerUp={() => {
+                  onPointerMove={event => {
+                    noteComposerTapMove(editTap.current, event.clientX, event.clientY);
+                  }}
+                  onPointerUp={event => {
+                    const node = saveButton.current;
+                    const hit = document.elementFromPoint(event.clientX, event.clientY);
+                    const hitInside =
+                      node instanceof HTMLElement &&
+                      hit instanceof Node &&
+                      node.contains(hit);
+                    if (
+                      !(node instanceof HTMLElement) ||
+                      !composerTapReleaseAccepted(
+                        editTap.current,
+                        event.clientX,
+                        event.clientY,
+                        node.getBoundingClientRect(),
+                        hitInside,
+                      )
+                    ) {
+                      rejectComposerTap(editTap.current);
+                      return;
+                    }
                     releaseComposerTap(editTap.current, submit);
                   }}
                   onPointerCancel={() => {

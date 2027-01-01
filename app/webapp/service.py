@@ -73,7 +73,6 @@ from app.webapp.search import (
     index_row_from_max,
     index_row_from_presented,
     message_index_ids,
-    presented_index_ids,
     snippet_of,
 )
 from app.webapp.sent import SentLog, as_int, touch_last_message
@@ -1135,7 +1134,7 @@ class MiniAppService:
         """
         touch_last_message(client, message)
         pushed = await self._push_message(run, client, message, "edit")
-        await self._remember_max(run, message)
+        await self._remember_max(run, message, drop_empty=True)
         self._log_feed(message, "edit", pushed)
 
     async def on_delete(self, run: object, event: object) -> None:
@@ -1384,17 +1383,10 @@ class MiniAppService:
         if not isinstance(account_id, int) or writer is None:
             return
         rows = []
-        empty_ids: list[int] = []
         for item in items:
             row = index_row_from_presented(item, chat_id)
             if row is not None:
                 rows.append(row)
-                continue
-            ids = presented_index_ids(item, chat_id)
-            if ids is not None and ids[0] == chat_id:
-                empty_ids.append(ids[1])
-        if empty_ids:
-            await self._forget_messages(run, chat_id, empty_ids)
         if not rows:
             return
         try:
@@ -1402,12 +1394,22 @@ class MiniAppService:
         except Exception as error:
             log.warning(self._tag, "индекс поиска не записался", error)
 
-    async def _remember_max(self, run: object, message: object) -> None:
+    async def _remember_max(
+        self,
+        run: object,
+        message: object,
+        *,
+        drop_empty: bool = False,
+    ) -> None:
         """Пишет одно сообщение MAX в индекс поиска.
+
+        Пустая правка снимает старую строку. Показ ленты и новое сообщение
+        индекс не чистят: у медиа без подписи строка уже могла быть записана.
 
         Args:
             run: Прогон с account_id.
             message: Сообщение PyMax.
+            drop_empty: True только для настоящей правки, которая стала пустой.
         """
         account_id = getattr(run, "account_id", None)
         writer = getattr(self._repository, "remember_search_messages", None)
@@ -1415,9 +1417,10 @@ class MiniAppService:
             return
         row = index_row_from_max(message)
         if row is None:
-            ids = message_index_ids(message)
-            if ids is not None:
-                await self._forget_messages(run, ids[0], [ids[1]])
+            if drop_empty:
+                ids = message_index_ids(message)
+                if ids is not None:
+                    await self._forget_messages(run, ids[0], [ids[1]])
             return
         try:
             await writer(account_id, [row])
