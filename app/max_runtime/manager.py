@@ -5,7 +5,7 @@ import app.webapp.pymax_compat  # noqa: F401
 import asyncio
 import contextlib
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 
@@ -24,6 +24,16 @@ from app.max_runtime.store import DatabaseSessionStore, RepositorySessionBlob
 from app.models import MaxAccount
 from app.phone import mask_phone
 from app.repository import PhoneAlreadyLinkedError, Repository
+
+
+class MaxConnectionPhase(StrEnum):
+    """Где сейчас клиент MAX относительно сокета."""
+
+    STARTING = "starting"
+    CONNECTED = "connected"
+    RECONNECTING = "reconnecting"
+    BACKING_OFF = "backing_off"
+    STOPPED = "stopped"
 
 
 class LinkFailure(StrEnum):
@@ -132,6 +142,9 @@ class AccountRun:
     sms_meta: object | None = None
     alive: bool = False
     stopping: bool = False
+    session_established: bool = False
+    max_phase: MaxConnectionPhase = MaxConnectionPhase.STARTING
+    max_request_sem: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
 
 
 class MaxManager:
@@ -223,6 +236,24 @@ class MaxManager:
         if run is None or not run.alive or run.stopping:
             return None
         return run
+
+    def connection_health(self) -> dict[str, int]:
+        """Сводка сокетов MAX для /api/health без идентификаторов аккаунтов.
+
+        Returns:
+            Число подключённых и всего активных прогонов.
+        """
+        from app.max_runtime.max_resilience import client_connection_ready
+
+        total = 0
+        connected = 0
+        for run in self._runs.values():
+            if run.stopping:
+                continue
+            total += 1
+            if client_connection_ready(run.client):
+                connected += 1
+        return {"connected": connected, "total": total}
 
     def alive_runs(self) -> list[AccountRun]:
         """Клиенты, которые сейчас на связи.
@@ -463,6 +494,8 @@ class MaxManager:
             extra_config=ExtraConfig(
                 store=store,
                 relogin=False,
+                reconnect=True,
+                reconnect_delay=1.0,
                 telemetry=True,
                 log_level=self._settings.log_level.upper(),
                 password_max_attempts=3,
@@ -482,6 +515,7 @@ class MaxManager:
             code_provider=code_provider,
             password_provider=password_provider,
         )
+        run.client._bridge_run = run  # noqa: SLF001 — семафор и ожидание сессии в invoke
         self._bind(run)
         run_holder.append(run)
         run.task = asyncio.create_task(self._run_client(run), name=f"max-{account.id}")
@@ -498,7 +532,25 @@ class MaxManager:
         """
         client = run.client
 
+        def on_disconnect(exc: Exception | None, reconnect: bool, delay: float) -> None:
+            run.max_phase = (
+                MaxConnectionPhase.RECONNECTING if reconnect else MaxConnectionPhase.STOPPED
+            )
+            log.warning(
+                self._tag,
+                "MAX отключён",
+                f"account={run.account_id}",
+                f"reconnect={reconnect}",
+                f"delay={delay}",
+                exc,
+            )
+
+        client.on_disconnect()(on_disconnect)
+
         async def on_start(started: Client) -> None:
+            app = getattr(started, "_app", None)
+            if app is not None:
+                app._bridge_run = run  # noqa: SLF001
             await self._on_started(run, started)
 
         async def on_message(message, started: Client) -> None:
@@ -667,6 +719,8 @@ class MaxManager:
                     _HistoryNotice(self._events, run.telegram_id),
                 )
             run.alive = True
+            run.session_established = True
+            run.max_phase = MaxConnectionPhase.CONNECTED
             log.info(self._tag, "MAX подключён", f"account={run.account_id}")
             if run.announce_link:
                 user = await self._repository.get_user_by_id(run.user_id)
@@ -697,16 +751,69 @@ class MaxManager:
             await factory()
 
     async def _run_client(self, run: AccountRun) -> None:
-        """Крутит client.start, пока его не остановят.
+        """Крутит client.start и перезапускает сессию после неожиданного выхода.
 
         Args:
             run: Прогон.
         """
-        try:
-            await run.client.start()
-        finally:
-            with contextlib.suppress(Exception):
-                await run.client.close()
+        backoff = 1.0
+        while not run.stopping:
+            run.max_phase = MaxConnectionPhase.STARTING
+            try:
+                await run.client.start()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                log.error(
+                    self._tag,
+                    "клиент MAX завершился с ошибкой",
+                    f"account={run.account_id}",
+                    error,
+                )
+            else:
+                if run.session_established and not run.stopping:
+                    log.warning(
+                        self._tag,
+                        "client.start завершился без активного сокета",
+                        f"account={run.account_id}",
+                    )
+            finally:
+                with contextlib.suppress(Exception):
+                    await run.client.close()
+
+            if run.stopping:
+                break
+            if not run.session_established:
+                break
+
+            run.alive = False
+            run.max_phase = MaxConnectionPhase.BACKING_OFF
+            run.ready.clear()
+            log.info(
+                self._tag,
+                "перезапуск MAX",
+                f"account={run.account_id}",
+                f"delay={backoff:.0f}s",
+            )
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2.0, 60.0)
+            self._reset_client_transport(run)
+
+        run.max_phase = MaxConnectionPhase.STOPPED
+
+    def _reset_client_transport(self, run: AccountRun) -> None:
+        """Новый transport после падения client.start, handlers сохраняются.
+
+        Args:
+            run: Прогон с тем же Client.
+        """
+        reset = getattr(run.client, "_reset_connection", None)
+        if reset is not None:
+            reset()
+        run.client._bridge_run = run  # noqa: SLF001
+        app = getattr(run.client, "_app", None)
+        if app is not None:
+            app._bridge_run = run  # noqa: SLF001
 
     def _watch(self, run: AccountRun) -> None:
         """Следит, не умер ли клиент, и пишет человеку, если это не наша остановка.

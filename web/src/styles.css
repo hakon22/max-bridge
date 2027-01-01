@@ -786,6 +786,11 @@ button {
   line-height: 1.3;
 }
 
+.bubble-footer:has(.reaction-row) {
+  margin-top: 6px;
+  margin-bottom: 2px;
+}
+
 .reaction-row {
   display: flex;
   flex-wrap: wrap;

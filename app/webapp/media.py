@@ -5,6 +5,7 @@ import re
 import time
 
 from app.logging import log
+from app.max_runtime.max_resilience import run_idempotent_max_read
 from app.webapp.cache import http_url
 from app.webapp.present import (
     attachment_kind,
@@ -215,7 +216,10 @@ async def _fetch_get_message_raw(
     if getter is None:
         return None
     try:
-        return await getter(chat_id, message_id)
+        return await run_idempotent_max_read(
+            client,
+            lambda: getter(chat_id, message_id),
+        )
     except Exception as error:
         log.info(
             "Media",
@@ -327,7 +331,10 @@ async def _batch_prefetch_messages(
     batch_get = getattr(client, "get_messages", None)
     if batch_get is not None:
         try:
-            batch = await batch_get(chat_id, missing)
+            batch = await run_idempotent_max_read(
+                client,
+                lambda: batch_get(chat_id, missing),
+            )
         except Exception as error:
             log.info(
                 "Media",
@@ -829,7 +836,7 @@ async def _remote_url(
                 return None if cached[1] == _MISS else cached[1]
         pending = _inflight.get(key)
         if pending is None:
-            pending = asyncio.create_task(_fetch_remote(getter, method, key))
+            pending = asyncio.create_task(_fetch_remote(client, getter, method, key))
             _inflight[key] = pending
     try:
         return await pending
@@ -839,6 +846,7 @@ async def _remote_url(
 
 
 async def _fetch_remote(
+    client: object,
     getter: object,
     method: str,
     key: tuple[str, int, int, int],
@@ -855,7 +863,10 @@ async def _fetch_remote(
     """
     _, chat_id, message_id, media_id = key
     try:
-        info = await getter(chat_id, message_id, media_id)
+        info = await run_idempotent_max_read(
+            client,
+            lambda: getter(chat_id, message_id, media_id),
+        )
     except Exception as error:
         code = getattr(error, "error", None) or type(error).__name__
         log.info(

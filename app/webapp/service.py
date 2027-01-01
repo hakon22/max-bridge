@@ -22,6 +22,7 @@ from app.constants import (
 from app.delivery.bridge import DialogFailure, _find_chat, _own_id, _person_name, _reply_snippet
 from app.logging import log
 from app.max_chats import load_account_chats
+from app.max_runtime.max_resilience import run_idempotent_max_read
 from app.max_runtime.reply_wire import fallback_quote, send_message_keeping_text
 from app.media_cache import MediaCache, read_prefix
 from app.phone import normalize_phone
@@ -1006,7 +1007,10 @@ class MiniAppService:
         if fetch is None:
             raise WebAppError(502, "max_unavailable")
         try:
-            page = await fetch(chat_id, backward=HISTORY_UI_PAGE_SIZE, from_time=before)
+            page = await run_idempotent_max_read(
+                client,
+                lambda: fetch(chat_id, backward=HISTORY_UI_PAGE_SIZE, from_time=before),
+            )
         except Exception as error:
             log.error(self._tag, "история не прочиталась", f"chat={chat_id}", error)
             raise WebAppError(502, "max_unavailable") from error
@@ -1115,7 +1119,10 @@ class MiniAppService:
         if getter is None:
             return None
         try:
-            return await getter(chat_id, message_id)
+            return await run_idempotent_max_read(
+                client,
+                lambda: getter(chat_id, message_id),
+            )
         except Exception as error:
             log.warning(self._tag, "сообщение для файла не прочиталось", error)
             return None
