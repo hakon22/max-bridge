@@ -604,14 +604,27 @@ export const selectPeerPresence = (
   chatId: string,
 ): PeerPresenceInterface | undefined => state.desk.peerPresence[chatId];
 
-/** Кто ещё печатает в этом чате. */
+/**
+ * Кто ещё печатает в этом чате.
+ *
+ * Истёкшие записи уже отброшены часами стола.
+ *
+ * @param state - Стол.
+ * @param chatId - Чат.
+ * @returns Живые записи набора.
+ */
 export const selectChatTypers = (
   state: { desk: DeskStateInterface; },
   chatId: string,
 ): TypingPeerInterface[] =>
   activeTypers(state.desk.typing[chatId], state.desk.typingClock);
 
-/** Есть ли сейчас хоть один живой набор. */
+/**
+ * Есть ли сейчас хоть один живой набор.
+ *
+ * @param state - Стол.
+ * @returns true, если в каком-то чате ещё печатают.
+ */
 export const selectHasTyping = (state: { desk: DeskStateInterface; }): boolean =>
   Object.values(state.desk.typing).some(
     peers => activeTypers(peers, state.desk.typingClock).length > 0,

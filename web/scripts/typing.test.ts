@@ -16,9 +16,22 @@ import {
   typingHeaderLabel,
 } from '../src/typing.ts';
 
+import type { TypingPeerInterface } from '../src/typing.ts';
 import type { ChatMessageInterface, ChatSummaryInterface } from '@/types';
 
-const peer = (userId: string, name: string | null, until: number) => ({
+/**
+ * Одна запись набора для проверки подписи.
+ *
+ * @param userId - Человек.
+ * @param name - Имя или null.
+ * @param until - До какого момента запись жива.
+ * @returns Запись набора.
+ */
+const peer = (
+  userId: string,
+  name: string | null,
+  until: number,
+): TypingPeerInterface => ({
   userId,
   name,
   until,
@@ -47,6 +60,11 @@ test('набор истекает без нового события', () => {
   assert.equal(activeTypers(started, 1_000 + TYPING_HOLD_MS).length, 0);
 });
 
+/**
+ * Строка списка для проверки превью.
+ *
+ * @returns Чат без набора.
+ */
 const chat = (): ChatSummaryInterface => ({
   id: '9',
   title: 'Аня',
@@ -59,6 +77,11 @@ const chat = (): ChatSummaryInterface => ({
   avatarVersion: '',
 });
 
+/**
+ * Чужое сообщение, которое должно снять набор автора.
+ *
+ * @returns Сообщение Васи.
+ */
 const incoming = (): ChatMessageInterface => ({
   id: '4',
   chatId: '9',
