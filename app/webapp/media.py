@@ -7,8 +7,12 @@ import time
 from app.logging import log
 from app.webapp.cache import http_url
 from app.webapp.present import (
+    _attach_field,
+    _int_or_none,
     attachment_kind,
     chat_avatar_url,
+    forward_link_at,
+    forward_media_owner,
     forward_nested_message,
     sticker_lottie_url,
     user_avatar_url,
@@ -57,8 +61,8 @@ async def attachment_source_forward(
 ) -> str | None:
     """Ссылка на вложение внутри пересылки в текущем чате.
 
-    Берёт attach из link.message (и вложенных FORWARD), а get_file_by_id и
-    соседние вызовы привязывает к сообщению-обёртке в открытом чате.
+    Берёт attach из link.message (и вложенных FORWARD). Файлы и видео
+    запрашиваются с chat_id и id исходного вложенного сообщения.
 
     Args:
         client: Клиент MAX.
@@ -70,21 +74,64 @@ async def attachment_source_forward(
     Returns:
         Ссылка или None.
     """
-    nested = forward_nested_message(envelope, forward_depth)
+    nested = await _forward_nested_for_media(client, envelope, forward_depth)
     if nested is None:
         return None
     attaches = list(getattr(nested, "attaches", None) or [])
     if index < 0 or index >= len(attaches):
         return None
-    proxy = _forward_proxy_message(envelope, attaches)
+    proxy = _forward_proxy_message(envelope, forward_depth, attaches)
     return await attachment_source(client, proxy, index, role)
 
 
-def _forward_proxy_message(envelope: object, attaches: list) -> object:
-    """Сообщение для attachment_source: вложения из пересылки, id из обёртки.
+async def _forward_nested_for_media(
+    client: object,
+    envelope: object,
+    forward_depth: int,
+) -> object | None:
+    """Вложенное сообщение пересылки; при пустых attaches догружает исходник.
+
+    Args:
+        client: Клиент MAX.
+        envelope: Обёртка в текущем чате.
+        forward_depth: Уровень FORWARD.
+
+    Returns:
+        Сообщение с вложениями или None.
+    """
+    nested = forward_nested_message(envelope, forward_depth)
+    if nested is None:
+        return None
+    if list(getattr(nested, "attaches", None) or []):
+        return nested
+    chat_id, message_id = forward_media_owner(envelope, forward_depth)
+    getter = getattr(client, "get_message", None)
+    if getter is None or chat_id is None or message_id is None:
+        return nested
+    try:
+        full = await getter(chat_id, message_id)
+    except Exception as error:
+        log.info(
+            "Media",
+            "исходник пересылки не прочитался",
+            f"chat={chat_id}",
+            f"message={message_id}",
+            f"error={getattr(error, 'error', None) or type(error).__name__}",
+        )
+        return nested
+    return full if full is not None else nested
+
+
+def _forward_proxy_message(
+    envelope: object,
+    forward_depth: int,
+    attaches: list,
+) -> object:
+    """Сообщение для attachment_source: вложения и id исходника пересылки.
 
     Args:
         envelope: Сообщение в текущем чате.
+        forward_depth: Уровень FORWARD.
         attaches: Полный список attaches вложенного сообщения.
 
     Returns:
@@ -92,9 +139,12 @@ def _forward_proxy_message(envelope: object, attaches: list) -> object:
     """
     from types import SimpleNamespace
 
+    chat_id, message_id = forward_media_owner(envelope, forward_depth)
+    link = forward_link_at(envelope, forward_depth)
     return SimpleNamespace(
-        chat_id=getattr(envelope, "chat_id", None),
-        id=getattr(envelope, "id", None),
+        chat_id=chat_id,
+        id=message_id,
+        link=link,
         attaches=attaches,
     )
 
@@ -116,6 +166,8 @@ async def attachment_source(
     Returns:
         Ссылка или None, если файла нет.
     """
+    chat_id = getattr(message, "chat_id", None)
+    message_id = getattr(message, "id", None)
     attaches = list(getattr(message, "attaches", None) or [])
     if index < 0 or index >= len(attaches):
         return None
@@ -126,7 +178,19 @@ async def attachment_source(
     if role == "lottie" and kind == "sticker":
         return sticker_lottie_url(attach)
     if kind == "photo":
-        return http_url(getattr(attach, "base_url", None))
+        direct = http_url(_attach_field(attach, "base_url", "baseUrl"))
+        if direct is not None:
+            return direct
+        photo_id = _int_or_none(_attach_field(attach, "photo_id", "photoId"))
+        if photo_id is not None:
+            return await _remote_url(
+                client,
+                "get_file_by_id",
+                chat_id,
+                message_id,
+                photo_id,
+            )
+        return None
     if kind in {"voice", "audio", "file", "video"}:
         return await _media_url(client, message, attach, kind)
     if kind == "sticker":

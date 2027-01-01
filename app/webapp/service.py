@@ -48,6 +48,7 @@ from app.webapp.present import (
 from app.webapp.profiles import ProfileRefresher, replace_chat
 from app.webapp.reactions import (
     allowed_reactions,
+    hydrate_message_reactions,
     present_reaction_event,
     toggle_reaction,
 )
@@ -265,6 +266,7 @@ class MiniAppService:
                 )
             merged = [*history, *extra]
             await self._ensure_forward_senders(run.client, merged)
+            await hydrate_message_reactions(run.client, chat_id, merged)
             items = []
             for message in merged:
                 if getattr(message, "chat_id", None) is None:
@@ -673,6 +675,15 @@ class MiniAppService:
         async with run.lock:
             message = await self._one_message(run.client, chat_id, message_id)
             if message is None:
+                log.info(
+                    "Media",
+                    "прокси не разрешилось",
+                    "reason=no_message",
+                    f"chat={chat_id}",
+                    f"message={message_id}",
+                    f"index={index}",
+                    f"forward={forward_depth}",
+                )
                 return None
             if getattr(message, "chat_id", None) is None:
                 try:
@@ -698,6 +709,16 @@ class MiniAppService:
                         role,
                     )
         if not url:
+            log.info(
+                "Media",
+                "прокси не разрешилось",
+                "reason=no_url",
+                f"chat={chat_id}",
+                f"message={message_id}",
+                f"index={index}",
+                f"role={role}",
+                f"forward={forward_depth}",
+            )
             return None
         forward_tag = f":f{forward_depth}" if forward_depth is not None else ""
         return await cached_download(

@@ -107,6 +107,40 @@ def test_forward_text_only() -> None:
     assert forward["nested"] is None
 
 
+def test_forward_photo_shows_without_base_url_when_photo_id_present() -> None:
+    nested = SimpleNamespace(
+        id=51,
+        chat_id=200,
+        sender=8,
+        text="",
+        attaches=[
+            SimpleNamespace(
+                type="PHOTO",
+                base_url="",
+                photo_id=5,
+                photo_token="t",
+                width=10,
+                height=10,
+            )
+        ],
+        link=None,
+    )
+    link = _forward_link(chat_id=200, chat_name="Татьяна", nested=nested)
+    message = SimpleNamespace(
+        id=10,
+        chat_id=3,
+        sender=7,
+        text="",
+        time=1,
+        status=None,
+        link=link,
+        attaches=[],
+    )
+    body = present_message(message, _client(), chat=None)
+    assert len(body["forward"]["attachments"]) == 1
+    assert body["forward"]["attachments"][0]["kind"] == "photo"
+
+
 def test_forward_photo_uses_envelope_media_path() -> None:
     nested = SimpleNamespace(
         id=51,

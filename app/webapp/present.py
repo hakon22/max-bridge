@@ -134,6 +134,28 @@ def human_text(raw: str) -> str:
     return cleaned
 
 
+def _attach_field(attach: object, *names: str) -> object | None:
+    """Поле вложения, в том числе camelCase из model_extra.
+
+    Args:
+        attach: Вложение PyMax или заглушка в тесте.
+        names: Имена по приоритету.
+
+    Returns:
+        Значение или None.
+    """
+    for name in names:
+        value = getattr(attach, name, None)
+        if value is not None:
+            return value
+    extra = getattr(attach, "model_extra", None)
+    if isinstance(extra, dict):
+        for name in names:
+            if name in extra and extra[name] is not None:
+                return extra[name]
+    return None
+
+
 def _has_media(attach: object, kind: str) -> bool:
     """Есть ли у вложения то, что можно скачать.
 
@@ -145,7 +167,11 @@ def _has_media(attach: object, kind: str) -> bool:
         False для пустой карточки, которую не надо запрашивать.
     """
     if kind == "photo":
-        return http_url(getattr(attach, "base_url", None)) is not None
+        if http_url(_attach_field(attach, "base_url", "baseUrl")) is not None:
+            return True
+        if _attach_field(attach, "photo_token", "photoToken"):
+            return True
+        return _int_or_none(_attach_field(attach, "photo_id", "photoId")) is not None
     if kind == "sticker":
         return (
             http_url(getattr(attach, "url", None)) is not None
@@ -660,6 +686,65 @@ def forward_sender_ids(message: object) -> list[int]:
             found.append(sender_id)
         link = getattr(nested, "link", None)
     return found
+
+
+def forward_link_at(envelope: object, forward_depth: int) -> object | None:
+    """ForwardLink на заданной глубине от корневой обёртки.
+
+    Args:
+        envelope: Сообщение в текущем чате.
+        forward_depth: 0 — корневая связь FORWARD.
+
+    Returns:
+        Связь или None.
+    """
+    if forward_depth < 0:
+        return None
+    link = getattr(envelope, "link", None)
+    if not _is_forward_link(link):
+        return None
+    remaining = forward_depth
+    while remaining > 0:
+        nested = getattr(link, "message", None)
+        if nested is None:
+            return None
+        inner = getattr(nested, "link", None)
+        if not _is_forward_link(inner):
+            return None
+        link = inner
+        remaining -= 1
+    return link
+
+
+def forward_media_owner(envelope: object, forward_depth: int) -> tuple[int | None, int | None]:
+    """Чат и id исходного сообщения пересылки для VIDEO_PLAY и FILE_DOWNLOAD.
+
+    MAX для пересланных вложений из личных чатов не принимает id обёртки в
+    группе: нужны chat_id и message_id вложенного сообщения или исходного чата
+    из ForwardLink.
+
+    Args:
+        envelope: Сообщение-обёртка в открытом диалоге.
+        forward_depth: Уровень FORWARD.
+
+    Returns:
+        Пара chat_id, message_id для запроса медиа.
+    """
+    nested = forward_nested_message(envelope, forward_depth)
+    if nested is None:
+        return None, None
+    chat_id = _int_or_none(getattr(nested, "chat_id", None))
+    message_id = _int_or_none(getattr(nested, "id", None))
+    link = forward_link_at(envelope, forward_depth)
+    if link is not None and not chat_id:
+        chat_id = _int_or_none(getattr(link, "chat_id", None))
+    envelope_chat = _int_or_none(getattr(envelope, "chat_id", None))
+    envelope_message = _int_or_none(getattr(envelope, "id", None))
+    if not chat_id and envelope_chat:
+        chat_id = envelope_chat
+    if not message_id and envelope_message:
+        message_id = envelope_message
+    return chat_id, message_id
 
 
 def forward_nested_message(envelope: object, forward_depth: int) -> object | None:
