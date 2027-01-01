@@ -5,17 +5,16 @@
 только изменения. Поэтому в логе PyMax бывает ``chats=1`` (служебный чат),
 хотя в MAX есть и другие диалоги, в том числе непрочитанные из папки «Новые».
 
-Полный список — opcode CHATS_LIST (53): страницы по marker, пока они не
-кончатся. Папки (opcode 272) сами чаты не присылают, но в ``include`` лежат
-id, которых могло не быть на странице. Их добираем точечно, без запроса id 0:
-ноль в CHAT_INFO означает «все чаты», а не служебный диалог.
+Полный список — ``client.fetch_chats`` (ChatService, opcode 53): в
+FetchChatsPayload PyMax 2.5.0 есть только ``marker``. Страницы листаются,
+пока marker уменьшается. Папки (opcode 272) сами чаты не присылают, но в
+``include`` лежат id, которых могло не быть на странице. Их добираем точечно,
+без запроса id 0: ноль в CHAT_INFO означает «все чаты», а не служебный диалог.
 """
 
 import time
 
 from pymax.exceptions import ApiError, PyMaxError
-from pymax.protocol import Opcode
-from pymax.types.domain import Chat
 
 from app.constants import CHAT_LIST_MAX_PAGES, CHAT_LIST_PAGE_SIZE
 from app.logging import log
@@ -88,60 +87,22 @@ async def chat_for_incoming(client: object, chat_id: int | None) -> object | Non
 
 
 async def _page_chats(client: object) -> list:
-    """Листает CHATS_LIST, пока страница короче запрошенной или marker встал.
+    """Листает список через PyMax fetch_chats, пока marker уменьшается.
 
     Args:
-        client: Клиент с invoke или fetch_chats.
+        client: Клиент с fetch_chats.
 
     Returns:
         Чаты со всех страниц.
     """
-    invoke = _invoke(client)
-    if invoke is None:
-        return await _page_via_fetch(client)
-    try:
-        return await _page_via_invoke(invoke)
-    except Exception as error:
-        log.error(_TAG, "CHATS_LIST не принял count, листаю fetch_chats", error)
-        return await _page_via_fetch(client)
-
-
-async def _page_via_invoke(invoke) -> list:
-    """Страницы CHATS_LIST с count и marker из ответа.
-
-    Короткая страница значит, что сервер отдал меньше, чем просили: это конец.
-
-    Args:
-        invoke: Метод отправки opcode.
-
-    Returns:
-        Чаты со всех страниц.
-    """
-    marker = int(time.time() * 1000)
-    found: dict[int, object] = {}
-    for _ in range(CHAT_LIST_MAX_PAGES):
-        if marker <= 0:
-            break
-        response = await invoke(
-            Opcode.CHATS_LIST,
-            {"count": CHAT_LIST_PAGE_SIZE, "marker": marker},
-        )
-        payload = response.payload if isinstance(getattr(response, "payload", None), dict) else {}
-        page = [_as_chat(item) for item in payload.get("chats") or []]
-        page = [chat for chat in page if chat is not None]
-        for chat in page:
-            _put(found, chat)
-        if len(page) < CHAT_LIST_PAGE_SIZE:
-            break
-        nxt = _next_marker(payload.get("marker"), page, marker)
-        if nxt is None:
-            break
-        marker = nxt
-    return list(found.values())
+    return await _page_via_fetch(client)
 
 
 async def _page_via_fetch(client: object) -> list:
-    """Запасной обход, если у клиента нет invoke: fetch_chats и время самого старого.
+    """Страницы fetch_chats: следующий marker — время самого старого чата.
+
+    PyMax не принимает count и не отдаёт marker ответа, поэтому короткая
+    страница не считается концом: листаем, пока приходят новые чаты.
 
     Args:
         client: Клиент PyMax.
@@ -168,6 +129,24 @@ async def _page_via_fetch(client: object) -> list:
             break
         marker = nxt
     return list(found.values())
+
+
+def _invoke(client: object):
+    """invoke клиента, если рантайм PyMax уже поднят.
+
+    Список чатов этим методом больше не листается. Его ещё берёт присутствие.
+
+    Args:
+        client: Клиент.
+
+    Returns:
+        Корутина invoke или None.
+    """
+    app = getattr(client, "_app", None)
+    invoke = getattr(app, "invoke", None)
+    if invoke is not None:
+        return invoke
+    return getattr(client, "invoke", None)
 
 
 async def _chats_from_folders(client: object, known: set[int]) -> list:
@@ -206,92 +185,6 @@ async def _chats_from_folders(client: object, known: set[int]) -> list:
         chunk = missing[start : start + CHAT_LIST_PAGE_SIZE]
         loaded.extend(list(await fetch(chunk) or []))
     return loaded
-
-
-def _invoke(client: object):
-    """invoke клиента, если рантайм PyMax уже поднят.
-
-    Args:
-        client: Клиент.
-
-    Returns:
-        Корутина invoke или None.
-    """
-    app = getattr(client, "_app", None)
-    invoke = getattr(app, "invoke", None)
-    if invoke is not None:
-        return invoke
-    return getattr(client, "invoke", None)
-
-
-def _as_chat(item: object) -> Chat | None:
-    """Превращает элемент ответа в Chat. Битый элемент пропускается.
-
-    Args:
-        item: Словарь payload или уже модель.
-
-    Returns:
-        Chat или None.
-    """
-    if isinstance(item, Chat):
-        return item
-    if not isinstance(item, dict):
-        return None
-    try:
-        return Chat.model_validate(item)
-    except Exception as first_error:
-        repaired = _repair_list_payload(item)
-        if repaired is None:
-            log.error(_TAG, "чат из списка не разобрался", _chat_hint(item), first_error)
-            return None
-        try:
-            chat = Chat.model_validate(repaired)
-        except Exception as error:
-            log.error(_TAG, "чат из списка не разобрался", _chat_hint(item), error)
-            return None
-        log.info(_TAG, "у чата из списка короткое lastMessage", f"chat={chat.id}")
-        return chat
-
-
-def _repair_list_payload(item: dict) -> dict | None:
-    """Убирает укороченное lastMessage, из-за которого PyMax отклоняет весь чат.
-
-    В CHATS_LIST у последнего сообщения часто нет id и type. Модель Message
-    без них не собирается, и чат пропадал из импорта целиком.
-
-    Args:
-        item: Сырой объект чата.
-
-    Returns:
-        Копия без битого сообщения и с messagesCount, либо None если чинить нечего.
-    """
-    data = dict(item)
-    dropped = False
-    for key in ("lastMessage", "last_message", "pinnedMessage", "pinned_message"):
-        value = data.get(key)
-        if isinstance(value, dict) and ("id" not in value or "type" not in value):
-            data.pop(key)
-            dropped = True
-    if not dropped:
-        return None
-    new_messages = _as_int(data.get("newMessages", data.get("new_messages"))) or 0
-    count = _as_int(data.get("messagesCount", data.get("messages_count"))) or 0
-    if count < 1:
-        data["messagesCount"] = max(new_messages, 1)
-    return data
-
-
-def _chat_hint(item: dict) -> str:
-    """Короткий id для лога, без текста сообщения.
-
-    Args:
-        item: Сырой чат.
-
-    Returns:
-        chat=<id> или chat=?.
-    """
-    chat_id = item.get("id")
-    return f"chat={chat_id}" if chat_id is not None else "chat=?"
 
 
 def _next_marker(raw: object, page: list, current: int) -> int | None:

@@ -878,7 +878,8 @@ class GroupHandlers:
         manager = self._context.max_manager
         if manager is None:
             return None
-        run = manager.run_for(account.id)
+        finder = getattr(manager, "account_run_for_send", None)
+        run = finder(account.id) if finder is not None else manager.run_for(account.id)
         if run is None:
             await message.answer(
                 "Клиент MAX ещё поднимается или сессия оборвалась. /status в личке."

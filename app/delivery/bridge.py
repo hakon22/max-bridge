@@ -1135,7 +1135,7 @@ class Bridge:
             self.remember_outgoing(max_chat_id, sent_id)
         except Exception as error:
             log.error(self._tag, "не ушло в MAX", f"telegram_message={message.message_id}", error)
-            await message.answer("Не получилось отправить в MAX. Попробуйте ещё раз.")
+            await message.answer("Сообщение не доставлено в MAX. Попробуйте ещё раз.")
             return
         finally:
             if path is not None:

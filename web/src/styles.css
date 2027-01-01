@@ -923,6 +923,38 @@ button {
   color: #fff;
 }
 
+.pending-clock {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--button);
+}
+
+.meta.on-media .pending-clock {
+  color: #fff;
+}
+
+.retry-send {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  flex: none;
+  border: 0;
+  border-radius: 999px;
+  background: #c0392b;
+  color: #fff;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 700;
+}
+
 .bubble-media,
 .sticker {
   display: block;

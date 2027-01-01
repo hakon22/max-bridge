@@ -33,6 +33,7 @@ export const ChatScreen = ({
   onCancelReply,
   onOpenMedia,
   onSend,
+  onRetry,
 }: {
   chat: ChatSummaryInterface;
   thread: ThreadInterface | undefined;
@@ -47,6 +48,7 @@ export const ChatScreen = ({
     files: File[],
     voice: { blob: Blob; durationMs: number; } | null,
   ) => void;
+  onRetry: (pendingId: string) => void;
 }) => {
   const items = thread?.items ?? [];
   const screen = useRef<HTMLElement>(null);
@@ -211,6 +213,7 @@ export const ChatScreen = ({
               pickReaction(message, emoji).catch(() => undefined);
             }}
             onOpenMedia={(_message, attachment) => onOpenMedia(attachment)}
+            onRetry={onRetry}
           />
         ) : null}
       </div>

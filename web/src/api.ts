@@ -62,6 +62,9 @@ export const gateText = (error: unknown): string => {
   if (parsed.detail === 'voice_convert') {
     return 'Не получилось подготовить голосовое.';
   }
+  if (parsed.detail === 'send_failed') {
+    return 'Сообщение не доставлено. Нажмите, чтобы отправить ещё раз.';
+  }
   return 'Не удалось загрузить чаты.';
 };
 

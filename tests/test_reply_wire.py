@@ -228,6 +228,87 @@ async def test_unrelated_api_error_is_not_resent() -> None:
         )
 
 
+async def test_send_waits_for_session_and_posts_once() -> None:
+    state = {"ready": False, "calls": 0}
+
+    class Client:
+        @property
+        def _app(self) -> object:
+            return SimpleNamespace(
+                started=state["ready"],
+                connection=SimpleNamespace(is_open=state["ready"]),
+            )
+
+        async def send_message(self, chat_id, text=None, reply_to=None, attachments=None):
+            del chat_id, text, reply_to, attachments
+            state["calls"] += 1
+            return SimpleNamespace(id=3)
+
+    async def heal() -> None:
+        await asyncio.sleep(0.05)
+        state["ready"] = True
+
+    asyncio.create_task(heal())
+    sent = await send_message_keeping_text(
+        Client(),
+        chat_id=1,
+        text="привет",
+        reply_to=None,
+        attachments=None,
+    )
+    assert sent.id == 3
+    assert state["calls"] == 1
+
+
+async def test_send_does_not_post_when_session_never_returns(monkeypatch) -> None:
+    calls = {"count": 0}
+
+    async def never_ready(client, timeout=30.0):
+        del client, timeout
+        return False
+
+    monkeypatch.setattr(
+        "app.max_runtime.reply_wire.wait_max_session_before_send",
+        never_ready,
+    )
+
+    class Client:
+        async def send_message(self, chat_id, text=None, reply_to=None, attachments=None):
+            del chat_id, text, reply_to, attachments
+            calls["count"] += 1
+            return SimpleNamespace(id=1)
+
+    with pytest.raises(ConnectionError):
+        await send_message_keeping_text(
+            Client(),
+            chat_id=1,
+            text="привет",
+            reply_to=None,
+            attachments=None,
+        )
+    assert calls["count"] == 0
+
+
+async def test_disconnect_during_send_is_not_retried() -> None:
+    calls = {"count": 0}
+
+    class Client:
+        async def send_message(self, chat_id, text=None, reply_to=None, attachments=None):
+            del chat_id, text, reply_to, attachments
+            calls["count"] += 1
+            raise ConnectionError("Not connected to the server")
+
+    with pytest.raises(ConnectionError):
+        await send_message_keeping_text(
+            Client(),
+            chat_id=1,
+            text="привет",
+            reply_to=None,
+            attachments=None,
+        )
+    assert calls["count"] == 1
+
+
 def test_opcode_128_notice_keeps_the_nested_message_id() -> None:
     frame = SimpleNamespace(
         opcode=128,

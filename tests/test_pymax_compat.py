@@ -2,6 +2,7 @@
 
 from pymax.types.domain.attachments.keyboards.inline import CallbackButton
 from pymax.types.domain.attachments.sticker import StickerAttachment
+from pymax.types.domain.chat import Chat
 from pymax.types.domain.login import LoginResponse
 from pymax.types.domain.message import Message
 
@@ -77,3 +78,25 @@ def test_relax_incoming_models_is_idempotent() -> None:
 
 def test_module_import_applies_patch() -> None:
     assert pymax_compat._PATCHED is True
+
+
+def test_chat_keeps_short_last_message_from_the_list() -> None:
+    chat = Chat.model_validate(
+        {
+            "id": 619000111,
+            "type": "DIALOG",
+            "status": "ACTIVE",
+            "owner": 618997018,
+            "lastEventTime": 1_734_567_890_123,
+            "newMessages": 1,
+            "title": "AG",
+            "lastMessage": {
+                "text": "Заставили?",
+                "time": 1_734_567_890_123,
+                "sender": 999,
+            },
+        }
+    )
+    assert chat.id == 619000111
+    assert chat.last_message is None
+    assert chat.messages_count == 1
