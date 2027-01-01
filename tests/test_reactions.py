@@ -18,6 +18,19 @@ def test_present_reactions_empty() -> None:
     assert present_reactions(None) == {"chips": [], "mine": None}
 
 
+def test_present_reactions_with_user_ids() -> None:
+    counter = ReactionCounter.model_validate(
+        {"reaction": "👍", "count": 2, "userIds": [10, 20]},
+    )
+    info = ReactionInfo(
+        total_count=2,
+        counters=[counter],
+        your_reaction=None,
+    )
+    body = present_reactions(info)
+    assert body["chips"][0]["userIds"] == ["10", "20"]
+
+
 def test_present_reactions_counters() -> None:
     info = ReactionInfo(
         total_count=3,

@@ -90,6 +90,27 @@ body,
   max-width: 520px;
   margin: 0 auto;
   background: var(--bg);
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.app-pane,
+.app > .chat-screen {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.app-pane > * {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 button,
@@ -289,8 +310,10 @@ button {
 .list,
 .thread {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   padding-bottom: 8px;
 }
 
@@ -727,43 +750,53 @@ button {
   border-top: 1px solid var(--line);
 }
 
+.bubble-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.bubble-footer .meta {
+  margin: 0;
+  flex: 0 0 auto;
+}
+
+.shell-media .bubble-footer.media-footer {
+  margin: 4px 8px 6px;
+  line-height: 1.3;
+}
+
 .reaction-row {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-top: 2px;
-  max-width: min(92vw, 360px);
-}
-
-.reaction-row.own {
-  justify-content: flex-end;
-  align-self: flex-end;
-}
-
-.reaction-row.in {
+  flex: 1 1 auto;
   justify-content: flex-start;
-  align-self: flex-start;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .reaction-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  border: 1px solid transparent;
+  gap: 3px;
+  border: 0;
   border-radius: 999px;
-  padding: 2px 8px 2px 6px;
+  padding: 2px 7px 2px 5px;
   font-size: 13px;
-  background: rgba(255, 255, 255, 0.06);
+  line-height: 1.2;
+  background: color-mix(in srgb, var(--text) 12%, transparent);
   color: var(--text);
 }
 
-:root[data-theme='light'] .reaction-chip {
-  background: rgba(0, 0, 0, 0.06);
-}
-
 .reaction-chip.mine {
-  border-color: var(--button);
-  background: color-mix(in srgb, var(--button) 18%, transparent);
+  background: var(--button);
+  color: var(--button-text);
 }
 
 .reaction-chip-emoji {
@@ -773,7 +806,39 @@ button {
 
 .reaction-chip-count {
   font-variant-numeric: tabular-nums;
-  opacity: 0.85;
+  font-size: 12px;
+  opacity: 0.9;
+  min-width: 0.75em;
+  text-align: center;
+}
+
+.reaction-chip.mine .reaction-chip-count {
+  opacity: 1;
+}
+
+.reaction-actors {
+  display: inline-flex;
+  align-items: center;
+  padding-left: 2px;
+}
+
+.reaction-actors .avatar {
+  flex: none;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--incoming);
+  margin-left: -5px;
+}
+
+.reaction-actors .avatar:first-child {
+  margin-left: 0;
+}
+
+.reaction-actors.outgoing .avatar {
+  box-shadow: 0 0 0 1.5px var(--outgoing);
+}
+
+.reaction-actors.incoming .avatar {
+  box-shadow: 0 0 0 1.5px var(--incoming);
 }
 
 .swipe-icon {

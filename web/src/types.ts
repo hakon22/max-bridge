@@ -82,10 +82,11 @@ export interface ReplyQuoteInterface {
   senderName: string | null;
 }
 
-/** Один счётчик реакции под пузырём. */
+/** Один счётчик реакции внутри пузыря. */
 export interface ReactionChipInterface {
   emoji: string;
   count: number;
+  userIds?: string[];
 }
 
 /** Реакции на сообщении. */
