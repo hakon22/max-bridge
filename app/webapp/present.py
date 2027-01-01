@@ -236,7 +236,7 @@ def message_preview(message: object, *, own: bool) -> str:
     if message is None:
         return ""
     link = getattr(message, "link", None)
-    if _is_forward_link(link):
+    if is_forward_link(link):
         inner = _forward_preview_body(link)
         text = f"Переслано: {inner}" if inner else "Переслано"
     else:
@@ -414,6 +414,7 @@ def _message_content(
     envelope_chat_id: int | None = None,
     envelope_message_id: int | None = None,
     with_keyboard: bool = True,
+    unavailable_photo_note: bool = False,
 ) -> tuple[str, list[dict], list[list[dict]]]:
     """Текст, скачиваемые вложения и клавиатура одного сообщения.
 
@@ -425,6 +426,7 @@ def _message_content(
         envelope_chat_id: Чат обёртки в открытом диалоге.
         envelope_message_id: id обёртки в открытом диалоге.
         with_keyboard: Не тащить клавиатуру из вложенной пересылки.
+        unavailable_photo_note: Подпись «Фото недоступно» только для блоков пересылки.
 
     Returns:
         Текст, вложения и строки кнопок.
@@ -452,7 +454,7 @@ def _message_content(
         if kind not in _MEDIA_KINDS:
             continue
         if not _has_media(attach, kind):
-            if kind == "photo":
+            if kind == "photo" and unavailable_photo_note:
                 notes.append("Фото недоступно")
             continue
         visual.append(
@@ -658,12 +660,12 @@ def _forward_preview_body(link: object) -> str:
     if attaches and attachment_kind(attaches[0]) in preview_kinds:
         return attachment_label(attaches[0])
     inner_link = getattr(nested, "link", None)
-    if _is_forward_link(inner_link):
+    if is_forward_link(inner_link):
         return _forward_preview_body(inner_link)
     return ""
 
 
-def _is_forward_link(link: object | None) -> bool:
+def is_forward_link(link: object | None) -> bool:
     """Связь пересылки.
 
     Args:
@@ -689,7 +691,7 @@ def forward_sender_ids(message: object) -> list[int]:
     """
     found: list[int] = []
     link = getattr(message, "link", None)
-    while _is_forward_link(link):
+    while is_forward_link(link):
         nested = getattr(link, "message", None)
         if nested is None:
             break
@@ -713,7 +715,7 @@ def forward_link_at(envelope: object, forward_depth: int) -> object | None:
     if forward_depth < 0:
         return None
     link = getattr(envelope, "link", None)
-    if not _is_forward_link(link):
+    if not is_forward_link(link):
         return None
     remaining = forward_depth
     while remaining > 0:
@@ -721,7 +723,7 @@ def forward_link_at(envelope: object, forward_depth: int) -> object | None:
         if nested is None:
             return None
         inner = getattr(nested, "link", None)
-        if not _is_forward_link(inner):
+        if not is_forward_link(inner):
             return None
         link = inner
         remaining -= 1
@@ -787,7 +789,7 @@ def forward_message_fetch_candidates(
         link = forward_link_at(envelope, forward_depth)
         link_chat = int_or_none(getattr(link, "chat_id", None)) if link is not None else None
         source_chat = nested_chat if nested_chat is not None else link_chat
-        if source_chat is not None and source_chat > 0 and nested_message is not None:
+        if source_chat not in (None, 0) and nested_message is not None:
             pair = (source_chat, nested_message)
             if pair not in seen:
                 seen.add(pair)
@@ -799,6 +801,40 @@ def forward_message_fetch_candidates(
         if pair not in seen:
             found.append(pair)
     return found
+
+
+def patch_forward_nested(envelope: object, forward_depth: int, nested: object) -> None:
+    """Подменяет вложенное сообщение пересылки после MSG_GET.
+
+    Args:
+        envelope: Сообщение-обёртка.
+        forward_depth: Уровень FORWARD.
+        nested: Обновлённое вложенное сообщение.
+    """
+    link = forward_link_at(envelope, forward_depth)
+    if link is None:
+        return
+    try:
+        link.message = nested
+    except Exception:
+        pass
+
+
+def forward_depth_count(envelope: object) -> int:
+    """Сколько уровней FORWARD у сообщения, включая корневой.
+
+    Args:
+        envelope: Сообщение ленты.
+
+    Returns:
+        Число уровней или 0.
+    """
+    count = 0
+    depth = 0
+    while forward_nested_message(envelope, depth) is not None:
+        count += 1
+        depth += 1
+    return count
 
 
 def forward_nested_message(envelope: object, forward_depth: int) -> object | None:
@@ -814,7 +850,7 @@ def forward_nested_message(envelope: object, forward_depth: int) -> object | Non
     if forward_depth < 0:
         return None
     link = getattr(envelope, "link", None)
-    if not _is_forward_link(link):
+    if not is_forward_link(link):
         return None
     nested = getattr(link, "message", None)
     if nested is None:
@@ -822,7 +858,7 @@ def forward_nested_message(envelope: object, forward_depth: int) -> object | Non
     remaining = forward_depth
     while remaining > 0:
         inner = getattr(nested, "link", None)
-        if not _is_forward_link(inner):
+        if not is_forward_link(inner):
             return None
         nested = getattr(inner, "message", None)
         if nested is None:
@@ -845,7 +881,7 @@ def _forward(message: object, client: object) -> dict | None:
         Блок пересылки или None.
     """
     link = getattr(message, "link", None)
-    if not _is_forward_link(link):
+    if not is_forward_link(link):
         return None
     return _forward_block(link, client, envelope=message, depth=0)
 
@@ -877,10 +913,11 @@ def _forward_block(
         envelope_chat_id=envelope_chat,
         envelope_message_id=envelope_message,
         with_keyboard=False,
+        unavailable_photo_note=True,
     )
     inner = None
     inner_link = getattr(nested, "link", None)
-    if _is_forward_link(inner_link):
+    if is_forward_link(inner_link):
         inner = _forward_block(
             inner_link,
             client,

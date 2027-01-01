@@ -28,7 +28,13 @@ from app.phone import normalize_phone
 from app.voice import looks_like_ogg
 from app.webapp.auth import account_is_linked
 from app.webapp.cache import cached_download, sniff_media_type
-from app.webapp.media import attachment_source, attachment_source_forward, avatar_source
+from app.webapp.media import (
+    attachment_source,
+    attachment_source_forward,
+    avatar_source,
+    hydrate_forward_attachments,
+    hydrate_forward_attachments_many,
+)
 from app.webapp.presence import (
     affected_dialogs,
     dialog_peer_id,
@@ -266,6 +272,7 @@ class MiniAppService:
                 )
             merged = [*history, *extra]
             await self._ensure_forward_senders(run.client, merged)
+            await hydrate_forward_attachments_many(run.client, merged)
             await hydrate_message_reactions(run.client, chat_id, merged)
             items = []
             for message in merged:
@@ -1154,6 +1161,7 @@ class MiniAppService:
         chat_id = getattr(message, "chat_id", None)
         chat = _find_chat(client, chat_id) if chat_id is not None else None
         await self._ensure_forward_senders(client, [message])
+        await hydrate_forward_attachments(client, message)
         try:
             body = present_message(message, client, chat)
         except Exception as error:

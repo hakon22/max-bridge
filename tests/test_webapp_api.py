@@ -480,6 +480,81 @@ async def test_older_pages_come_from_max_and_do_not_enter_topics() -> None:
     assert bridge.forwarded == 0
 
 
+async def test_messages_hydrates_forward_photo_without_proxy() -> None:
+    from pymax.types.domain.enums import LinkType
+
+    from app.webapp.media import clear_message_fetch_cache
+
+    clear_message_fetch_cache()
+    nested = SimpleNamespace(
+        id=51,
+        chat_id=200,
+        sender=8,
+        text="",
+        attaches=[
+            SimpleNamespace(
+                type="PHOTO",
+                base_url="",
+                width=10,
+                height=10,
+            )
+        ],
+        link=None,
+    )
+    link = SimpleNamespace(type=LinkType.FORWARD, chat_id=200, chat_name="Татьяна", message=nested)
+    envelope = SimpleNamespace(
+        id=10,
+        chat_id=9,
+        time=NOW_MS,
+        sender=8,
+        text="",
+        attaches=[],
+        link=link,
+        status=None,
+    )
+    get_requests: list[tuple[int, int]] = []
+
+    async def fetch_get_message(chat_id: int, message_id: int):
+        get_requests.append((chat_id, message_id))
+        return SimpleNamespace(
+            id=51,
+            chat_id=200,
+            attaches=[
+                SimpleNamespace(
+                    type="PHOTO",
+                    base_url="https://cdn.example/history.jpg",
+                    width=10,
+                    height=10,
+                )
+            ],
+            link=None,
+        )
+
+    class Client:
+        contacts: list = []
+        chats: list = []
+        me = SimpleNamespace(contact=SimpleNamespace(id=1))
+        get_message = staticmethod(fetch_get_message)
+
+        async def fetch_history(self, chat_id: int, backward: int = 40, from_time=None):
+            del backward, from_time
+            envelope.chat_id = chat_id
+            return [envelope]
+
+    class Manager:
+        def ready_run(self, telegram_id: int):
+            del telegram_id
+            return SimpleNamespace(client=Client(), lock=asyncio.Lock())
+
+    service = MiniAppService(None, Manager(), None, None, None)
+    body = await service.messages(1, 9, None)
+    assert get_requests == [(200, 51)]
+    forward = body["messages"][0]["forward"]
+    assert forward["attachments"][0]["kind"] == "photo"
+    assert forward["attachments"][0]["path"] == "/api/media/9/10/0?forward=0"
+    assert "Фото недоступно" not in forward["text"]
+
+
 async def test_menu_button_opens_the_mini_app_for_every_chat() -> None:
     class Bot:
         def __init__(self) -> None:
