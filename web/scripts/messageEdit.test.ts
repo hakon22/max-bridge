@@ -1,7 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { canDeleteOwnMessage, canEditOwnMessage, claimEditLock } from '../src/messageEdit.ts';
+import {
+  armComposerTap,
+  canDeleteOwnMessage,
+  canEditOwnMessage,
+  cancelComposerTap,
+  claimEditLock,
+  clickComposerTap,
+  composerTapReleaseAccepted,
+  keepComposerFocus,
+  noteComposerTapMove,
+  noteComposerTapPoint,
+  rejectComposerTap,
+  releaseComposerTap,
+  type ComposerTapInterface,
+} from '../src/messageEdit.ts';
 
 import type { ChatMessageInterface } from '../src/types.ts';
 
@@ -84,4 +98,132 @@ test('повторный клик по сохранению правки не з
   assert.equal(claimEditLock(locks, '41'), false);
   locks.delete('41');
   assert.equal(claimEditLock(locks, '41'), true);
+});
+
+test('касание галочки правки не снимает фокус с поля', () => {
+  let prevented = false;
+  keepComposerFocus({
+    preventDefault: () => {
+      prevented = true;
+    },
+  }, true);
+  assert.equal(prevented, true);
+  prevented = false;
+  keepComposerFocus({
+    preventDefault: () => {
+      prevented = true;
+    },
+  }, false);
+  assert.equal(prevented, false);
+});
+
+test('галочка правки срабатывает на отпускании, даже если click не пришёл', () => {
+  const tap: ComposerTapInterface = {
+    armed: false,
+    handled: false,
+    startX: 0,
+    startY: 0,
+    travel: 0,
+  };
+  let saved = 0;
+  let prevented = false;
+  armComposerTap({
+    preventDefault: () => {
+      prevented = true;
+    },
+  }, true, tap);
+  assert.equal(prevented, true);
+  releaseComposerTap(tap, () => {
+    saved += 1;
+  });
+  assert.equal(saved, 1);
+  clickComposerTap(tap, () => {
+    saved += 1;
+  });
+  assert.equal(saved, 1);
+});
+
+test('клик без отпускания всё равно сохраняет правку один раз', () => {
+  const tap: ComposerTapInterface = {
+    armed: false,
+    handled: false,
+    startX: 0,
+    startY: 0,
+    travel: 0,
+  };
+  let saved = 0;
+  clickComposerTap(tap, () => {
+    saved += 1;
+  });
+  assert.equal(saved, 1);
+  releaseComposerTap(tap, () => {
+    saved += 1;
+  });
+  assert.equal(saved, 1);
+});
+
+test('уход пальца с галочки не сохраняет правку', () => {
+  const tap: ComposerTapInterface = {
+    armed: false,
+    handled: false,
+    startX: 0,
+    startY: 0,
+    travel: 0,
+  };
+  let saved = 0;
+  armComposerTap({ preventDefault: () => undefined }, true, tap);
+  cancelComposerTap(tap);
+  releaseComposerTap(tap, () => {
+    saved += 1;
+  });
+  assert.equal(saved, 0);
+});
+
+test('палец съехал с галочки — отпускание правку не сохраняет', () => {
+  const tap: ComposerTapInterface = {
+    armed: false,
+    handled: false,
+    startX: 0,
+    startY: 0,
+    travel: 0,
+  };
+  const rect = { left: 10, right: 50, top: 10, bottom: 50 };
+  let saved = 0;
+  armComposerTap({ preventDefault: () => undefined }, true, tap);
+  noteComposerTapPoint(tap, 30, 30);
+  noteComposerTapMove(tap, 80, 30);
+  const accepted = composerTapReleaseAccepted(tap, 80, 30, rect, false);
+  assert.equal(accepted, false);
+  if (!accepted) {
+    rejectComposerTap(tap);
+  }
+  releaseComposerTap(tap, () => {
+    saved += 1;
+  });
+  clickComposerTap(tap, () => {
+    saved += 1;
+  });
+  assert.equal(saved, 0);
+});
+
+test('короткое отпускание над галочкой остаётся нажатием', () => {
+  const tap: ComposerTapInterface = {
+    armed: false,
+    handled: false,
+    startX: 0,
+    startY: 0,
+    travel: 0,
+  };
+  noteComposerTapPoint(tap, 30, 30);
+  noteComposerTapMove(tap, 34, 32);
+  assert.equal(
+    composerTapReleaseAccepted(
+      tap,
+      34,
+      32,
+      { left: 10, right: 50, top: 10, bottom: 50 },
+      true,
+    ),
+    true,
+  );
 });

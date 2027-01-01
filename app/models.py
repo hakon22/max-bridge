@@ -1,4 +1,4 @@
-"""Таблицы сервиса. Переписки здесь нет: только доступ, сессии, темы и соответствие id."""
+"""Таблицы сервиса: доступ, сессии, темы, пары id и индекс текста для поиска."""
 
 import enum
 from datetime import datetime
@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     String,
+    Text,
     UniqueConstraint,
     func,
 )
@@ -254,6 +255,54 @@ class MessageLink(Base):
         _pg_enum(MessageDirection, "message_direction_enum"),
         nullable=False,
     )
+    created: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+class StoredMessage(Base):
+    """Текст сообщения MAX для поиска Mini App.
+
+    Пишется только у своего аккаунта. search_text уже сложен: регистр и ё/е.
+    Удаление в MAX убирает строку, чтобы поиск не вёл в пустоту.
+    """
+
+    __tablename__ = "stored_message"
+    __table_args__ = (
+        UniqueConstraint(
+            "max_account_id",
+            "max_chat_id",
+            "max_message_id",
+            name="stored_message__account_chat_message_uidx",
+        ),
+        Index(
+            "stored_message__account_chat_time_idx",
+            "max_account_id",
+            "max_chat_id",
+            "sent_ms",
+            "max_message_id",
+        ),
+        Index(
+            "stored_message__account_time_idx",
+            "max_account_id",
+            "sent_ms",
+            "max_message_id",
+        ),
+        {"schema": "bridge"},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    max_account_id: Mapped[int] = mapped_column(
+        ForeignKey("bridge.max_account.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    max_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    max_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sent_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    search_text: Mapped[str] = mapped_column(Text, nullable=False)
     created: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

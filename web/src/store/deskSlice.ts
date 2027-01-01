@@ -280,11 +280,15 @@ const applyMessagePatched = (
   action: PayloadAction<ChatMessageInterface>,
 ): void => {
   const message = action.payload;
-  const chatId = message.chatId;
+  const existing = state.messages.entities[message.id];
+  const chatId = message.chatId ?? existing?.chatId ?? null;
   if (chatId === null || chatId === undefined) {
     return;
   }
-  messagesAdapter.upsertOne(state.messages, normalizeMessage(message));
+  messagesAdapter.upsertOne(
+    state.messages,
+    normalizeMessage({ ...message, chatId }),
+  );
   syncPreview(state, chatId, true);
 };
 

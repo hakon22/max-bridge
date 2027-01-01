@@ -1,4 +1,4 @@
-"""Доставка сообщений. Текст переписки в базу не пишется, на диске файл живёт до конца отправки."""
+"""Доставка сообщений. Текст для поиска Mini App пишется в индекс аккаунта."""
 
 import asyncio
 from dataclasses import dataclass
@@ -72,6 +72,7 @@ from app.repository import Repository
 from app.text_chunks import split_text
 from app.titles import is_max_service_chat, resolve_chat_title, topic_title
 from app.voice import VoiceReceivePlan, looks_like_ogg, plan_voice_receive, telegram_voice_is_ogg
+from app.webapp.search import index_row_from_max, message_index_ids
 
 
 class HistoryImportNotice(Protocol):
@@ -804,6 +805,7 @@ class Bridge:
             log.warning(self._tag, "у сообщения нет id", f"chat={max_chat_id}")
             self._log_live(message, "skipped", "no_id", live=live)
             return True
+        await self._remember_search(account_id, message, max_chat_id)
         chat = await chat_for_incoming(client, max_chat_id)
         title = (
             await self._titled(client, chat)
@@ -922,6 +924,42 @@ class Bridge:
         self._log_live(message, "delivered", delivered_reason, live=live)
         return True
 
+    async def _remember_search(
+        self,
+        account_id: int,
+        message: object,
+        chat_id: int,
+        *,
+        drop_empty: bool = False,
+    ) -> None:
+        """Кладёт текст сообщения в индекс поиска этого аккаунта.
+
+        Args:
+            account_id: max_account.id.
+            message: Сообщение MAX.
+            chat_id: Чат MAX.
+            drop_empty: True только для правки, после которой искать нечего.
+        """
+        writer = getattr(self._repository, "remember_search_messages", None)
+        if writer is None:
+            return
+        row = index_row_from_max(message, chat_id)
+        if row is None:
+            if not drop_empty:
+                return
+            ids = message_index_ids(message, chat_id)
+            eraser = getattr(self._repository, "forget_search_messages", None)
+            if ids is not None and eraser is not None:
+                try:
+                    await eraser(account_id, ids[0], [ids[1]])
+                except Exception as error:
+                    log.warning(self._tag, "индекс поиска не очистился", error)
+            return
+        try:
+            await writer(account_id, [row])
+        except Exception as error:
+            log.warning(self._tag, "индекс поиска не записался", error)
+
     async def _note_seen(self, chat_row_id: int, message_id: int, advance_cursor: bool) -> None:
         """Двигает курсор, если это обычная доставка, а не шаг догонки.
 
@@ -966,7 +1004,15 @@ class Bridge:
             client: Клиент события.
             message: Новая версия сообщения.
         """
-        if message.chat_id is None or not message.text:
+        if message.chat_id is None:
+            return
+        await self._remember_search(
+            account_id,
+            message,
+            message.chat_id,
+            drop_empty=True,
+        )
+        if not message.text:
             return
         user = await self._owner(account_id)
         if user is None or user.forum_chat_id is None:
@@ -1015,6 +1061,9 @@ class Bridge:
             chat_id: Чат MAX.
             message_ids: Какие сообщения удалили.
         """
+        eraser = getattr(self._repository, "forget_search_messages", None)
+        if eraser is not None:
+            await eraser(account_id, chat_id, message_ids)
         user = await self._owner(account_id)
         if user is None or user.forum_chat_id is None:
             return

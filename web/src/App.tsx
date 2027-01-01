@@ -52,6 +52,7 @@ import type {
   AttachmentInterface,
   ChatMessageInterface,
   ChatSummaryInterface,
+  HistoryPageInterface,
   LiveEvent,
 } from '@/types';
 
@@ -139,6 +140,7 @@ export const App = () => {
   const [initialChats, setInitialChats] = useState<{ fresh: boolean; } | null>(null);
   const [gate, setGate] = useState('');
   const [query, setQuery] = useState('');
+  const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
   const [folder, setFolder] = useState('all');
   const [reply, setReply] = useState<ChatMessageInterface | null>(null);
   const [editing, setEditing] = useState<ChatMessageInterface | null>(null);
@@ -194,6 +196,36 @@ export const App = () => {
       if (last && !last.id.startsWith('pending:')) {
         rememberRead(dispatch, id, last.id);
       }
+    } catch (reason) {
+      dispatch(pageFailed(id));
+      setError(gateText(reason));
+    }
+  }, [dispatch]);
+
+  /**
+   * Догружает окно истории вокруг сообщения из поиска.
+   *
+   * @param id - Чат.
+   * @param messageId - Сообщение, которого нет в уже открытой ленте.
+   */
+  const loadAround = useCallback(async (id: string, messageId: string) => {
+    dispatch(pageRequested(id));
+    try {
+      const page = await api<HistoryPageInterface>(
+        `/api/chats/${id}/messages?around=${encodeURIComponent(messageId)}`,
+      );
+      const threadNow = selectThread(store.getState(), id);
+      const oldest = threadNow?.items[0]?.time;
+      const pageOldest = page.messages[0]?.time;
+      const keepTail =
+        oldest !== undefined &&
+        pageOldest !== undefined &&
+        pageOldest >= oldest;
+      dispatch(pageArrived({
+        chatId: id,
+        messages: page.messages,
+        hasMore: keepTail ? (threadNow?.hasMore ?? page.hasMore) : page.hasMore,
+      }));
     } catch (reason) {
       dispatch(pageFailed(id));
       setError(gateText(reason));
@@ -417,7 +449,28 @@ export const App = () => {
     setEditing(null);
     setDeleting(null);
     setError('');
+    setFocusMessageId(null);
     await loadOlder(id, null);
+  };
+
+  /**
+   * Открывает чат и прокручивает ленту к найденному сообщению.
+   *
+   * @param chatId - Чат.
+   * @param messageId - Сообщение из поиска.
+   */
+  const openChatMessage = async (
+    chatId: string,
+    messageId: string,
+  ): Promise<void> => {
+    haptic('light');
+    dispatch(chatOpened(chatId));
+    setReply(null);
+    setEditing(null);
+    setDeleting(null);
+    setError('');
+    setFocusMessageId(messageId);
+    await loadOlder(chatId, null);
   };
 
   /**
@@ -430,14 +483,21 @@ export const App = () => {
    */
   const saveEdit = async (text: string): Promise<void> => {
     if (openId === null || openId === undefined || editing === null) {
+      setError('Не удалось изменить сообщение.');
       return;
     }
     const previous = editing;
     const cleaned = text.trim();
     if (!cleaned) {
+      setError('Пустой текст сохранить нельзя.');
+      return;
+    }
+    if (previous.id.startsWith('pending:')) {
+      setError('Сообщение ещё отправляется.');
       return;
     }
     if (!claimEditLock(editingIds.current, previous.id)) {
+      setError('Правка уже сохраняется.');
       return;
     }
     try {
@@ -665,10 +725,14 @@ export const App = () => {
             folderId={folder}
             chats={chats}
             query={query}
+            preview={preview}
             onQuery={setQuery}
             onFolder={setFolder}
             onOpen={id => {
               openChat(id).catch(() => undefined);
+            }}
+            onOpenMessage={(chatId, messageId) => {
+              openChatMessage(chatId, messageId).catch(() => undefined);
             }}
             onRefresh={() => {
               refreshList(true).catch(reason => setError(gateText(reason)));
@@ -694,6 +758,12 @@ export const App = () => {
               }
               loadOlder(openChatRow.id, oldest.time).catch(() => undefined);
             }}
+            onLoadAround={messageId => {
+              loadAround(openChatRow.id, messageId).catch(() => undefined);
+            }}
+            onJumpMissed={() => {
+              setError('Сообщение не нашлось в истории.');
+            }}
             onReply={message => {
               haptic('selection');
               setEditing(null);
@@ -706,6 +776,7 @@ export const App = () => {
               setEditing(message);
             }}
             onCancelEdit={() => setEditing(null)}
+            onEditBlocked={message => setError(message)}
             onDelete={message => {
               setDeleting(message);
             }}
@@ -724,6 +795,7 @@ export const App = () => {
             onRetry={pendingId => {
               retrySend(pendingId).catch(() => undefined);
             }}
+            focusMessageId={focusMessageId}
           />
           </Suspense>
           </div>

@@ -243,6 +243,42 @@ test('сбой отправки оставляет пузырь с ошибко�
   assert.equal(projectChats(state)[0]?.preview, 'Вы: у');
 });
 
+test('правка в Избранном с chatId 0 меняет текст', () => {
+  let state = deskReducer(undefined, { type: 'init' });
+  state = deskReducer(
+    state,
+    chatsLoaded({
+      me: { id: '7', name: 'Я' },
+      folders: [],
+      chats: [{
+        ...chat(),
+        id: '0',
+        title: 'Избранное',
+      }],
+    }),
+  );
+  state = deskReducer(state, chatOpened('0'));
+  const original = {
+    ...message('4', 'Тест', 2_000, true),
+    chatId: '0',
+  };
+  state = deskReducer(state, pageArrived({
+    chatId: '0',
+    messages: [original],
+    hasMore: false,
+  }));
+  state = deskReducer(
+    state,
+    messagePatched({ ...original, text: 'Тест2', edited: true }),
+  );
+  assert.equal(threadOf(state, '0')?.items[0]?.text, 'Тест2');
+  state = deskReducer(
+    state,
+    messagePatched({ ...original, chatId: null, text: 'Тест2', edited: true }),
+  );
+  assert.equal(threadOf(state, '0')?.items[0]?.text, 'Тест2');
+});
+
 test('правка меняет текст и откатывается к прежнему', () => {
   let state = loaded();
   const original = message('2', 'было', 2_000, true);
