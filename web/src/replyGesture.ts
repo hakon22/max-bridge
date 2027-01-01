@@ -228,3 +228,29 @@ export const mergeLiveMessage = <
   current: T,
   incoming: T,
 ): T => fillReactions(fillForward(fillReply(current, incoming), incoming), incoming);
+
+/**
+ * Полоса ответа после успешного повтора.
+ *
+ * Снимает её только если она всё ещё указывает на то же сообщение,
+ * на которое отвечал черновик. Новый ответ, начатый пока шёл повтор, остаётся.
+ *
+ * @param current - Сообщение в полосе или null.
+ * @param replyTo - id из черновика. Пусто, если повтор без ответа.
+ * @returns null, если полосу снимаем; иначе текущее сообщение.
+ */
+export const replyAfterSuccessfulRetry = <Message extends { id: string; }>(
+  current: Message | null,
+  replyTo: string | null,
+): Message | null => {
+  if (replyTo === null) {
+    return current;
+  }
+  if (current === null) {
+    return null;
+  }
+  if (current.id === replyTo) {
+    return null;
+  }
+  return current;
+};

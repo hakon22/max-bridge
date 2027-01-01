@@ -10,7 +10,7 @@ import { NewChat } from '@/components/NewChat';
 import { useSocket } from '@/hooks/useSocket';
 import { MessageSendStateEnum } from '@/MessageSendStateEnum';
 import { emptyReactions } from '@/reactions';
-import { quoteFrom } from '@/replyGesture';
+import { quoteFrom, replyAfterSuccessfulRetry } from '@/replyGesture';
 import { chatIdFromStartParam } from '@/startChat';
 import { store } from '@/store';
 import { bridgeApi } from '@/store/api';
@@ -438,6 +438,7 @@ export const App = () => {
    * Повторяет неотправленный пузырь с тем же текстом и вложениями.
    *
    * Пока сервер не ответил, повтор того же pendingId не уходит второй раз.
+   * После успеха снимает полосу ответа, если она всё ещё на том же сообщении.
    *
    * @param pendingId - Временный id пузыря.
    * @returns Пусто, когда повтор закончился или его не стали слать.
@@ -460,6 +461,7 @@ export const App = () => {
     try {
       await deliverDraft(dispatch, pendingId, draft);
       sendDrafts.current.delete(pendingId);
+      setReply(current => replyAfterSuccessfulRetry(current, draft.replyTo));
       haptic('success');
     } catch (reason) {
       dispatch(messageSendState({
