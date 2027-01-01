@@ -168,18 +168,53 @@ export const composerTapReleaseAccepted = (
   endY: number,
   rect: ComposerTapRectInterface,
   hitInside: boolean,
-): boolean => {
+): boolean => composerTapReleaseReason(tap, endX, endY, rect, hitInside) === 'OK';
+
+/**
+ * Почему отпускание ещё считается нажатием или уже нет.
+ *
+ * @param tap - Состояние касания с точкой старта и сдвигом.
+ * @param endX - Координата отпускания по горизонтали.
+ * @param endY - Координата отпускания по вертикали.
+ * @param rect - Прямоугольник кнопки.
+ * @param hitInside - Точка отпускания попала в кнопку или её содержимое.
+ * @returns OK, если можно сохранить, иначе короткая причина отказа.
+ */
+export const composerTapReleaseReason = (
+  tap: ComposerTapInterface,
+  endX: number,
+  endY: number,
+  rect: ComposerTapRectInterface,
+  hitInside: boolean,
+): string => {
   if (!hitInside) {
-    return false;
+    return 'HIT';
   }
   if (endX < rect.left || endX > rect.right || endY < rect.top || endY > rect.bottom) {
-    return false;
+    return 'RECT';
   }
   const shift = Math.hypot(endX - tap.startX, endY - tap.startY);
   if (tap.travel > COMPOSER_TAP_SLOP_PX || shift > COMPOSER_TAP_SLOP_PX) {
-    return false;
+    return 'SLOP';
   }
-  return true;
+  return 'OK';
+};
+
+/**
+ * Узел кнопки из события.
+ *
+ * Ссылка на основную круглую кнопку после отрисовки остаётся пустой:
+ * обёртка волны подменяет ref у самого элемента, и проверка `ref.current`
+ * отбрасывает уже дошедшее нажатие.
+ *
+ * @param target - currentTarget события.
+ * @returns Элемент кнопки или null.
+ */
+export const composerTapNode = (target: EventTarget | null): HTMLElement | null => {
+  if (target instanceof HTMLElement) {
+    return target;
+  }
+  return null;
 };
 
 /**

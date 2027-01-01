@@ -9,6 +9,7 @@ import {
   claimEditLock,
   clickComposerTap,
   composerTapReleaseAccepted,
+  composerTapReleaseReason,
   keepComposerFocus,
   noteComposerTapMove,
   noteComposerTapPoint,
@@ -225,5 +226,35 @@ test('короткое отпускание над галочкой остаёт
       true,
     ),
     true,
+  );
+  assert.equal(
+    composerTapReleaseReason(
+      tap,
+      34,
+      32,
+      { left: 10, right: 50, top: 10, bottom: 50 },
+      true,
+    ),
+    'OK',
+  );
+});
+
+test('съехавший палец называет причину отказа', () => {
+  const tap: ComposerTapInterface = {
+    armed: true,
+    handled: false,
+    startX: 30,
+    startY: 30,
+    travel: 50,
+  };
+  assert.equal(
+    composerTapReleaseReason(
+      tap,
+      80,
+      30,
+      { left: 10, right: 50, top: 10, bottom: 50 },
+      false,
+    ),
+    'HIT',
   );
 });

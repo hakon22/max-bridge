@@ -21,13 +21,15 @@ import {
 } from 'react';
 
 import { warmAudio } from '@/audio';
+import { noteEditTap } from '@/clientLog';
 import { durationLabel } from '@/format';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import {
   armComposerTap,
   cancelComposerTap,
   clickComposerTap,
-  composerTapReleaseAccepted,
+  composerTapNode,
+  composerTapReleaseReason,
   noteComposerTapMove,
   noteComposerTapPoint,
   rejectComposerTap,
@@ -120,11 +122,12 @@ export const Composer = ({
     startY: 0,
     travel: 0,
   });
-  const saveButton = useRef<ComponentRef<typeof Button>>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const submitRef = useRef<() => void>(() => undefined);
   const cancelEditRef = useRef(onCancelEdit);
+  const editBlockedRef = useRef(onEditBlocked);
   cancelEditRef.current = onCancelEdit;
+  editBlockedRef.current = onEditBlocked;
 
   if (reply && reply !== lastReply) {
     setLastReply(reply);
@@ -171,7 +174,7 @@ export const Composer = ({
     if (!editing) {
       return;
     }
-    const saveNode = saveButton.current;
+    const saveNode = root.current?.querySelector('button[aria-label="сохранить"]') ?? null;
     const cancelNode = cancelButton.current;
     const pointOf = (event: Event): { x: number; y: number; } | null => {
       if (!(event instanceof TouchEvent)) {
@@ -187,10 +190,10 @@ export const Composer = ({
       node: HTMLElement,
       tap: ComposerTapInterface,
       point: { x: number; y: number; },
-    ): boolean => {
+    ): string => {
       const hit = document.elementFromPoint(point.x, point.y);
       const hitInside = hit instanceof Node && node.contains(hit);
-      return composerTapReleaseAccepted(
+      return composerTapReleaseReason(
         tap,
         point.x,
         point.y,
@@ -208,6 +211,7 @@ export const Composer = ({
       if (point) {
         noteComposerTapPoint(editTap.current, point.x, point.y);
       }
+      noteEditTap('touchstart save');
     };
     const moveSave = (event: Event) => {
       const point = pointOf(event);
@@ -217,17 +221,27 @@ export const Composer = ({
     };
     const liftSave = (event: Event) => {
       const point = pointOf(event);
-      if (
-        !(saveNode instanceof HTMLElement) ||
-        !point ||
-        !stillOn(saveNode, editTap.current, point)
-      ) {
+      const reason = !(saveNode instanceof HTMLElement)
+        ? 'NODE'
+        : !point
+          ? 'POINT'
+          : stillOn(saveNode, editTap.current, point);
+      if (reason !== 'OK') {
+        if (!editTap.current.handled) {
+          editBlockedRef.current('Не удалось сохранить правку.');
+        }
+        noteEditTap(`touchend reject ${reason}`);
         rejectComposerTap(editTap.current);
         return;
       }
+      noteEditTap('touchend save');
       releaseComposerTap(editTap.current, () => submitRef.current());
     };
     const dropSave = (): void => {
+      if (editTap.current.armed && !editTap.current.handled) {
+        editBlockedRef.current('Сохранение правки прервалось.');
+      }
+      noteEditTap('touchcancel save');
       cancelComposerTap(editTap.current);
     };
     const holdCancel = (event: Event) => {
@@ -249,13 +263,25 @@ export const Composer = ({
     };
     const liftCancel = (event: Event) => {
       const point = pointOf(event);
-      if (!cancelNode || !point || !stillOn(cancelNode, cancelTap.current, point)) {
+      const reason = !cancelNode
+        ? 'NODE'
+        : !point
+          ? 'POINT'
+          : stillOn(cancelNode, cancelTap.current, point);
+      if (reason !== 'OK') {
+        if (!cancelTap.current.handled) {
+          editBlockedRef.current('Не удалось отменить правку.');
+        }
+        noteEditTap(`touchend cancel reject ${reason}`);
         rejectComposerTap(cancelTap.current);
         return;
       }
       releaseComposerTap(cancelTap.current, () => cancelEditRef.current());
     };
     const dropCancel = (): void => {
+      if (cancelTap.current.armed && !cancelTap.current.handled) {
+        editBlockedRef.current('Отмена правки прервалась.');
+      }
       cancelComposerTap(cancelTap.current);
     };
     if (saveNode instanceof HTMLElement) {
@@ -611,13 +637,16 @@ export const Composer = ({
     );
     if (editing) {
       if (busy) {
+        noteEditTap('submit busy');
         onEditBlocked('Правка уже сохраняется.');
         return;
       }
       if (!trimmed) {
+        noteEditTap('submit empty');
         onEditBlocked('Пустой текст сохранить нельзя.');
         return;
       }
+      noteEditTap('submit save');
       haptic('light');
       onSend(trimmed, [], null);
       return;
@@ -683,28 +712,37 @@ export const Composer = ({
                   noteComposerTapMove(cancelTap.current, event.clientX, event.clientY);
                 }}
                 onPointerUp={event => {
-                  const node = cancelButton.current;
+                  const node = composerTapNode(event.currentTarget);
                   const hit = document.elementFromPoint(event.clientX, event.clientY);
                   const hitInside = node !== null && hit instanceof Node && node.contains(hit);
-                  if (
-                    !node ||
-                    !composerTapReleaseAccepted(
+                  const reason = node === null
+                    ? 'NODE'
+                    : composerTapReleaseReason(
                       cancelTap.current,
                       event.clientX,
                       event.clientY,
                       node.getBoundingClientRect(),
                       hitInside,
-                    )
-                  ) {
+                    );
+                  if (reason !== 'OK') {
+                    if (!cancelTap.current.handled) {
+                      onEditBlocked('Не удалось отменить правку.');
+                    }
+                    noteEditTap(`pointerup cancel reject ${reason}`);
                     rejectComposerTap(cancelTap.current);
                     return;
                   }
                   releaseComposerTap(cancelTap.current, onCancelEdit);
                 }}
                 onPointerCancel={() => {
+                  if (cancelTap.current.armed && !cancelTap.current.handled) {
+                    onEditBlocked('Отмена правки прервалась.');
+                  }
+                  noteEditTap('pointercancel cancel');
                   cancelComposerTap(cancelTap.current);
                 }}
                 onClick={() => {
+                  noteEditTap(cancelTap.current.handled ? 'click cancel skip' : 'click cancel');
                   clickComposerTap(cancelTap.current, onCancelEdit);
                 }}
               >
@@ -827,7 +865,6 @@ export const Composer = ({
           editing
             ? () => (
                 <Button
-                  ref={saveButton}
                   type="primary"
                   shape="circle"
                   aria-label="сохранить"
@@ -838,36 +875,47 @@ export const Composer = ({
                   onPointerDown={event => {
                     armComposerTap(event, fieldFocused(), editTap.current);
                     noteComposerTapPoint(editTap.current, event.clientX, event.clientY);
+                    noteEditTap('pointerdown save');
                   }}
                   onPointerMove={event => {
                     noteComposerTapMove(editTap.current, event.clientX, event.clientY);
                   }}
                   onPointerUp={event => {
-                    const node = saveButton.current;
+                    const node = composerTapNode(event.currentTarget);
                     const hit = document.elementFromPoint(event.clientX, event.clientY);
                     const hitInside =
-                      node instanceof HTMLElement &&
+                      node !== null &&
                       hit instanceof Node &&
                       node.contains(hit);
-                    if (
-                      !(node instanceof HTMLElement) ||
-                      !composerTapReleaseAccepted(
+                    const reason = node === null
+                      ? 'NODE'
+                      : composerTapReleaseReason(
                         editTap.current,
                         event.clientX,
                         event.clientY,
                         node.getBoundingClientRect(),
                         hitInside,
-                      )
-                    ) {
+                      );
+                    if (reason !== 'OK') {
+                      if (!editTap.current.handled) {
+                        onEditBlocked('Не удалось сохранить правку.');
+                      }
+                      noteEditTap(`pointerup reject ${reason}`);
                       rejectComposerTap(editTap.current);
                       return;
                     }
+                    noteEditTap('pointerup save');
                     releaseComposerTap(editTap.current, submit);
                   }}
                   onPointerCancel={() => {
+                    if (editTap.current.armed && !editTap.current.handled) {
+                      onEditBlocked('Сохранение правки прервалось.');
+                    }
+                    noteEditTap('pointercancel save');
                     cancelComposerTap(editTap.current);
                   }}
                   onClick={() => {
+                    noteEditTap(editTap.current.handled ? 'click save skip' : 'click save');
                     clickComposerTap(editTap.current, submit);
                   }}
                 />

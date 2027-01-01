@@ -87,6 +87,26 @@ export const watchPageLife = (): void => {
 };
 
 /**
+ * Сразу пишет решение по галочке правки в серверный лог.
+ *
+ * Обычный снимок уходит только после сбоя страницы, поэтому отказ касания
+ * иначе в логе не виден. Текст сообщения сюда не кладётся.
+ *
+ * @param line - Короткая причина без префикса.
+ */
+export const noteEditTap = (line: string): void => {
+  const text = `[EditTap] ${line}`.replace(/\s+/g, ' ').trim().slice(0, 180);
+  if (text === '[EditTap]') {
+    return;
+  }
+  console.info(text);
+  api<void>('/api/client-log', {
+    method: 'POST',
+    body: JSON.stringify({ lines: [text] }),
+  }).catch(() => undefined);
+};
+
+/**
  * Отправляет снимок, только если прошлая страница кончилась нештатно.
  * Повторный вызов на этой странице ничего не шлёт. Журнал жеста не стирается.
  */

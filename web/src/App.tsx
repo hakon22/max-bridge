@@ -787,7 +787,9 @@ export const App = () => {
             }}
             onSend={(text, files, voice) => {
               if (editing) {
-                saveEdit(text).catch(() => undefined);
+                saveEdit(text).catch(() => {
+                  setError('Не удалось изменить сообщение.');
+                });
                 return;
               }
               send(text, files, voice).catch(() => undefined);

@@ -113,10 +113,20 @@ def test_client_log_is_a_warning_and_rejects_a_bad_signature(
                 json={"lines": ["gesture 1 down", "TypeError x"]},
                 headers={"X-Telegram-Init-Data": _signed(77)},
             )
+            tapped = client.post(
+                "/api/client-log",
+                json={"lines": ["[EditTap] pointerup reject NODE"]},
+                headers={"X-Telegram-Init-Data": _signed(77)},
+            )
     assert denied.status_code == 401
     assert accepted.status_code == 204
+    assert tapped.status_code == 204
     assert any(
         "сбой страницы" in record.message and "user=77" in record.message
+        for record in caplog.records
+    )
+    assert any(
+        "правка" in record.message and "[EditTap] pointerup reject NODE" in record.message
         for record in caplog.records
     )
 

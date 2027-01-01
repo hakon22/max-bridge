@@ -199,7 +199,8 @@ async def client_log(body: ClientLogBody, request: Request) -> Response:
         if text:
             lines.append(text)
     if lines:
-        log.warning("MiniApp", "сбой страницы", f"user={viewer.telegram_id}", *lines)
+        title = "правка" if any(line.startswith("[EditTap]") for line in lines) else "сбой страницы"
+        log.warning("MiniApp", title, f"user={viewer.telegram_id}", *lines)
     return Response(status_code=204)
 
 
