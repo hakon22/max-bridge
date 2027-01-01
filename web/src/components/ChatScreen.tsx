@@ -8,9 +8,14 @@ import { MessageList } from '@/components/MessageList';
 import { chatHeaderStatus, dialogPresenceLabel } from '@/format';
 import { optimisticPick } from '@/reactions';
 import { bridgeApi } from '@/store/api';
-import { messageReactionsPatched, selectPeerPresence } from '@/store/deskSlice';
+import {
+  messageReactionsPatched,
+  selectChatTypers,
+  selectPeerPresence,
+} from '@/store/deskSlice';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { haptic } from '@/telegram';
+import { typingHeaderLabel } from '@/typing';
 
 import type {
   AttachmentInterface,
@@ -77,6 +82,7 @@ export const ChatScreen = ({
   }, []);
   const dispatch = useAppDispatch();
   const presence = useAppSelector(state => selectPeerPresence(state, chat.id));
+  const typers = useAppSelector(state => selectChatTypers(state, chat.id));
   const { data: allowedData } = bridgeApi.useGetAllowedReactionsQuery(
     { chatId: chat.id },
     { refetchOnMountOrArgChange: true },
@@ -106,10 +112,12 @@ export const ChatScreen = ({
       window.clearInterval(timer);
     };
   }, [chat.id, chat.type]);
+  const typingLine = typingHeaderLabel(typers, chat.type === 'DIALOG');
   const statusLine =
-    chat.type === 'DIALOG'
+    typingLine ??
+    (chat.type === 'DIALOG'
       ? dialogPresenceLabel(presence, Date.now())
-      : chatHeaderStatus(chat);
+      : chatHeaderStatus(chat));
 
   /**
    * Ставит или снимает реакцию с откатом при ошибке API.
@@ -179,7 +187,26 @@ export const ChatScreen = ({
         <div className="chat-float-head-pill">
           <h1>{chat.title}</h1>
           {statusLine ? (
-            <p className="chat-float-head-status">{statusLine}</p>
+            <p
+              className={
+                typingLine
+                  ? 'chat-float-head-status chat-typing'
+                  : 'chat-float-head-status'
+              }
+            >
+              {typingLine ? (
+                <>
+                  {typingLine.replace(/…$/, '')}
+                  <span className="typing-dots" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                </>
+              ) : (
+                statusLine
+              )}
+            </p>
           ) : null}
         </div>
         <div className="chat-float-head-trail">

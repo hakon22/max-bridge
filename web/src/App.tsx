@@ -31,9 +31,11 @@ import {
   pageRequested,
   selectChatRows,
   selectFolders,
+  selectHasTyping,
   selectOpenChatId,
   selectThread,
   socketReceived,
+  typingTicked,
 } from '@/store/deskSlice';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import {
@@ -132,6 +134,7 @@ export const App = () => {
   const folders = useAppSelector(selectFolders);
   const openId = useAppSelector(selectOpenChatId);
   const thread = useAppSelector(state => selectThread(state, openId));
+  const typingLive = useAppSelector(selectHasTyping);
   const [phase, setPhase] = useState<'boot' | 'gate' | 'login' | 'ready'>('boot');
   const [initialChats, setInitialChats] = useState<{ fresh: boolean; } | null>(null);
   const [gate, setGate] = useState('');
@@ -357,6 +360,16 @@ export const App = () => {
   );
 
   useSocket(phase === 'ready' && !preview, onEvent);
+
+  useEffect(() => {
+    if (!typingLive) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      dispatch(typingTicked(Date.now()));
+    }, 400);
+    return () => window.clearInterval(timer);
+  }, [dispatch, typingLive]);
 
   useEffect(() => {
     if (phase !== 'login') {

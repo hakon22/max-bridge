@@ -40,6 +40,8 @@ export interface ChatSummaryInterface {
   muted: boolean;
   hasAvatar: boolean;
   avatarVersion: string;
+  /** Строка списка сейчас показывает набор текста. */
+  typing?: boolean;
 }
 
 /** Свой профиль MAX, чтобы отличать исходящие. */
@@ -185,6 +187,12 @@ export type LiveEvent =
       online: boolean;
       seenMs: number | null;
       hidden: boolean;
+    }
+  | {
+      type: 'typing';
+      chatId: string;
+      userId: string;
+      name: string | null;
     }
   | {
       type: 'reaction';
