@@ -472,7 +472,10 @@ export const App = () => {
   return (
     <ConfigProvider locale={ruRU} theme={antdTheme(colors)}>
       <main className="app">
-        <div hidden={Boolean(openChatRow) || drafting}>
+        <div
+          className="app-pane"
+          hidden={Boolean(openChatRow) || drafting}
+        >
           <Suspense fallback={<p className="older">загрузка</p>}>
           <ChatList
             folders={folders}

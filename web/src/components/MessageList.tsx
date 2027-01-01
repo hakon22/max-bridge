@@ -670,7 +670,22 @@ const MessageBubble = ({
               )}
             </span>
           ))}
-          {timeOnMedia ? null : stamp}
+          {!timeOnMedia || message.reactions.chips.length > 0 ? (
+            <span
+              className={
+                shell === 'media'
+                  ? 'bubble-footer media-footer'
+                  : 'bubble-footer'
+              }
+            >
+              <ReactionChips
+                reactions={message.reactions}
+                own={message.own}
+                onPick={onChipPick}
+              />
+              {timeOnMedia ? null : stamp}
+            </span>
+          ) : null}
         </span>
       }
       styles={{
@@ -715,20 +730,13 @@ const MessageBubble = ({
       <span className="swipe-icon" aria-hidden="true">
         <RollbackOutlined />
       </span>
-      <div className="swipe-shift">
-        {bubble}
-        <ReactionChips
-          reactions={message.reactions}
-          own={message.own}
-          onPick={onChipPick}
-        />
-      </div>
+      <div className="swipe-shift">{bubble}</div>
     </div>
   );
 };
 
 /**
- * Счётчики реакций под пузырём.
+ * Ряд pills с реакциями внутри пузыря.
  *
  * @param props - Состояние и колбэк выбора.
  * @returns Строка чипов или null.
@@ -746,15 +754,15 @@ const ReactionChips = ({
     return null;
   }
   return (
-    <span className={`reaction-row ${own ? 'own' : 'in'}`}>
+    <span className="reaction-row">
       {reactions.chips.map(chip => (
         <button
           key={chip.emoji}
           type="button"
           className={
             reactions.mine === chip.emoji
-              ? 'reaction-chip mine'
-              : 'reaction-chip'
+              ? `reaction-chip mine${own ? ' outgoing' : ' incoming'}`
+              : `reaction-chip${own ? ' outgoing' : ' incoming'}`
           }
           onClick={event => {
             event.stopPropagation();
@@ -763,8 +771,44 @@ const ReactionChips = ({
           }}
         >
           <span className="reaction-chip-emoji">{chip.emoji}</span>
-          <span className="reaction-chip-count">{chip.count}</span>
+          <ReactionChipTail chip={chip} own={own} />
         </button>
+      ))}
+    </span>
+  );
+};
+
+/**
+ * Счётчик или до трёх аватаров реагировавших.
+ *
+ * @param props - Один chip и сторона пузыря.
+ * @returns Хвост pill.
+ */
+const ReactionChipTail = ({
+  chip,
+  own,
+}: {
+  chip: MessageReactionsInterface['chips'][number];
+  own: boolean;
+}) => {
+  const ids = chip.userIds ?? [];
+  const showAvatars = chip.count <= 3 && ids.length > 0;
+  if (!showAvatars) {
+    return <span className="reaction-chip-count">{chip.count}</span>;
+  }
+  const visible = ids.slice(0, Math.min(3, chip.count));
+  return (
+    <span className={`reaction-actors${own ? ' outgoing' : ' incoming'}`}>
+      {visible.map(userId => (
+        <EntityAvatar
+          key={userId}
+          kind="user"
+          entityId={userId}
+          title={userId}
+          hasAvatar={true}
+          version="0"
+          size={18}
+        />
       ))}
     </span>
   );

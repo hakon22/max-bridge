@@ -50,7 +50,11 @@ def present_reactions(reaction_info: object | None) -> dict:
             total = 0
         if total <= 0:
             continue
-        chips.append({"emoji": emoji, "count": total})
+        row: dict = {"emoji": emoji, "count": total}
+        users = _chip_user_ids(item)
+        if users:
+            row["userIds"] = users
+        chips.append(row)
     mine = getattr(reaction_info, "your_reaction", None)
     if mine is not None and not str(mine).strip():
         mine = None
@@ -236,6 +240,65 @@ def _json_id(raw: object) -> str | None:
         return str(int(raw))
     except (TypeError, ValueError):
         return None
+
+
+def _chip_user_ids(item: object) -> list[str]:
+    """Id реагировавших, если MAX их прислал в счётчике.
+
+    Args:
+        item: ReactionCounter или dict.
+
+    Returns:
+        Уникальные id строкой.
+    """
+    found: list[str] = []
+    seen: set[str] = set()
+    blocks: list[object] = []
+    extra = getattr(item, "model_extra", None)
+    if isinstance(extra, dict):
+        blocks.append(extra)
+    if isinstance(item, dict):
+        blocks.append(item)
+    for block in blocks:
+        for key in ("userIds", "user_ids", "users", "reactors"):
+            raw = block.get(key) if isinstance(block, dict) else None
+            _collect_user_ids(raw, found, seen)
+    if isinstance(item, dict):
+        return found
+    for key in ("user_ids", "userIds", "users", "reactors"):
+        raw = getattr(item, key, None)
+        _collect_user_ids(raw, found, seen)
+    return found
+
+
+def _collect_user_ids(raw: object, found: list[str], seen: set[str]) -> None:
+    """Добавляет id пользователей из списка или словарей.
+
+    Args:
+        raw: Поле из payload MAX.
+        found: Накопитель порядка.
+        seen: Уже добавленные id.
+    """
+    if raw is None:
+        return
+    if not isinstance(raw, list):
+        return
+    for entry in raw:
+        user_id: object | None = None
+        if isinstance(entry, dict):
+            user_id = entry.get("userId") or entry.get("user_id") or entry.get("id")
+        else:
+            user_id = entry
+        try:
+            if user_id is None:
+                continue
+            text = str(int(user_id))
+        except (TypeError, ValueError):
+            continue
+        if text in seen:
+            continue
+        seen.add(text)
+        found.append(text)
 
 
 def _reaction_id(item: object) -> str | None:
