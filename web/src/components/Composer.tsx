@@ -459,7 +459,7 @@ export const Composer = ({
       item.originFileObj ? [item.originFileObj] : [],
     );
     if (editing) {
-      if (!trimmed) {
+      if (busy || !trimmed) {
         return;
       }
       haptic('light');

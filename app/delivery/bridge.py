@@ -57,6 +57,10 @@ from app.constants import (
 )
 from app.logging import log
 from app.max_chats import chat_for_incoming, load_account_chats
+from app.max_runtime.message_edit import (
+    EditAttachmentsUnsupported,
+    edit_message_keeping_attachments,
+)
 from app.max_runtime.reply_wire import fallback_quote, send_message_keeping_text
 from app.media_cache import (
     MediaCache,
@@ -1173,12 +1177,28 @@ class Bridge:
         row = await self._repository.get_chat_by_topic(account_id, message.message_thread_id or 0)
         if row is None:
             return
+        getter = getattr(client, "get_message", None)
+        if getter is None:
+            log.warning(self._tag, "правку темы не сверили: нет get_message")
+            return
         try:
-            edited = await client.edit_message(
+            current = await getter(row.max_chat_id, int(link.max_message_id))
+        except Exception as error:
+            log.warning(self._tag, "сообщение для правки темы не прочиталось", error)
+            return
+        if current is None:
+            return
+        try:
+            edited = await edit_message_keeping_attachments(
+                client,
                 row.max_chat_id,
                 int(link.max_message_id),
-                text=text,
+                text,
+                current,
             )
+        except EditAttachmentsUnsupported:
+            log.warning(self._tag, "правку темы с такими вложениями MAX не сохраняем")
+            return
         except Exception as error:
             log.warning(self._tag, "MAX не принял правку", error)
             return

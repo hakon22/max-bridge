@@ -4,12 +4,22 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from pymax.protocol.models import InboundFrame
 
 from app.media_cache import MediaCache
 from app.models import MessageDirection
 from app.webapp.service import MiniAppService, WebAppError
-from tests.test_replies import _bridge, _client, _message
+from tests.test_replies import _bridge, _client, _message, _telegram
 from tests.test_sent_sync import _Hub, _Manager, _Run
+
+_PHOTO_ATTACH = {
+    "_type": "PHOTO",
+    "baseUrl": "https://cdn.example/p.jpg",
+    "height": 1,
+    "width": 1,
+    "photoId": 2,
+    "photoToken": "tok-1",
+}
 
 
 def _service(client: object, tmp_path, hub: _Hub | None = None, bridge=None):
@@ -225,3 +235,87 @@ async def test_edit_waits_for_reconnect_then_writes_once(tmp_path) -> None:
     body = await service.edit(5, 100, 41, "стало")
     assert body["text"] == "стало"
     assert state["calls"] == 1
+
+
+def _caption_client(current: object):
+    """Клиент, который записывает кадр MSG_EDIT и не зовёт edit_message."""
+    client = _client()
+    client.is_connected = True
+    calls = {"edit": [], "invoke": []}
+
+    async def get_message(chat_id, message_id):
+        del chat_id, message_id
+        return current
+
+    async def edit_message(chat_id, message_id, text=None, attachments=None):
+        calls["edit"].append((chat_id, message_id, text, attachments))
+        raise AssertionError("правка подписи не должна снимать вложения через edit_message")
+
+    async def invoke(opcode, payload):
+        calls["invoke"].append((opcode, payload))
+        return InboundFrame(
+            opcode=opcode,
+            payload={
+                "message": {
+                    "id": 41,
+                    "chatId": 100,
+                    "sender": 7,
+                    "time": 1,
+                    "type": "USER",
+                    "text": payload.get("text") or "",
+                    "attaches": [_PHOTO_ATTACH],
+                }
+            },
+        )
+
+    client.get_message = get_message
+    client.edit_message = edit_message
+    client._app = SimpleNamespace(
+        started=True,
+        connection=SimpleNamespace(is_open=True),
+        invoke=invoke,
+    )
+    return client, calls
+
+
+async def test_mini_app_caption_edit_keeps_photo(tmp_path) -> None:
+    current = _message(41, "было", sender=7)
+    current.attaches = [SimpleNamespace(type="PHOTO", photo_token="tok-1")]
+    client, calls = _caption_client(current)
+    service, _run = _service(client, tmp_path)
+    body = await service.edit(5, 100, 41, "стало")
+    assert calls["edit"] == []
+    assert len(calls["invoke"]) == 1
+    opcode, payload = calls["invoke"][0]
+    assert opcode == 67
+    assert payload["attachments"] != []
+    assert payload["attachments"][0]["photoToken"] == "tok-1"
+    assert body["text"] == "стало"
+    assert body["attachments"][0]["kind"] == "photo"
+
+
+async def test_mini_app_caption_edit_refuses_sticker(tmp_path) -> None:
+    current = _message(41, "было", sender=7)
+    current.attaches = [SimpleNamespace(type="STICKER")]
+    client, calls = _own_client(current)
+    service, _run = _service(client, tmp_path)
+    with pytest.raises(WebAppError) as caught:
+        await service.edit(5, 100, 41, "стало")
+    assert caught.value.detail == "edit_not_allowed"
+    assert calls["edit"] == []
+
+
+async def test_topic_caption_edit_keeps_photo(tmp_path) -> None:
+    current = _message(41, "было", sender=7)
+    current.attaches = [SimpleNamespace(type="PHOTO", photo_token="tok-1")]
+    client, calls = _caption_client(current)
+    bridge, links, _bot = _bridge()
+    links.pairs.append((41, -100, 900, MessageDirection.OUTGOING))
+    hub = _Hub()
+    _service(client, tmp_path, hub, bridge)
+    await bridge.forward_telegram_edit(client, 1, _telegram(900, "тт", None))
+    assert calls["edit"] == []
+    assert len(calls["invoke"]) == 1
+    _opcode, payload = calls["invoke"][0]
+    assert payload["attachments"] != []
+    assert payload["attachments"][0]["photoToken"] == "tok-1"

@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 /**
  * Лист подтверждения удаления, как в клиенте: у всех или только у себя.
  *
- * @param props - Колбэки выбора и закрытия.
+ * @param onDeleteAll - Удалить у всех.
+ * @param onDeleteMine - Удалить только у себя.
+ * @param onClose - Закрыть лист без удаления.
  * @returns Портал поверх чата.
  */
 export const DeleteConfirm = ({

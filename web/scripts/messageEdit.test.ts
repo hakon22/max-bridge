@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { canDeleteOwnMessage, canEditOwnMessage } from '../src/messageEdit.ts';
+import { canDeleteOwnMessage, canEditOwnMessage, claimEditLock } from '../src/messageEdit.ts';
 
 import type { ChatMessageInterface } from '../src/types.ts';
 
@@ -34,4 +34,40 @@ test('править можно свой текст, удалить — любо
     canDeleteOwnMessage({ ...row(), sendState: 'FAILED' as ChatMessageInterface['sendState'] }),
     false,
   );
+  assert.equal(
+    canEditOwnMessage(row({
+      attachments: [{
+        kind: 'photo',
+        path: '/p',
+        name: null,
+        width: 1,
+        height: 1,
+        durationMs: null,
+        lottie: false,
+      }],
+    })),
+    true,
+  );
+  assert.equal(
+    canEditOwnMessage(row({
+      attachments: [{
+        kind: 'sticker',
+        path: '/s',
+        name: null,
+        width: 1,
+        height: 1,
+        durationMs: null,
+        lottie: false,
+      }],
+    })),
+    false,
+  );
+});
+
+test('повторный клик по сохранению правки не занимает замок второй раз', () => {
+  const locks = new Set<string>();
+  assert.equal(claimEditLock(locks, '41'), true);
+  assert.equal(claimEditLock(locks, '41'), false);
+  locks.delete('41');
+  assert.equal(claimEditLock(locks, '41'), true);
 });

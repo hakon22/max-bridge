@@ -9,6 +9,7 @@ import { LoginScreen } from '@/components/LoginScreen';
 import { MediaViewer } from '@/components/MediaViewer';
 import { NewChat } from '@/components/NewChat';
 import { useSocket } from '@/hooks/useSocket';
+import { claimEditLock } from '@/messageEdit';
 import { MessageSendStateEnum } from '@/MessageSendStateEnum';
 import { emptyReactions } from '@/reactions';
 import { quoteFrom, replyAfterSuccessfulRetry } from '@/replyGesture';
@@ -151,6 +152,7 @@ export const App = () => {
   previewRef.current = preview;
   const sendDrafts = useRef(new Map<string, SendDraftInterface>());
   const sendingIds = useRef(new Set<string>());
+  const editingIds = useRef(new Set<string>());
 
   const loadOlder = useCallback(async (id: string, before: number | null) => {
     if (import.meta.env.DEV && previewRef.current) {
@@ -408,7 +410,10 @@ export const App = () => {
   /**
    * Сохраняет правку: сначала новый текст в ленте, при ошибке возвращает старый.
    *
+   * Пока PATCH того же сообщения не вернулся, повторное нажатие не шлёт второй кадр.
+   *
    * @param text - Новый текст из поля ввода.
+   * @returns Пусто, когда правка сохранена или её не стали слать.
    */
   const saveEdit = async (text: string): Promise<void> => {
     if (openId === null || openId === undefined || editing === null) {
@@ -419,40 +424,47 @@ export const App = () => {
     if (!cleaned) {
       return;
     }
-    if (import.meta.env.DEV && previewRef.current) {
+    if (!claimEditLock(editingIds.current, previous.id)) {
+      return;
+    }
+    try {
+      if (import.meta.env.DEV && previewRef.current) {
+        dispatch(messagePatched({
+          ...previous,
+          text: cleaned,
+          edited: true,
+        }));
+        setEditing(null);
+        return;
+      }
       dispatch(messagePatched({
         ...previous,
         text: cleaned,
         edited: true,
       }));
-      setEditing(null);
-      return;
-    }
-    dispatch(messagePatched({
-      ...previous,
-      text: cleaned,
-      edited: true,
-    }));
-    setBusy(true);
-    setError('');
-    try {
-      const saved = await take(
-        dispatch(
-          bridgeApi.endpoints.editMessage.initiate({
-            chatId: openId,
-            messageId: previous.id,
-            text: cleaned,
-          }),
-        ),
-      );
-      dispatch(messagePatched(saved));
-      setEditing(null);
-      haptic('success');
-    } catch (reason) {
-      dispatch(messagePatched(previous));
-      setError(gateText(reason));
+      setBusy(true);
+      setError('');
+      try {
+        const saved = await take(
+          dispatch(
+            bridgeApi.endpoints.editMessage.initiate({
+              chatId: openId,
+              messageId: previous.id,
+              text: cleaned,
+            }),
+          ),
+        );
+        dispatch(messagePatched(saved));
+        setEditing(null);
+        haptic('success');
+      } catch (reason) {
+        dispatch(messagePatched(previous));
+        setError(gateText(reason));
+      } finally {
+        setBusy(false);
+      }
     } finally {
-      setBusy(false);
+      editingIds.current.delete(previous.id);
     }
   };
 
@@ -460,6 +472,7 @@ export const App = () => {
    * Удаляет своё сообщение. Пузырь пропадает сразу и возвращается при ошибке.
    *
    * @param forMe - true — только у себя.
+   * @returns Пусто, когда удаление закончилось или его не стали слать.
    */
   const confirmDelete = async (forMe: boolean): Promise<void> => {
     if (openId === null || openId === undefined || deleting === null) {

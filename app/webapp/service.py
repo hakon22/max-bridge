@@ -26,6 +26,10 @@ from app.max_runtime.max_resilience import (
     run_idempotent_max_read,
     wait_max_session_before_send,
 )
+from app.max_runtime.message_edit import (
+    EditAttachmentsUnsupported,
+    edit_message_keeping_attachments,
+)
 from app.max_runtime.reply_wire import fallback_quote, send_message_keeping_text
 from app.media_cache import MediaCache, read_prefix
 from app.phone import normalize_phone
@@ -480,11 +484,16 @@ class MiniAppService:
                 raise WebAppError(400, "edit_not_allowed")
             if not await wait_max_session_before_send(run.client):
                 raise WebAppError(502, "edit_failed")
-            editor = getattr(run.client, "edit_message", None)
-            if editor is None:
-                raise WebAppError(502, "edit_failed")
             try:
-                edited = await editor(chat_id, message_id, text=cleaned)
+                edited = await edit_message_keeping_attachments(
+                    run.client,
+                    chat_id,
+                    message_id,
+                    cleaned,
+                    current,
+                )
+            except EditAttachmentsUnsupported as error:
+                raise WebAppError(400, "edit_not_allowed") from error
             except Exception as error:
                 log.error(self._tag, "правка не ушла в MAX", f"chat={chat_id}", error)
                 raise WebAppError(502, "edit_failed") from error

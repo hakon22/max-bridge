@@ -166,10 +166,15 @@ async def test_topic_edit_is_pushed_to_the_open_chat(
     edited = _message(41, "тт", sender=7, moment=_MOMENT)
     client = _client()
 
+    async def get_message(chat_id, message_id):
+        del chat_id
+        return _message(message_id, "т", sender=7, moment=_MOMENT)
+
     async def edit_message(chat_id, message_id, text=None):
         del chat_id, message_id, text
         return edited
 
+    client.get_message = get_message
     client.edit_message = edit_message
     hub = _Hub()
     service, bridge, links, _bot, _run = _desk(client, tmp_path, hub)
