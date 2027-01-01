@@ -1,5 +1,6 @@
 import type { ForwardAvatarKindEnum } from '@/ForwardAvatarKindEnum';
 import type { LoginStepEnum } from '@/LoginStepEnum';
+import type { MessageSendStateEnum } from '@/MessageSendStateEnum';
 
 /** Статус привязки и шаг входа MAX. */
 export interface LinkStatusInterface {
@@ -124,6 +125,8 @@ export interface ChatMessageInterface {
   attachments: AttachmentInterface[];
   keyboard?: KeyButtonInterface[][];
   reactions: MessageReactionsInterface;
+  /** Пока нет серверного id: часы ожидания или ошибка с повтором. */
+  sendState?: MessageSendStateEnum;
 }
 
 /** Контакт MAX для нового чата. */

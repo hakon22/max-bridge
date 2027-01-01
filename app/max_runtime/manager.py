@@ -223,6 +223,20 @@ class MaxManager:
             return None
         return run
 
+    def run_for_send(self, telegram_id: int) -> AccountRun | None:
+        """Прогон для отправки: сессия может ещё переподключаться.
+
+        Args:
+            telegram_id: Telegram ID.
+
+        Returns:
+            Прогон или None, если клиента нет или его останавливают.
+        """
+        run = self._find(telegram_id)
+        if run is None or run.stopping:
+            return None
+        return run
+
     def run_for_account(self, account_id: int) -> AccountRun | None:
         """Живой клиент этого аккаунта MAX.
 
@@ -427,6 +441,20 @@ class MaxManager:
         """
         run = self._runs.get(account_id)
         if run is None or not run.alive:
+            return None
+        return run
+
+    def account_run_for_send(self, account_id: int) -> AccountRun | None:
+        """Прогон аккаунта для отправки, даже пока сокет поднимается.
+
+        Args:
+            account_id: max_account.id.
+
+        Returns:
+            Прогон или None, если клиента нет или его останавливают.
+        """
+        run = self._runs.get(account_id)
+        if run is None or run.stopping:
             return None
         return run
 

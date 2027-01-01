@@ -8,6 +8,7 @@ import {
   fillReply,
   isDoubleTap,
   quoteFrom,
+  replyAfterSuccessfulRetry,
   replyAuthor,
   snippetOf,
   SWIPE_MAX_PX,
@@ -83,6 +84,16 @@ test('startapp открывает чат по строковому id', () => {
   assert.equal(chatIdFromStartParam('chats'), null);
   assert.equal(chatIdFromStartParam('chat_'), null);
   assert.equal(chatIdFromStartParam(''), null);
+});
+
+test('успешный повтор снимает ту же полосу ответа и не трогает новую', () => {
+  const same = { id: '4' };
+  const next = { id: '9' };
+  assert.equal(replyAfterSuccessfulRetry(same, '4'), null);
+  assert.equal(replyAfterSuccessfulRetry(next, '4'), next);
+  assert.equal(replyAfterSuccessfulRetry(null, '4'), null);
+  assert.equal(replyAfterSuccessfulRetry(next, null), next);
+  assert.equal(replyAfterSuccessfulRetry(null, null), null);
 });
 
 test('повтор сокета дописывает цитату и не затирает уже показанную', () => {

@@ -8,6 +8,7 @@ import {
   messageAccepted,
   messageDropped,
   messageReconciled,
+  messageSendState,
   pageArrived,
   projectChats,
   socketReceived,
@@ -208,6 +209,37 @@ test('неудачная отправка не подменяет новое п�
   state = deskReducer(state, messageDropped({ messageId: 'pending:1' }));
   assert.equal(projectChats(state)[0]?.preview, 'Вы: п');
   assert.equal(projectChats(state)[0]?.time, 1_000);
+});
+
+test('сбой отправки оставляет пузырь с ошибкой и превью', () => {
+  let state = loaded();
+  state = deskReducer(
+    state,
+    pageArrived({
+      chatId: '9',
+      messages: [message('1', 'п', 1_000, true)],
+      hasMore: false,
+    }),
+  );
+  const pending = {
+    ...message('pending:1', 'у', 2_000, true),
+    sendState: 'PENDING',
+  };
+  state = deskReducer(state, messageAccepted(pending));
+  state = deskReducer(
+    state,
+    messageSendState({
+      messageId: 'pending:1',
+      sendState: 'FAILED',
+    }),
+  );
+  const items = threadOf(state, '9')?.items ?? [];
+  assert.deepEqual(
+    items.map(item => item.text),
+    ['п', 'у'],
+  );
+  assert.equal(items[1]?.sendState, 'FAILED');
+  assert.equal(projectChats(state)[0]?.preview, 'Вы: у');
 });
 
 test('удаление последнего сообщения возвращает превью к предыдущему', () => {
