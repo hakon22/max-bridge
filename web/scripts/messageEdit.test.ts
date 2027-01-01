@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { canDeleteOwnMessage, canEditOwnMessage, claimEditLock } from '../src/messageEdit.ts';
+import {
+  canDeleteOwnMessage,
+  canEditOwnMessage,
+  claimEditLock,
+  keepComposerFocus,
+} from '../src/messageEdit.ts';
 
 import type { ChatMessageInterface } from '../src/types.ts';
 
@@ -84,4 +89,21 @@ test('повторный клик по сохранению правки не з
   assert.equal(claimEditLock(locks, '41'), false);
   locks.delete('41');
   assert.equal(claimEditLock(locks, '41'), true);
+});
+
+test('касание галочки правки не снимает фокус с поля', () => {
+  let prevented = false;
+  keepComposerFocus({
+    preventDefault: () => {
+      prevented = true;
+    },
+  }, true);
+  assert.equal(prevented, true);
+  prevented = false;
+  keepComposerFocus({
+    preventDefault: () => {
+      prevented = true;
+    },
+  }, false);
+  assert.equal(prevented, false);
 });

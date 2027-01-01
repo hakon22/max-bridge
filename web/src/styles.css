@@ -1985,6 +1985,7 @@ body.voice-hold .thread-body {
   background: #c0392b;
   color: white;
   text-align: center;
+  z-index: 30;
 }
 
 .media-pending {

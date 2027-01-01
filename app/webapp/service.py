@@ -30,6 +30,7 @@ from app.max_runtime.message_edit import message_has_attachments
 from app.max_runtime.reply_wire import fallback_quote, send_message_keeping_text
 from app.media_cache import MediaCache, read_prefix
 from app.phone import normalize_phone
+from app.titles import SAVED_CHAT_ID
 from app.voice import looks_like_ogg
 from app.webapp.auth import account_is_linked
 from app.webapp.cache import cached_download, sniff_media_type
@@ -561,6 +562,11 @@ class MiniAppService:
             if edited is None or getattr(edited, "id", None) is None:
                 raise WebAppError(502, "edit_failed")
             self._prepare_sent(run.client, edited, chat_id)
+            if getattr(edited, "chat_id", None) is None:
+                try:
+                    edited.chat_id = chat_id
+                except Exception:
+                    pass
             await self._publish_topic_edit(run, edited)
             await self._keep_sent(run, edited, "webapp_edit", "edit")
             chat = _find_chat(run.client, chat_id)
@@ -630,26 +636,70 @@ class MiniAppService:
             WebAppError: Нет сообщения или оно чужое.
         """
         getter = getattr(client, "get_message", None)
-        if getter is None:
+        current = None
+        if getter is not None:
+            try:
+                current = await run_idempotent_max_read(
+                    client,
+                    lambda: getter(chat_id, message_id),
+                )
+            except Exception as error:
+                log.warning(self._tag, "сообщение для правки не прочиталось", error)
+                if chat_id != SAVED_CHAT_ID:
+                    raise WebAppError(502, failed) from error
+        elif chat_id != SAVED_CHAT_ID:
             raise WebAppError(502, failed)
-        try:
-            current = await run_idempotent_max_read(
-                client,
-                lambda: getter(chat_id, message_id),
-            )
-        except Exception as error:
-            log.warning(self._tag, "сообщение для правки не прочиталось", error)
-            raise WebAppError(502, failed) from error
+        if current is None and chat_id == SAVED_CHAT_ID:
+            current = await self._saved_message(client, message_id)
         if current is None:
             raise WebAppError(404, "missing")
         found_chat = as_int(getattr(current, "chat_id", None))
-        if found_chat is not None and found_chat != chat_id:
-            raise WebAppError(404, "missing")
         me = _own_id(client)
+        if found_chat is not None and found_chat != chat_id:
+            saved_alias = chat_id == SAVED_CHAT_ID and me is not None and found_chat == me
+            if not saved_alias:
+                raise WebAppError(404, "missing")
         sender = as_int(getattr(current, "sender", None))
+        if sender is None and chat_id == SAVED_CHAT_ID and me is not None:
+            sender = me
         if me is None or sender != me:
             raise WebAppError(403, "not_own")
+        if getattr(current, "chat_id", None) is None:
+            try:
+                current.chat_id = chat_id
+            except Exception:
+                pass
         return current
+
+    async def _saved_message(self, client: object, message_id: int) -> object | None:
+        """Ищет сообщение «Избранного», если MSG_GET с chat_id 0 его не отдал.
+
+        Args:
+            client: Клиент MAX.
+            message_id: Сообщение.
+
+        Returns:
+            Сообщение или None.
+        """
+        fetch = getattr(client, "fetch_history", None)
+        if fetch is None:
+            return None
+        try:
+            page = await run_idempotent_max_read(
+                client,
+                lambda: fetch(
+                    SAVED_CHAT_ID,
+                    backward=HISTORY_UI_PAGE_SIZE,
+                    from_time=None,
+                ),
+            )
+        except Exception as error:
+            log.warning(self._tag, "история Избранного для правки не прочиталась", error)
+            return None
+        for message in list(page or []):
+            if as_int(getattr(message, "id", None)) == message_id:
+                return message
+        return None
 
     async def _publish_topic_edit(self, run: object, message: object) -> None:
         """Правит копию в теме. Сбой темы не отменяет уже принятую правку MAX.

@@ -313,3 +313,56 @@ async def test_topic_caption_edit_refuses_photo_once(tmp_path) -> None:
     assert notices[0]["chat_id"] == -100
     assert notices[0]["message_thread_id"] == 17
     assert notices[0]["reply_parameters"].message_id == 900
+
+
+async def test_saved_chat_edit_uses_chat_id_zero(tmp_path) -> None:
+    current = _message(41, "Тест", sender=7)
+    current.chat_id = 0
+    edited = _message(41, "Тест2", sender=7)
+    edited.chat_id = 0
+    client, calls = _own_client(current, edited)
+    service, _run = _service(client, tmp_path)
+    body = await service.edit(5, 0, 41, "Тест2")
+    assert calls["get"] == 1
+    assert calls["edit"] == [(0, 41, "Тест2")]
+    assert body["text"] == "Тест2"
+    assert body["chatId"] == "0"
+
+
+async def test_saved_chat_edit_accepts_own_id_as_chat_alias(tmp_path) -> None:
+    current = _message(41, "Тест", sender=7)
+    current.chat_id = 7
+    edited = _message(41, "Тест2", sender=7)
+    edited.chat_id = 0
+    client, calls = _own_client(current, edited)
+    service, _run = _service(client, tmp_path)
+    body = await service.edit(5, 0, 41, "Тест2")
+    assert calls["edit"] == [(0, 41, "Тест2")]
+    assert body["edited"] is True
+
+
+async def test_saved_chat_edit_falls_back_to_history_when_get_misses(tmp_path) -> None:
+    current = _message(41, "Тест", sender=None)
+    current.chat_id = 0
+    edited = _message(41, "Тест2", sender=7)
+    edited.chat_id = None
+    client, calls = _own_client(current, edited)
+
+    async def get_message(chat_id, message_id):
+        del chat_id, message_id
+        calls["get"] += 1
+        return None
+
+    async def fetch_history(chat_id, backward=40, from_time=None):
+        del backward, from_time
+        calls.setdefault("history", []).append(chat_id)
+        return [current]
+
+    client.get_message = get_message
+    client.fetch_history = fetch_history
+    service, _run = _service(client, tmp_path)
+    body = await service.edit(5, 0, 41, "Тест2")
+    assert calls["history"] == [0]
+    assert calls["edit"] == [(0, 41, "Тест2")]
+    assert body["chatId"] == "0"
+    assert body["text"] == "Тест2"

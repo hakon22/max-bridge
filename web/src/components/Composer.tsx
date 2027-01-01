@@ -23,6 +23,7 @@ import {
 import { warmAudio } from '@/audio';
 import { durationLabel } from '@/format';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
+import { keepComposerFocus } from '@/messageEdit';
 import { replyAuthor, snippetOf } from '@/replyGesture';
 import { haptic, holdVerticalSwipes, setClosingConfirmation } from '@/telegram';
 import { interruptedGesture, logGesture } from '@/voiceLog';
@@ -507,9 +508,16 @@ export const Composer = ({
                 className="reply-close"
                 aria-label="отменить правку"
                 onMouseDown={event => {
-                  if (document.activeElement === sender.current?.inputElement) {
-                    event.preventDefault();
-                  }
+                  keepComposerFocus(
+                    event,
+                    document.activeElement === sender.current?.inputElement,
+                  );
+                }}
+                onPointerDown={event => {
+                  keepComposerFocus(
+                    event,
+                    document.activeElement === sender.current?.inputElement,
+                  );
                 }}
                 onClick={onCancelEdit}
               >
@@ -637,6 +645,18 @@ export const Composer = ({
                   aria-label="сохранить"
                   icon={<CheckOutlined />}
                   disabled={!text.trim() || busy}
+                  onMouseDown={event => {
+                    keepComposerFocus(
+                      event,
+                      document.activeElement === sender.current?.inputElement,
+                    );
+                  }}
+                  onPointerDown={event => {
+                    keepComposerFocus(
+                      event,
+                      document.activeElement === sender.current?.inputElement,
+                    );
+                  }}
                   onClick={submit}
                 />
               )

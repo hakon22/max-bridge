@@ -452,14 +452,17 @@ export const App = () => {
    */
   const saveEdit = async (text: string): Promise<void> => {
     if (openId === null || openId === undefined || editing === null) {
+      setError('Не удалось изменить сообщение.');
       return;
     }
     const previous = editing;
     const cleaned = text.trim();
     if (!cleaned) {
+      setError('Пустой текст сохранить нельзя.');
       return;
     }
     if (!claimEditLock(editingIds.current, previous.id)) {
+      setError('Правка уже сохраняется.');
       return;
     }
     try {

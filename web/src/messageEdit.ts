@@ -52,3 +52,21 @@ export const claimEditLock = (locks: Set<string>, messageId: string): boolean =>
   locks.add(messageId);
   return true;
 };
+
+/**
+ * Не даёт полю ввода потерять фокус до клика по кнопке правки.
+ *
+ * В WebView Telegram на iOS blur сначала закрывает клавиатуру и сдвигает
+ * кнопку: click тогда не приходит, и галочка молчит.
+ *
+ * @param event - Касание или нажатие мыши.
+ * @param fieldFocused - Поле ввода сейчас в фокусе.
+ */
+export const keepComposerFocus = (
+  event: { preventDefault: () => void; },
+  fieldFocused: boolean,
+): void => {
+  if (fieldFocused) {
+    event.preventDefault();
+  }
+};
