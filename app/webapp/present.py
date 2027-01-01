@@ -112,6 +112,10 @@ def attachment_label(attach: object) -> str:
         title = getattr(attach, "title", None) or getattr(attach, "url", None)
         if isinstance(title, str) and title.strip():
             return title.strip()
+    if kind == "poll":
+        title = getattr(attach, "title", None)
+        if isinstance(title, str) and title.strip():
+            return title.strip()
     return _KIND_LABEL.get(kind, "Вложение")
 
 
@@ -449,7 +453,17 @@ def _message_content(
         if kind == "control":
             continue
         if kind in {"contact", "share", "poll", "call"}:
-            notes.append(attachment_label(attach))
+            visual.append(
+                {
+                    "kind": kind,
+                    "path": None,
+                    "name": attachment_label(attach),
+                    "width": None,
+                    "height": None,
+                    "durationMs": None,
+                    "lottie": False,
+                }
+            )
             continue
         if kind not in _MEDIA_KINDS:
             continue

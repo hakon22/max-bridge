@@ -40,6 +40,35 @@ test('пересылка с фото даёт «Переслано: Фото»',
   assert.equal(chatRowPreview(message), 'Переслано: Фото');
 });
 
+test('без текста превью берёт имя опроса, иначе общее слово', () => {
+  const named = {
+    ...base(),
+    attachments: [{
+      kind: 'poll',
+      path: null,
+      name: 'Когда встреча?',
+      width: null,
+      height: null,
+      durationMs: null,
+      lottie: false,
+    }],
+  };
+  const bare = {
+    ...base(),
+    attachments: [{
+      kind: 'poll',
+      path: null,
+      name: null,
+      width: null,
+      height: null,
+      durationMs: null,
+      lottie: false,
+    }],
+  };
+  assert.equal(chatRowPreview(named), 'Когда встреча?');
+  assert.equal(chatRowPreview(bare), 'Опрос');
+});
+
 test('пересылка с текстом обрезается с префиксом', () => {
   const message = {
     ...base(),

@@ -1,5 +1,6 @@
 import {
   AudioOutlined,
+  CheckOutlined,
   CloseOutlined,
   DeleteOutlined,
   PaperClipOutlined,
@@ -55,15 +56,19 @@ const emojiCategories = [
 /** Поле ввода: текст, эмодзи, одна скрепка и голосовые. */
 export const Composer = ({
   reply,
+  editing,
   busy,
   onCancelReply,
+  onCancelEdit,
   onSend,
   bindFocus,
   jumpControl,
 }: {
   reply: ChatMessageInterface | null;
+  editing: ChatMessageInterface | null;
   busy: boolean;
   onCancelReply: () => void;
+  onCancelEdit: () => void;
   bindFocus?: (focus: () => void) => void;
   jumpControl: ReactNode;
   onSend: (
@@ -77,6 +82,8 @@ export const Composer = ({
   const [emoji, setEmoji] = useState(false);
   const [notice, setNotice] = useState('');
   const [lastReply, setLastReply] = useState(reply);
+  const [lastEdit, setLastEdit] = useState(editing);
+  const wasEditing = useRef(false);
   const voice = useVoiceRecorder();
   const [locked, setLocked] = useState(false);
   const [finger, setFinger] = useState(false);
@@ -90,6 +97,9 @@ export const Composer = ({
   if (reply && reply !== lastReply) {
     setLastReply(reply);
   }
+  if (editing && editing !== lastEdit) {
+    setLastEdit(editing);
+  }
 
   useEffect(() => {
     if (reply || !lastReply) {
@@ -99,6 +109,29 @@ export const Composer = ({
     const timeout = window.setTimeout(() => setLastReply(null), REPLY_EXIT_MS);
     return () => window.clearTimeout(timeout);
   }, [reply, lastReply]);
+
+  useEffect(() => {
+    if (editing || !lastEdit) {
+      return;
+    }
+    const timeout = window.setTimeout(() => setLastEdit(null), REPLY_EXIT_MS);
+    return () => window.clearTimeout(timeout);
+  }, [editing, lastEdit]);
+
+  useEffect(() => {
+    if (editing) {
+      wasEditing.current = true;
+      setText(editing.text);
+      setFiles([]);
+      setEmoji(false);
+      return;
+    }
+    if (!wasEditing.current) {
+      return;
+    }
+    wasEditing.current = false;
+    setText('');
+  }, [editing]);
 
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
 
@@ -425,6 +458,14 @@ export const Composer = ({
     const picked = files.flatMap(item =>
       item.originFileObj ? [item.originFileObj] : [],
     );
+    if (editing) {
+      if (busy || !trimmed) {
+        return;
+      }
+      haptic('light');
+      onSend(trimmed, [], null);
+      return;
+    }
     if (!trimmed && picked.length === 0) {
       return;
     }
@@ -436,22 +477,66 @@ export const Composer = ({
   };
 
   const ready =
-    Boolean(text.trim()) || files.some(item => item.originFileObj);
+    Boolean(text.trim()) || (!editing && files.some(item => item.originFileObj));
   const visibleReply = reply ?? lastReply;
+  const visibleEdit = editing ?? lastEdit;
 
   return (
     <footer ref={root} className="composer">
       {jumpControl}
-      <div className="reply-preview" data-open={Boolean(reply)} inert={!reply}>
+      <div
+        className="reply-preview"
+        data-open={Boolean(editing)}
+        inert={!editing}
+      >
         <div className="reply-clip">
-          {visibleReply ? (
+          {visibleEdit ? (
+            <div className="reply-bar">
+              <span className="reply-copy">
+                <span className="reply-author">Редактирование</span>
+                <span className="reply-snippet">
+                  {snippetOf(
+                    visibleEdit.text,
+                    visibleEdit.attachments[0]?.kind ?? null,
+                    visibleEdit.attachments[0]?.name ?? null,
+                  )}
+                </span>
+              </span>
+              <button
+                type="button"
+                className="reply-close"
+                aria-label="отменить правку"
+                onMouseDown={event => {
+                  if (document.activeElement === sender.current?.inputElement) {
+                    event.preventDefault();
+                  }
+                }}
+                onClick={onCancelEdit}
+              >
+                <CloseOutlined />
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+      <div
+        className="reply-preview"
+        data-open={Boolean(reply) && !editing}
+        inert={!reply || Boolean(editing)}
+      >
+        <div className="reply-clip">
+          {visibleReply && !editing ? (
             <div className="reply-bar">
               <span className="reply-copy">
                 <span className="reply-author">
                   {replyAuthor(visibleReply.own, visibleReply.senderName)}
                 </span>
                 <span className="reply-snippet">
-                  {snippetOf(visibleReply.text, visibleReply.attachments[0]?.kind ?? null)}
+                  {snippetOf(
+                    visibleReply.text,
+                    visibleReply.attachments[0]?.kind ?? null,
+                    visibleReply.attachments[0]?.name ?? null,
+                  )}
                 </span>
               </span>
               <button
@@ -521,17 +606,19 @@ export const Composer = ({
         }
         prefix={
           <span className="composer-tools">
-            <Button
-              type="text"
-              aria-label="Вложение"
-              icon={<PaperClipOutlined />}
-              onClick={() =>
-                attach.current?.select({
-                  accept: 'image/*,video/*,*/*',
-                  multiple: true,
-                })
-              }
-            />
+            {editing ? null : (
+              <Button
+                type="text"
+                aria-label="Вложение"
+                icon={<PaperClipOutlined />}
+                onClick={() =>
+                  attach.current?.select({
+                    accept: 'image/*,video/*,*/*',
+                    multiple: true,
+                  })
+                }
+              />
+            )}
             <Button
               type="text"
               aria-label="эмодзи"
@@ -542,19 +629,30 @@ export const Composer = ({
           </span>
         }
         suffix={
-          ready
-            ? undefined
-            : () => (
+          editing
+            ? () => (
                 <Button
-                  ref={bindMic}
-                  type="text"
-                  className="mic"
-                  aria-label="голосовое"
-                  icon={<AudioOutlined />}
-                  onPointerDown={pressMic}
-                  onContextMenu={event => event.preventDefault()}
+                  type="primary"
+                  shape="circle"
+                  aria-label="сохранить"
+                  icon={<CheckOutlined />}
+                  disabled={!text.trim() || busy}
+                  onClick={submit}
                 />
               )
+            : ready
+              ? undefined
+              : () => (
+                  <Button
+                    ref={bindMic}
+                    type="text"
+                    className="mic"
+                    aria-label="голосовое"
+                    icon={<AudioOutlined />}
+                    onPointerDown={pressMic}
+                    onContextMenu={event => event.preventDefault()}
+                  />
+                )
         }
       />
       {emoji ? (

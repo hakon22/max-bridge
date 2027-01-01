@@ -7,6 +7,7 @@ import {
   deskReducer,
   messageAccepted,
   messageDropped,
+  messagePatched,
   messageReconciled,
   messageSendState,
   pageArrived,
@@ -240,6 +241,22 @@ test('сбой отправки оставляет пузырь с ошибко�
   );
   assert.equal(items[1]?.sendState, 'FAILED');
   assert.equal(projectChats(state)[0]?.preview, 'Вы: у');
+});
+
+test('правка меняет текст и откатывается к прежнему', () => {
+  let state = loaded();
+  const original = message('2', 'было', 2_000, true);
+  state = deskReducer(state, messageAccepted(original));
+  state = deskReducer(
+    state,
+    messagePatched({ ...original, text: 'стало', edited: true }),
+  );
+  assert.equal(threadOf(state, '9')?.items[0]?.text, 'стало');
+  assert.equal(threadOf(state, '9')?.items[0]?.edited, true);
+  assert.equal(projectChats(state)[0]?.preview, 'Вы: стало');
+  state = deskReducer(state, messagePatched(original));
+  assert.equal(threadOf(state, '9')?.items[0]?.text, 'было');
+  assert.equal(threadOf(state, '9')?.items[0]?.edited, false);
 });
 
 test('удаление последнего сообщения возвращает превью к предыдущему', () => {

@@ -78,6 +78,17 @@ test('цитата берёт текст, а без текста — вид вл
   });
 });
 
+test('цитата без текста берёт имя опроса или контакта', () => {
+  assert.equal(snippetOf('', 'poll', 'Когда встреча?'), 'Когда встреча?');
+  assert.equal(snippetOf('', 'poll', null), 'Опрос');
+  assert.equal(snippetOf('', 'contact', 'Контакт: Анна'), 'Контакт: Анна');
+  assert.deepEqual(quoteFrom('4', '', false, 'Анна', 'poll', 'Когда встреча?'), {
+    messageId: '4',
+    text: 'Когда встреча?',
+    senderName: 'Анна',
+  });
+});
+
 test('startapp открывает чат по строковому id', () => {
   const snow = '117729962288508103';
   assert.equal(chatIdFromStartParam(`chat_${snow}`), snow);

@@ -260,6 +260,25 @@ const applyMessageReconciled = (
 };
 
 /**
+ * Кладёт новую версию уже лежащего сообщения: правка или откат.
+ *
+ * @param state - Стол.
+ * @param action - Сообщение с тем же id.
+ */
+const applyMessagePatched = (
+  state: DeskStateInterface,
+  action: PayloadAction<ChatMessageInterface>,
+): void => {
+  const message = action.payload;
+  const chatId = message.chatId;
+  if (chatId === null || chatId === undefined) {
+    return;
+  }
+  messagesAdapter.upsertOne(state.messages, normalizeMessage(message));
+  syncPreview(state, chatId, true);
+};
+
+/**
  * Убирает заготовку, если отправка не удалась.
  *
  * @param state - Стол.
@@ -415,6 +434,7 @@ const deskSlice = createSlice({
     pageFailed: applyPageFailed,
     messageAccepted: applyMessageAccepted,
     messageReconciled: applyMessageReconciled,
+    messagePatched: applyMessagePatched,
     messageDropped: applyMessageDropped,
     messageSendState: applyMessageSendState,
     messageReactionsPatched: applyMessageReactionsPatched,
@@ -434,6 +454,7 @@ export const {
   pageFailed,
   messageAccepted,
   messageReconciled,
+  messagePatched,
   messageDropped,
   messageSendState,
   messageReactionsPatched,

@@ -7,6 +7,10 @@ const mediaLabels: Record<string, string> = {
   voice: 'Голосовое',
   audio: 'Аудио',
   sticker: 'Стикер',
+  poll: 'Опрос',
+  contact: 'Контакт',
+  share: 'Ссылка',
+  call: 'Звонок',
 };
 
 /**
@@ -23,7 +27,12 @@ const forwardSnippet = (block: ForwardBlockInterface | null): string => {
   if (text) {
     return text;
   }
-  const kind = block.attachments[0]?.kind;
+  const attach = block.attachments[0];
+  const named = attach?.name?.replace(/\s+/g, ' ').trim() ?? '';
+  if (named) {
+    return named;
+  }
+  const kind = attach?.kind;
   if (kind && mediaLabels[kind]) {
     return mediaLabels[kind];
   }
@@ -46,8 +55,10 @@ export const chatRowPreview = (message: ChatMessageInterface): string => {
     body = inner ? `Переслано: ${inner}` : 'Переслано';
   } else {
     const text = message.text.replace(/\s+/g, ' ').trim();
-    const kind = message.attachments[0]?.kind;
-    body = text || (kind && mediaLabels[kind] ? mediaLabels[kind] : '');
+    const attach = message.attachments[0];
+    const named = attach?.name?.replace(/\s+/g, ' ').trim() ?? '';
+    const kind = attach?.kind;
+    body = text || named || (kind && mediaLabels[kind] ? mediaLabels[kind] : '');
   }
   if (!body) {
     return '';

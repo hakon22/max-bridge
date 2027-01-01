@@ -327,6 +327,8 @@ export const MessageList = ({
   allowedReactions,
   onLoadOlder,
   onReply,
+  onEdit,
+  onDelete,
   onPickReaction,
   onOpenMedia,
   onRetry,
@@ -341,6 +343,8 @@ export const MessageList = ({
   allowedReactions: string[];
   onLoadOlder: () => void;
   onReply: (message: ChatMessageInterface) => void;
+  onEdit: (message: ChatMessageInterface) => void;
+  onDelete: (message: ChatMessageInterface) => void;
   onPickReaction: (message: ChatMessageInterface, emoji: string) => void;
   onOpenMedia: (
     message: ChatMessageInterface,
@@ -556,6 +560,13 @@ export const MessageList = ({
           onReply={() => {
             onReplyRef.current(menu.message);
             jumpDownRef.current();
+          }}
+          onEdit={() => {
+            onEdit(menu.message);
+            jumpDownRef.current();
+          }}
+          onDelete={() => {
+            onDelete(menu.message);
           }}
           onClose={() => setMenu(null)}
         />
@@ -1128,6 +1139,22 @@ const AttachmentView = ({
   onOpen: () => void;
 }) => {
   if (!attachment.path) {
+    if (
+      attachment.kind === 'poll' ||
+      attachment.kind === 'contact' ||
+      attachment.kind === 'share' ||
+      attachment.kind === 'call'
+    ) {
+      const fallback =
+        attachment.kind === 'poll'
+          ? 'Опрос'
+          : attachment.kind === 'contact'
+            ? 'Контакт'
+            : attachment.kind === 'share'
+              ? 'Ссылка'
+              : 'Звонок';
+      return <span className="file">{attachment.name || fallback}</span>;
+    }
     return null;
   }
   if (attachment.kind === 'file') {

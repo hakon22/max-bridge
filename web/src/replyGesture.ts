@@ -32,6 +32,10 @@ const mediaLabels: Record<string, string> = {
   voice: 'Голосовое',
   audio: 'Аудио',
   sticker: 'Стикер',
+  poll: 'Опрос',
+  contact: 'Контакт',
+  share: 'Ссылка',
+  call: 'Звонок',
 };
 
 /**
@@ -103,17 +107,32 @@ export const isDoubleTap = (
 /**
  * Текст цитаты или подпись вида вложения.
  *
+ * Без текста берёт имя вложения: вопрос опроса, имя контакта, название файла.
+ * Общее слово вроде «Опрос» остаётся, только если имени нет.
+ *
  * @param text - Текст сообщения.
  * @param kind - kind первого вложения или null.
+ * @param name - Имя первого вложения или null.
  * @returns Короткая строка.
  */
-export const snippetOf = (text: string, kind: string | null): string => {
+export const snippetOf = (
+  text: string,
+  kind: string | null,
+  name?: string | null,
+): string => {
   const cleaned = text.replace(/\s+/g, ' ').trim();
   if (cleaned) {
     if (cleaned.length > 80) {
       return `${cleaned.slice(0, 80)}…`;
     }
     return cleaned;
+  }
+  const named = (name ?? '').replace(/\s+/g, ' ').trim();
+  if (named) {
+    if (named.length > 80) {
+      return `${named.slice(0, 80)}…`;
+    }
+    return named;
   }
   if (kind && mediaLabels[kind]) {
     return mediaLabels[kind];
@@ -149,6 +168,7 @@ export const replyAuthor = (
  * @param own - Оно наше.
  * @param senderName - Имя автора.
  * @param kind - Вид вложения или null.
+ * @param name - Имя вложения или null.
  * @returns Цитата ленты.
  */
 export const quoteFrom = (
@@ -157,9 +177,10 @@ export const quoteFrom = (
   own: boolean,
   senderName: string | null,
   kind: string | null,
+  name?: string | null,
 ): QuoteInterface => ({
   messageId: id,
-  text: snippetOf(text, kind),
+  text: snippetOf(text, kind, name),
   senderName: replyAuthor(own, senderName),
 });
 

@@ -766,6 +766,47 @@ button {
   border-top: 1px solid var(--line);
 }
 
+.msg-menu-actions .msg-menu-danger,
+.delete-sheet-danger {
+  color: #c0392b;
+}
+
+.delete-sheet-root {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+.delete-sheet {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: calc(8px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--secondary);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+}
+
+.delete-sheet p {
+  margin: 0;
+  padding: 14px 16px 8px;
+  color: var(--muted, var(--text));
+  font-size: 13px;
+}
+
+.delete-sheet button {
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  text-align: center;
+  padding: 14px;
+  font-size: 16px;
+}
+
 .bubble-footer {
   display: flex;
   flex-wrap: wrap;

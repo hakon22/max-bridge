@@ -4,10 +4,12 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 
 import { ApiError, api, gateText, setInitData, toApiError } from '@/api';
 import { flushClientLog } from '@/clientLog';
+import { DeleteConfirm } from '@/components/DeleteConfirm';
 import { LoginScreen } from '@/components/LoginScreen';
 import { MediaViewer } from '@/components/MediaViewer';
 import { NewChat } from '@/components/NewChat';
 import { useSocket } from '@/hooks/useSocket';
+import { claimEditLock } from '@/messageEdit';
 import { MessageSendStateEnum } from '@/MessageSendStateEnum';
 import { emptyReactions } from '@/reactions';
 import { quoteFrom, replyAfterSuccessfulRetry } from '@/replyGesture';
@@ -20,6 +22,8 @@ import {
   chatUpserted,
   chatsLoaded,
   messageAccepted,
+  messageDropped,
+  messagePatched,
   messageReconciled,
   messageSendState,
   pageArrived,
@@ -134,6 +138,8 @@ export const App = () => {
   const [query, setQuery] = useState('');
   const [folder, setFolder] = useState('all');
   const [reply, setReply] = useState<ChatMessageInterface | null>(null);
+  const [editing, setEditing] = useState<ChatMessageInterface | null>(null);
+  const [deleting, setDeleting] = useState<ChatMessageInterface | null>(null);
   const [viewer, setViewer] = useState<AttachmentInterface | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [colors, setColors] = useState<TelegramColorsInterface>(() =>
@@ -146,6 +152,7 @@ export const App = () => {
   previewRef.current = preview;
   const sendDrafts = useRef(new Map<string, SendDraftInterface>());
   const sendingIds = useRef(new Set<string>());
+  const editingIds = useRef(new Set<string>());
 
   const loadOlder = useCallback(async (id: string, before: number | null) => {
     if (import.meta.env.DEV && previewRef.current) {
@@ -357,6 +364,8 @@ export const App = () => {
     }
     dispatch(chatClosed());
     setReply(null);
+    setEditing(null);
+    setDeleting(null);
     setDrafting(false);
     setViewer(null);
   }, [phase, dispatch]);
@@ -374,18 +383,135 @@ export const App = () => {
         setDrafting(false);
         return;
       }
+      if (deleting) {
+        setDeleting(null);
+        return;
+      }
+      if (editing) {
+        setEditing(null);
+        return;
+      }
       dispatch(chatClosed());
       setReply(null);
     });
-  }, [dispatch, openId, viewer, drafting, phase]);
+  }, [dispatch, openId, viewer, drafting, phase, deleting, editing]);
 
   /** Открывает чат и забирает свежий хвост, даже если лента уже была на экране. */
   const openChat = async (id: string): Promise<void> => {
     haptic('light');
     dispatch(chatOpened(id));
     setReply(null);
+    setEditing(null);
+    setDeleting(null);
     setError('');
     await loadOlder(id, null);
+  };
+
+  /**
+   * Сохраняет правку: сначала новый текст в ленте, при ошибке возвращает старый.
+   *
+   * Пока PATCH того же сообщения не вернулся, повторное нажатие не шлёт второй кадр.
+   *
+   * @param text - Новый текст из поля ввода.
+   * @returns Пусто, когда правка сохранена или её не стали слать.
+   */
+  const saveEdit = async (text: string): Promise<void> => {
+    if (openId === null || openId === undefined || editing === null) {
+      return;
+    }
+    const previous = editing;
+    const cleaned = text.trim();
+    if (!cleaned) {
+      return;
+    }
+    if (!claimEditLock(editingIds.current, previous.id)) {
+      return;
+    }
+    try {
+      if (import.meta.env.DEV && previewRef.current) {
+        dispatch(messagePatched({
+          ...previous,
+          text: cleaned,
+          edited: true,
+        }));
+        setEditing(null);
+        return;
+      }
+      dispatch(messagePatched({
+        ...previous,
+        text: cleaned,
+        edited: true,
+      }));
+      setBusy(true);
+      setError('');
+      try {
+        const saved = await take(
+          dispatch(
+            bridgeApi.endpoints.editMessage.initiate({
+              chatId: openId,
+              messageId: previous.id,
+              text: cleaned,
+            }),
+          ),
+        );
+        dispatch(messagePatched(saved));
+        setEditing(null);
+        haptic('success');
+      } catch (reason) {
+        dispatch(messagePatched(previous));
+        setError(gateText(reason));
+      } finally {
+        setBusy(false);
+      }
+    } finally {
+      editingIds.current.delete(previous.id);
+    }
+  };
+
+  /**
+   * Удаляет своё сообщение. Пузырь пропадает сразу и возвращается при ошибке.
+   *
+   * @param forMe - true — только у себя.
+   * @returns Пусто, когда удаление закончилось или его не стали слать.
+   */
+  const confirmDelete = async (forMe: boolean): Promise<void> => {
+    if (openId === null || openId === undefined || deleting === null) {
+      return;
+    }
+    const previous = deleting;
+    setDeleting(null);
+    dispatch(messageDropped({ messageId: previous.id }));
+    if (import.meta.env.DEV && previewRef.current) {
+      if (editing?.id === previous.id) {
+        setEditing(null);
+      }
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await take(
+        dispatch(
+          bridgeApi.endpoints.deleteMessage.initiate({
+            chatId: openId,
+            messageId: previous.id,
+            forMe,
+          }),
+        ),
+      );
+      setEditing(current => {
+        if (current !== null && current.id === previous.id) {
+          return null;
+        }
+        return current;
+      });
+      haptic('success');
+    } catch (reason) {
+      dispatch(messageAccepted(previous));
+      setError(gateText(reason));
+    } finally {
+      setBusy(false);
+    }
   };
 
   /** Отправляет текст, файлы или голосовое и сразу показывает свой пузырь. */
@@ -546,6 +672,7 @@ export const App = () => {
             chat={openChatRow}
             thread={thread}
             reply={reply}
+            editing={editing}
             busy={busy}
             onLoadOlder={() => {
               const oldest = thread?.items[0];
@@ -556,15 +683,29 @@ export const App = () => {
             }}
             onReply={message => {
               haptic('selection');
+              setEditing(null);
               setReply(message);
             }}
             onCancelReply={() => setReply(null)}
+            onEdit={message => {
+              haptic('selection');
+              setReply(null);
+              setEditing(message);
+            }}
+            onCancelEdit={() => setEditing(null)}
+            onDelete={message => {
+              setDeleting(message);
+            }}
             onOpenMedia={attachment => {
               if (attachment.kind === 'photo' || attachment.kind === 'video') {
                 setViewer(attachment);
               }
             }}
             onSend={(text, files, voice) => {
+              if (editing) {
+                saveEdit(text).catch(() => undefined);
+                return;
+              }
               send(text, files, voice).catch(() => undefined);
             }}
             onRetry={pendingId => {
@@ -579,6 +720,17 @@ export const App = () => {
         ) : null}
         {viewer ? (
           <MediaViewer attachment={viewer} onClose={() => setViewer(null)} />
+        ) : null}
+        {deleting ? (
+          <DeleteConfirm
+            onDeleteAll={() => {
+              confirmDelete(false).catch(() => undefined);
+            }}
+            onDeleteMine={() => {
+              confirmDelete(true).catch(() => undefined);
+            }}
+            onClose={() => setDeleting(null)}
+          />
         ) : null}
         {error ? <p className="toast">{error}</p> : null}
       </main>
@@ -738,6 +890,7 @@ const pendingMessage = (
           reply.own,
           reply.senderName,
           reply.attachments[0] ? reply.attachments[0].kind : null,
+          reply.attachments[0] ? reply.attachments[0].name : null,
         )
       : null,
     forward: null,

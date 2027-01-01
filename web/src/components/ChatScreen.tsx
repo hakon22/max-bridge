@@ -27,10 +27,14 @@ export const ChatScreen = ({
   chat,
   thread,
   reply,
+  editing,
   busy,
   onLoadOlder,
   onReply,
   onCancelReply,
+  onEdit,
+  onCancelEdit,
+  onDelete,
   onOpenMedia,
   onSend,
   onRetry,
@@ -38,10 +42,14 @@ export const ChatScreen = ({
   chat: ChatSummaryInterface;
   thread: ThreadInterface | undefined;
   reply: ChatMessageInterface | null;
+  editing: ChatMessageInterface | null;
   busy: boolean;
   onLoadOlder: () => void;
   onReply: (message: ChatMessageInterface) => void;
   onCancelReply: () => void;
+  onEdit: (message: ChatMessageInterface) => void;
+  onCancelEdit: () => void;
+  onDelete: (message: ChatMessageInterface) => void;
   onOpenMedia: (attachment: AttachmentInterface) => void;
   onSend: (
     text: string,
@@ -209,6 +217,11 @@ export const ChatScreen = ({
               onReply(message);
               focusComposer.current();
             }}
+            onEdit={message => {
+              onEdit(message);
+              focusComposer.current();
+            }}
+            onDelete={onDelete}
             onPickReaction={(message, emoji) => {
               pickReaction(message, emoji).catch(() => undefined);
             }}
@@ -220,9 +233,11 @@ export const ChatScreen = ({
       </div>
       <Composer
         reply={reply}
+        editing={editing}
         busy={busy}
         bindFocus={rememberFocus}
         onCancelReply={onCancelReply}
+        onCancelEdit={onCancelEdit}
         onSend={onSend}
         jumpControl={jumpAway ? (
           <Badge

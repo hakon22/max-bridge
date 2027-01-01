@@ -22,7 +22,11 @@ from app.constants import (
 from app.delivery.bridge import DialogFailure, _find_chat, _own_id, _person_name, _reply_snippet
 from app.logging import log
 from app.max_chats import load_account_chats
-from app.max_runtime.max_resilience import run_idempotent_max_read
+from app.max_runtime.max_resilience import (
+    run_idempotent_max_read,
+    wait_max_session_before_send,
+)
+from app.max_runtime.message_edit import message_has_attachments
 from app.max_runtime.reply_wire import fallback_quote, send_message_keeping_text
 from app.media_cache import MediaCache, read_prefix
 from app.phone import normalize_phone
@@ -438,6 +442,207 @@ class MiniAppService:
         finally:
             for path in paths:
                 self._cache.remove(path)
+
+    async def edit(
+        self,
+        telegram_id: int,
+        chat_id: int,
+        message_id: int,
+        text: str,
+    ) -> dict:
+        """Правит своё текстовое сообщение без вложений. Обрыв после кадра не повторяется.
+
+        Args:
+            telegram_id: Кто правит.
+            chat_id: Чат MAX.
+            message_id: Сообщение.
+            text: Новый текст.
+
+        Returns:
+            Сообщение в том же виде, что и история, с признаком правки.
+
+        Raises:
+            WebAppError: Пустой текст, чужое сообщение или MAX не принял правку.
+        """
+        cleaned = (text or "").strip()
+        if len(cleaned) > 4000:
+            raise WebAppError(400, "text_too_long")
+        if not cleaned:
+            raise WebAppError(400, "empty")
+        run = self._require_send(telegram_id)
+        async with run.lock:
+            current = await self._own_writable(
+                run.client,
+                chat_id,
+                message_id,
+                "edit_failed",
+            )
+            if not str(getattr(current, "text", None) or "").strip():
+                raise WebAppError(400, "edit_not_allowed")
+            if message_has_attachments(current):
+                raise WebAppError(400, "edit_not_allowed")
+            if not await wait_max_session_before_send(run.client):
+                raise WebAppError(502, "edit_failed")
+            editor = getattr(run.client, "edit_message", None)
+            if editor is None:
+                raise WebAppError(502, "edit_failed")
+            try:
+                edited = await editor(chat_id, message_id, text=cleaned)
+            except Exception as error:
+                log.error(self._tag, "правка не ушла в MAX", f"chat={chat_id}", error)
+                raise WebAppError(502, "edit_failed") from error
+            if edited is None or getattr(edited, "id", None) is None:
+                raise WebAppError(502, "edit_failed")
+            self._prepare_sent(run.client, edited, chat_id)
+            await self._publish_topic_edit(run, edited)
+            await self._keep_sent(run, edited, "webapp_edit", "edit")
+            chat = _find_chat(run.client, chat_id)
+            body = present_message(edited, run.client, chat)
+            body["edited"] = True
+            return body
+
+    async def delete(
+        self,
+        telegram_id: int,
+        chat_id: int,
+        message_id: int,
+        for_me: bool,
+    ) -> dict:
+        """Удаляет своё сообщение. ``for_me`` — только у себя, иначе у всех.
+
+        Args:
+            telegram_id: Кто удаляет.
+            chat_id: Чат MAX.
+            message_id: Сообщение.
+            for_me: True — скрыть только у этого аккаунта.
+
+        Returns:
+            ok.
+
+        Raises:
+            WebAppError: Чужое сообщение или MAX не принял удаление.
+        """
+        run = self._require_send(telegram_id)
+        async with run.lock:
+            await self._own_writable(run.client, chat_id, message_id, "delete_failed")
+            if not await wait_max_session_before_send(run.client):
+                raise WebAppError(502, "delete_failed")
+            remover = getattr(run.client, "delete_message", None)
+            if remover is None:
+                raise WebAppError(502, "delete_failed")
+            try:
+                await remover(chat_id, [message_id], for_me)
+            except Exception as error:
+                log.error(self._tag, "удаление не ушло в MAX", f"chat={chat_id}", error)
+                raise WebAppError(502, "delete_failed") from error
+            await self._publish_topic_delete(run, chat_id, message_id)
+            await self._hub_delete(run, chat_id, message_id)
+            return {"ok": True}
+
+    async def _own_writable(
+        self,
+        client: object,
+        chat_id: int,
+        message_id: int,
+        failed: str,
+    ) -> object:
+        """Читает сообщение и проверяет, что его можно править или удалить.
+
+        Args:
+            client: Клиент MAX.
+            chat_id: Чат.
+            message_id: Сообщение.
+            failed: Код, если чтение не удалось.
+
+        Returns:
+            Сообщение MAX.
+
+        Raises:
+            WebAppError: Нет сообщения или оно чужое.
+        """
+        getter = getattr(client, "get_message", None)
+        if getter is None:
+            raise WebAppError(502, failed)
+        try:
+            current = await run_idempotent_max_read(
+                client,
+                lambda: getter(chat_id, message_id),
+            )
+        except Exception as error:
+            log.warning(self._tag, "сообщение для правки не прочиталось", error)
+            raise WebAppError(502, failed) from error
+        if current is None:
+            raise WebAppError(404, "missing")
+        found_chat = as_int(getattr(current, "chat_id", None))
+        if found_chat is not None and found_chat != chat_id:
+            raise WebAppError(404, "missing")
+        me = _own_id(client)
+        sender = as_int(getattr(current, "sender", None))
+        if me is None or sender != me:
+            raise WebAppError(403, "not_own")
+        return current
+
+    async def _publish_topic_edit(self, run: object, message: object) -> None:
+        """Правит копию в теме. Сбой темы не отменяет уже принятую правку MAX.
+
+        Args:
+            run: Прогон.
+            message: Новая версия из MAX.
+        """
+        bridge = self._bridge
+        account_id = getattr(run, "account_id", None)
+        publish = getattr(bridge, "forward_max_edit", None) if bridge is not None else None
+        if publish is None or not isinstance(account_id, int):
+            return
+        try:
+            await publish(account_id, run.client, message)
+        except Exception as error:
+            log.error(self._tag, "правка не дошла до темы", error)
+
+    async def _publish_topic_delete(
+        self,
+        run: object,
+        chat_id: int,
+        message_id: int,
+    ) -> None:
+        """Удаляет копию в теме. Сбой темы не возвращает сообщение в MAX.
+
+        Args:
+            run: Прогон.
+            chat_id: Чат MAX.
+            message_id: Удалённое сообщение.
+        """
+        bridge = self._bridge
+        account_id = getattr(run, "account_id", None)
+        publish = getattr(bridge, "forward_max_delete", None) if bridge is not None else None
+        if publish is None or not isinstance(account_id, int):
+            return
+        try:
+            await publish(account_id, chat_id, [message_id])
+        except Exception as error:
+            log.error(self._tag, "удаление не дошло до темы", error)
+
+    async def _hub_delete(self, run: object, chat_id: int, message_id: int) -> None:
+        """Убирает сообщение из открытой ленты Mini App.
+
+        Args:
+            run: Прогон.
+            chat_id: Чат MAX.
+            message_id: Удалённое сообщение.
+        """
+        if self._hub is None:
+            return
+        telegram_id = getattr(run, "telegram_id", None)
+        if not isinstance(telegram_id, int):
+            return
+        await self._hub.publish(
+            telegram_id,
+            {
+                "type": "delete",
+                "chatId": json_id(chat_id),
+                "messageIds": [json_id(message_id) or str(message_id)],
+            },
+        )
 
     async def _publish_own(self, run: object, message: object) -> None:
         """Кладёт своё сообщение из Mini App в тему. Ошибка темы остаётся в логе.
