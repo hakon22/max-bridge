@@ -2,10 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  armComposerTap,
   canDeleteOwnMessage,
   canEditOwnMessage,
+  cancelComposerTap,
   claimEditLock,
+  clickComposerTap,
   keepComposerFocus,
+  releaseComposerTap,
+  type ComposerTapInterface,
 } from '../src/messageEdit.ts';
 
 import type { ChatMessageInterface } from '../src/types.ts';
@@ -106,4 +111,48 @@ test('касание галочки правки не снимает фокус 
     },
   }, false);
   assert.equal(prevented, false);
+});
+
+test('галочка правки срабатывает на отпускании, даже если click не пришёл', () => {
+  const tap: ComposerTapInterface = { armed: false, handled: false };
+  let saved = 0;
+  let prevented = false;
+  armComposerTap({
+    preventDefault: () => {
+      prevented = true;
+    },
+  }, true, tap);
+  assert.equal(prevented, true);
+  releaseComposerTap(tap, () => {
+    saved += 1;
+  });
+  assert.equal(saved, 1);
+  clickComposerTap(tap, () => {
+    saved += 1;
+  });
+  assert.equal(saved, 1);
+});
+
+test('клик без отпускания всё равно сохраняет правку один раз', () => {
+  const tap: ComposerTapInterface = { armed: false, handled: false };
+  let saved = 0;
+  clickComposerTap(tap, () => {
+    saved += 1;
+  });
+  assert.equal(saved, 1);
+  releaseComposerTap(tap, () => {
+    saved += 1;
+  });
+  assert.equal(saved, 1);
+});
+
+test('уход пальца с галочки не сохраняет правку', () => {
+  const tap: ComposerTapInterface = { armed: false, handled: false };
+  let saved = 0;
+  armComposerTap({ preventDefault: () => undefined }, true, tap);
+  cancelComposerTap(tap);
+  releaseComposerTap(tap, () => {
+    saved += 1;
+  });
+  assert.equal(saved, 0);
 });

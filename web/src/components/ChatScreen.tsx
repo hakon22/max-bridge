@@ -53,6 +53,7 @@ export const ChatScreen = ({
   onCancelReply,
   onEdit,
   onCancelEdit,
+  onEditBlocked,
   onDelete,
   onOpenMedia,
   onSend,
@@ -69,6 +70,7 @@ export const ChatScreen = ({
   onCancelReply: () => void;
   onEdit: (message: ChatMessageInterface) => void;
   onCancelEdit: () => void;
+  onEditBlocked: (message: string) => void;
   onDelete: (message: ChatMessageInterface) => void;
   onOpenMedia: (attachment: AttachmentInterface) => void;
   onSend: (
@@ -418,6 +420,7 @@ export const ChatScreen = ({
         bindFocus={rememberFocus}
         onCancelReply={onCancelReply}
         onCancelEdit={onCancelEdit}
+        onEditBlocked={onEditBlocked}
         onSend={onSend}
         jumpControl={jumpAway ? (
           <Badge

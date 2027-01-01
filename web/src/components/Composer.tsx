@@ -23,11 +23,17 @@ import {
 import { warmAudio } from '@/audio';
 import { durationLabel } from '@/format';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
-import { keepComposerFocus } from '@/messageEdit';
+import {
+  armComposerTap,
+  cancelComposerTap,
+  clickComposerTap,
+  releaseComposerTap,
+} from '@/messageEdit';
 import { replyAuthor, snippetOf } from '@/replyGesture';
 import { haptic, holdVerticalSwipes, setClosingConfirmation } from '@/telegram';
 import { interruptedGesture, logGesture } from '@/voiceLog';
 
+import type { ComposerTapInterface } from '@/messageEdit';
 import type { ChatMessageInterface } from '@/types';
 import type { AttachmentsProps } from '@ant-design/x';
 import type { UploadFile } from 'antd';
@@ -62,6 +68,7 @@ export const Composer = ({
   onCancelReply,
   onCancelEdit,
   onSend,
+  onEditBlocked,
   bindFocus,
   jumpControl,
 }: {
@@ -70,6 +77,7 @@ export const Composer = ({
   busy: boolean;
   onCancelReply: () => void;
   onCancelEdit: () => void;
+  onEditBlocked: (message: string) => void;
   bindFocus?: (focus: () => void) => void;
   jumpControl: ReactNode;
   onSend: (
@@ -94,6 +102,13 @@ export const Composer = ({
   const noticeTimer = useRef(0);
   const gesture = useRef<GestureInterface | null>(null);
   const micCleanup = useRef<(() => void) | null>(null);
+  const editTap = useRef<ComposerTapInterface>({ armed: false, handled: false });
+  const cancelTap = useRef<ComposerTapInterface>({ armed: false, handled: false });
+  const saveButton = useRef<ComponentRef<typeof Button>>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const submitRef = useRef<() => void>(() => undefined);
+  const cancelEditRef = useRef(onCancelEdit);
+  cancelEditRef.current = onCancelEdit;
 
   if (reply && reply !== lastReply) {
     setLastReply(reply);
@@ -135,6 +150,62 @@ export const Composer = ({
   }, [editing]);
 
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
+
+  useEffect(() => {
+    if (!editing) {
+      return;
+    }
+    const saveNode = saveButton.current;
+    const cancelNode = cancelButton.current;
+    const holdSave = (event: Event) => {
+      armComposerTap(
+        event,
+        document.activeElement === sender.current?.inputElement,
+        editTap.current,
+      );
+    };
+    const liftSave = (): void => {
+      releaseComposerTap(editTap.current, () => submitRef.current());
+    };
+    const dropSave = (): void => {
+      cancelComposerTap(editTap.current);
+    };
+    const holdCancel = (event: Event) => {
+      armComposerTap(
+        event,
+        document.activeElement === sender.current?.inputElement,
+        cancelTap.current,
+      );
+    };
+    const liftCancel = (): void => {
+      releaseComposerTap(cancelTap.current, () => cancelEditRef.current());
+    };
+    const dropCancel = (): void => {
+      cancelComposerTap(cancelTap.current);
+    };
+    if (saveNode instanceof HTMLElement) {
+      saveNode.addEventListener('touchstart', holdSave, { passive: false });
+      saveNode.addEventListener('touchend', liftSave);
+      saveNode.addEventListener('touchcancel', dropSave);
+    }
+    if (cancelNode) {
+      cancelNode.addEventListener('touchstart', holdCancel, { passive: false });
+      cancelNode.addEventListener('touchend', liftCancel);
+      cancelNode.addEventListener('touchcancel', dropCancel);
+    }
+    return () => {
+      if (saveNode instanceof HTMLElement) {
+        saveNode.removeEventListener('touchstart', holdSave);
+        saveNode.removeEventListener('touchend', liftSave);
+        saveNode.removeEventListener('touchcancel', dropSave);
+      }
+      if (cancelNode) {
+        cancelNode.removeEventListener('touchstart', holdCancel);
+        cancelNode.removeEventListener('touchend', liftCancel);
+        cancelNode.removeEventListener('touchcancel', dropCancel);
+      }
+    };
+  }, [editing]);
 
   useLayoutEffect(() => {
     const node = root.current;
@@ -460,7 +531,12 @@ export const Composer = ({
       item.originFileObj ? [item.originFileObj] : [],
     );
     if (editing) {
-      if (busy || !trimmed) {
+      if (busy) {
+        onEditBlocked('Правка уже сохраняется.');
+        return;
+      }
+      if (!trimmed) {
+        onEditBlocked('Пустой текст сохранить нельзя.');
         return;
       }
       haptic('light');
@@ -476,6 +552,15 @@ export const Composer = ({
     setFiles([]);
     setEmoji(false);
   };
+  submitRef.current = submit;
+
+  /**
+   * Поле ввода сейчас держит фокус.
+   *
+   * @returns true, если клавиатура открыта из-за этого поля.
+   */
+  const fieldFocused = (): boolean =>
+    document.activeElement === sender.current?.inputElement;
 
   const ready =
     Boolean(text.trim()) || (!editing && files.some(item => item.originFileObj));
@@ -504,22 +589,25 @@ export const Composer = ({
                 </span>
               </span>
               <button
+                ref={cancelButton}
                 type="button"
                 className="reply-close"
                 aria-label="отменить правку"
                 onMouseDown={event => {
-                  keepComposerFocus(
-                    event,
-                    document.activeElement === sender.current?.inputElement,
-                  );
+                  armComposerTap(event, fieldFocused(), cancelTap.current);
                 }}
                 onPointerDown={event => {
-                  keepComposerFocus(
-                    event,
-                    document.activeElement === sender.current?.inputElement,
-                  );
+                  armComposerTap(event, fieldFocused(), cancelTap.current);
                 }}
-                onClick={onCancelEdit}
+                onPointerUp={() => {
+                  releaseComposerTap(cancelTap.current, onCancelEdit);
+                }}
+                onPointerCancel={() => {
+                  cancelComposerTap(cancelTap.current);
+                }}
+                onClick={() => {
+                  clickComposerTap(cancelTap.current, onCancelEdit);
+                }}
               >
                 <CloseOutlined />
               </button>
@@ -640,24 +728,26 @@ export const Composer = ({
           editing
             ? () => (
                 <Button
+                  ref={saveButton}
                   type="primary"
                   shape="circle"
                   aria-label="сохранить"
                   icon={<CheckOutlined />}
-                  disabled={!text.trim() || busy}
                   onMouseDown={event => {
-                    keepComposerFocus(
-                      event,
-                      document.activeElement === sender.current?.inputElement,
-                    );
+                    armComposerTap(event, fieldFocused(), editTap.current);
                   }}
                   onPointerDown={event => {
-                    keepComposerFocus(
-                      event,
-                      document.activeElement === sender.current?.inputElement,
-                    );
+                    armComposerTap(event, fieldFocused(), editTap.current);
                   }}
-                  onClick={submit}
+                  onPointerUp={() => {
+                    releaseComposerTap(editTap.current, submit);
+                  }}
+                  onPointerCancel={() => {
+                    cancelComposerTap(editTap.current);
+                  }}
+                  onClick={() => {
+                    clickComposerTap(editTap.current, submit);
+                  }}
                 />
               )
             : ready

@@ -461,6 +461,10 @@ export const App = () => {
       setError('Пустой текст сохранить нельзя.');
       return;
     }
+    if (previous.id.startsWith('pending:')) {
+      setError('Сообщение ещё отправляется.');
+      return;
+    }
     if (!claimEditLock(editingIds.current, previous.id)) {
       setError('Правка уже сохраняется.');
       return;
@@ -735,6 +739,7 @@ export const App = () => {
               setEditing(message);
             }}
             onCancelEdit={() => setEditing(null)}
+            onEditBlocked={message => setError(message)}
             onDelete={message => {
               setDeleting(message);
             }}

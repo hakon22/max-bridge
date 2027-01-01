@@ -70,3 +70,82 @@ export const keepComposerFocus = (
     event.preventDefault();
   }
 };
+
+/** Одно касание галочки или отмены правки. */
+export interface ComposerTapInterface {
+  armed: boolean;
+  handled: boolean;
+}
+
+/**
+ * Начинает касание кнопки правки и удерживает фокус поля.
+ *
+ * После `preventDefault` WebView часто не присылает click, поэтому
+ * сохранение нельзя оставлять только на click.
+ *
+ * @param event - Нажатие, которое иначе снимет фокус с поля.
+ * @param fieldFocused - Поле ввода сейчас в фокусе.
+ * @param tap - Состояние текущего касания.
+ */
+export const armComposerTap = (
+  event: { preventDefault: () => void; },
+  fieldFocused: boolean,
+  tap: ComposerTapInterface,
+): void => {
+  if (!tap.armed) {
+    tap.handled = false;
+  }
+  tap.armed = true;
+  keepComposerFocus(event, fieldFocused);
+};
+
+/**
+ * Выполняет действие на отпускании пальца или кнопки мыши.
+ *
+ * Повторный вызов того же касания ничего не делает.
+ *
+ * @param tap - Состояние текущего касания.
+ * @param run - Сохранение или отмена правки.
+ */
+export const releaseComposerTap = (
+  tap: ComposerTapInterface,
+  run: () => void,
+): void => {
+  if (!tap.armed || tap.handled) {
+    return;
+  }
+  tap.handled = true;
+  tap.armed = false;
+  run();
+};
+
+/**
+ * Клик мыши или клавиатуры по кнопке правки.
+ *
+ * Если отпускание уже выполнило действие, второй раз его не зовёт.
+ *
+ * @param tap - Состояние текущего касания.
+ * @param run - Сохранение или отмена правки.
+ */
+export const clickComposerTap = (
+  tap: ComposerTapInterface,
+  run: () => void,
+): void => {
+  if (tap.handled) {
+    tap.handled = false;
+    tap.armed = false;
+    return;
+  }
+  tap.armed = false;
+  run();
+};
+
+/**
+ * Сбрасывает касание, если палец ушёл с кнопки до отпускания.
+ *
+ * @param tap - Состояние текущего касания.
+ */
+export const cancelComposerTap = (tap: ComposerTapInterface): void => {
+  tap.armed = false;
+  tap.handled = false;
+};
