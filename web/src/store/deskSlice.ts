@@ -3,6 +3,7 @@ import { createEntityAdapter, createSelector, createSlice } from '@reduxjs/toolk
 import { chatRowPreview } from '@/chatPreview';
 import { emptyReactions } from '@/reactions';
 import { mergeLiveMessage } from '@/replyGesture';
+import { activeTypers, dropTyper, rememberTyper } from '@/typing';
 
 import type { MessageSendStateEnum } from '@/MessageSendStateEnum';
 import type {
@@ -14,6 +15,7 @@ import type {
   PeerPresenceInterface,
   ThreadInterface,
 } from '@/types';
+import type { TypingPeerInterface } from '@/typing';
 import type { EntityState, PayloadAction } from '@reduxjs/toolkit';
 
 /** Служебные поля ленты одного чата. Сами сообщения лежат в адаптере. */
@@ -67,6 +69,10 @@ interface DeskStateInterface {
   listMessageId: Record<string, string | null>;
   /** Присутствие собеседника по id чата (только DIALOG). */
   peerPresence: Record<string, PeerPresenceInterface>;
+  /** Кто печатает в чате. */
+  typing: Record<string, TypingPeerInterface[]>;
+  /** Часы для истечения набора. */
+  typingClock: number;
 }
 
 const chatsAdapter = createEntityAdapter<ChatSummaryInterface, string>({
@@ -92,6 +98,8 @@ const initialState: DeskStateInterface = {
   listTime: {},
   listMessageId: {},
   peerPresence: {},
+  typing: {},
+  typingClock: 0,
 };
 
 /**
@@ -116,6 +124,8 @@ const applyDeskCleared = (state: DeskStateInterface): void => {
   state.listTime = {};
   state.listMessageId = {};
   state.peerPresence = {};
+  state.typing = {};
+  state.typingClock = 0;
 };
 
 const applyChatsLoaded = (
@@ -373,6 +383,17 @@ const applySocketReceived = (
     };
     return;
   }
+  if (event.type === 'typing') {
+    const nowMs = Date.now();
+    state.typingClock = nowMs;
+    state.typing[event.chatId] = rememberTyper(
+      state.typing[event.chatId],
+      event.userId,
+      event.name,
+      nowMs,
+    );
+    return;
+  }
   if (event.type === 'reaction') {
     if (event.messageId === null || event.messageId === undefined) {
       return;
@@ -409,6 +430,27 @@ const applyMessageReactionsPatched = (
 };
 
 /**
+ * Сдвигает часы набора и убирает истёкшие записи.
+ *
+ * @param state - Стол.
+ * @param action - Текущее время.
+ */
+const applyTypingTicked = (
+  state: DeskStateInterface,
+  action: PayloadAction<number>,
+): void => {
+  state.typingClock = action.payload;
+  for (const chatId of Object.keys(state.typing)) {
+    const left = activeTypers(state.typing[chatId], action.payload);
+    if (left.length === 0) {
+      delete state.typing[chatId];
+    } else {
+      state.typing[chatId] = left;
+    }
+  }
+};
+
+/**
  * Кладёт ответ GET /presence в стол.
  *
  * @param state - Стол.
@@ -440,6 +482,7 @@ const deskSlice = createSlice({
     messageReactionsPatched: applyMessageReactionsPatched,
     socketReceived: applySocketReceived,
     peerPresenceUpdated: applyPeerPresenceUpdated,
+    typingTicked: applyTypingTicked,
     deskCleared: applyDeskCleared,
   },
 });
@@ -460,6 +503,7 @@ export const {
   messageReactionsPatched,
   socketReceived,
   peerPresenceUpdated,
+  typingTicked,
   deskCleared,
 } = deskSlice.actions;
 
@@ -484,7 +528,17 @@ export const projectChats = (
     }
     newest.set(message.chatId, message);
   }
-  const rows = chats.map(chat => overlayPreview(chat, newest.get(chat.id)));
+  const rows = chats.map(chat => {
+    const row = overlayPreview(chat, newest.get(chat.id));
+    if (activeTypers(desk.typing[chat.id], desk.typingClock).length === 0) {
+      return row;
+    }
+    return {
+      ...row,
+      preview: 'печатает…',
+      typing: true,
+    };
+  });
   return rows.sort(
     (left, right) =>
       (right.time ?? 0) - (left.time ?? 0) || compareId(right.id, left.id),
@@ -550,6 +604,19 @@ export const selectPeerPresence = (
   chatId: string,
 ): PeerPresenceInterface | undefined => state.desk.peerPresence[chatId];
 
+/** Кто ещё печатает в этом чате. */
+export const selectChatTypers = (
+  state: { desk: DeskStateInterface; },
+  chatId: string,
+): TypingPeerInterface[] =>
+  activeTypers(state.desk.typing[chatId], state.desk.typingClock);
+
+/** Есть ли сейчас хоть один живой набор. */
+export const selectHasTyping = (state: { desk: DeskStateInterface; }): boolean =>
+  Object.values(state.desk.typing).some(
+    peers => activeTypers(peers, state.desk.typingClock).length > 0,
+  );
+
 /**
  * Кладёт новое сообщение или дописывает цитату к уже лежащему.
  * Непрочитанные растут, только если чат закрыт и сообщение чужое.
@@ -575,6 +642,12 @@ const acceptMessage = (
     dropPendingTwin(state, message);
   }
   messagesAdapter.addOne(state.messages, message);
+  const left = dropTyper(state.typing[chatId], message.senderId);
+  if (left === undefined) {
+    delete state.typing[chatId];
+  } else {
+    state.typing[chatId] = left;
+  }
   const chat = state.chats.entities[chatId];
   if (chat && state.openChatId !== chatId && !message.own) {
     chatsAdapter.updateOne(state.chats, {

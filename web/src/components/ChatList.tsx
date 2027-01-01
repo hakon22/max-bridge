@@ -97,7 +97,13 @@ export const ChatList = ({
                   <span className="chat-time">{clockLabel(chat.time)}</span>
                 </span>
                 <span className="chat-line">
-                  <span className="chat-preview">
+                  <span
+                    className={
+                      chat.typing === true
+                        ? 'chat-preview chat-preview-typing'
+                        : 'chat-preview'
+                    }
+                  >
                     {chat.preview || 'Нет сообщений'}
                   </span>
                   {chat.unread > 0 ? (

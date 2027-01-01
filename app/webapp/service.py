@@ -65,6 +65,7 @@ from app.webapp.reactions import (
     toggle_reaction,
 )
 from app.webapp.sent import SentLog, as_int, touch_last_message
+from app.webapp.typing import present_typing
 
 
 class WebAppError(Exception):
@@ -1097,6 +1098,21 @@ class MiniAppService:
                 run.telegram_id,
                 {"type": "presence", **present_presence(int(chat_id), snapshot)},
             )
+
+    async def on_typing(self, run: object, event: object) -> None:
+        """NOTIF_TYPING: собеседник набирает текст. Уходит только владельцу аккаунта.
+
+        Args:
+            run: Прогон.
+            event: TypingEvent PyMax.
+        """
+        client = getattr(run, "client", None)
+        if client is None or self._hub is None:
+            return
+        payload = present_typing(event, client)
+        if payload is None:
+            return
+        await self._hub.publish(run.telegram_id, payload)
 
     async def _loop(self) -> None:
         """Раз в несколько минут проходит по живым аккаунтам."""
