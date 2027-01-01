@@ -23,7 +23,12 @@ async def test_concurrent_live_messages_keep_forum_and_socket_order() -> None:
     socket_order: list[int] = []
 
     class Bridge:
-        async def forward_max_message(self, account_id: int, client: object, message: object) -> bool:
+        async def forward_max_message(
+            self,
+            account_id: int,
+            client: object,
+            message: object,
+        ) -> bool:
             del account_id, client
             forum_order.append(int(message.id))
             return True

@@ -12,7 +12,10 @@ from app.webapp.present import (
     forward_level_needs_hydration,
     forward_link_at,
     forward_media_owner,
+    forward_message_envelope_candidate,
     forward_message_fetch_candidates,
+    forward_message_source_candidate,
+    forward_nested_is_richer,
     forward_nested_message,
     int_or_none,
     is_forward_link,
@@ -87,7 +90,7 @@ async def _hydration_fetch_message(
         scope: Область кэша.
         chat_id: Чат.
         message_id: Сообщение.
-        pass_misses: Пары, уже давшие None в этом проходе.
+        pass_misses: Пары с None за весь вызов hydrate_forward_attachments*.
 
     Returns:
         Сообщение или None.
@@ -311,7 +314,7 @@ async def _batch_prefetch_messages(
         scope: Область кэша.
         chat_id: Чат.
         message_ids: id сообщений.
-        pass_misses: Промахи текущего прохода гидратации.
+        pass_misses: Промахи за весь вызов hydrate_forward_attachments*.
     """
     missing = [
         message_id
@@ -401,7 +404,7 @@ async def resolve_forward_nested(
         forward_depth: Уровень FORWARD.
         cache_scope: Область кэша MSG_GET.
         include_envelope: Разрешить чтение по id обёртки (второй раунд).
-        pass_misses: Промахи одного прохода гидратации (без повторных MSG_GET).
+        pass_misses: Промахи за весь вызов hydrate_forward_attachments* (без повторов).
 
     Returns:
         Актуальное вложенное сообщение или None.
@@ -409,12 +412,17 @@ async def resolve_forward_nested(
     current = forward_nested_message(envelope, forward_depth)
     if current is None or not forward_level_needs_hydration(envelope, forward_depth):
         return current
-    candidates = forward_message_fetch_candidates(
-        envelope,
-        forward_depth,
-        include_envelope=include_envelope,
-    )
+    source_pair = forward_message_source_candidate(envelope, forward_depth)
+    envelope_pair = forward_message_envelope_candidate(envelope) if include_envelope else None
+    candidates: list[tuple[int, int]] = []
+    if source_pair is not None:
+        candidates.append(source_pair)
+    if envelope_pair is not None and envelope_pair not in candidates and include_envelope:
+        candidates.append(envelope_pair)
+    source_resolved = False
     for chat_id, message_id in candidates:
+        if source_resolved and envelope_pair is not None and (chat_id, message_id) == envelope_pair:
+            continue
         if not forward_level_needs_hydration(envelope, forward_depth):
             return forward_nested_message(envelope, forward_depth)
         full = await _hydration_fetch_message(
@@ -428,8 +436,12 @@ async def resolve_forward_nested(
             continue
         refreshed = _nested_from_fetch(full, envelope, forward_depth, chat_id, message_id)
         if refreshed is not None:
-            patch_forward_nested(envelope, forward_depth, refreshed)
-            current = refreshed
+            before = forward_nested_message(envelope, forward_depth)
+            if forward_nested_is_richer(refreshed, before):
+                patch_forward_nested(envelope, forward_depth, refreshed)
+                if source_pair is not None and (chat_id, message_id) == source_pair:
+                    source_resolved = True
+            current = forward_nested_message(envelope, forward_depth)
         if not forward_level_needs_hydration(envelope, forward_depth):
             return forward_nested_message(envelope, forward_depth)
     return forward_nested_message(envelope, forward_depth)
@@ -474,7 +486,7 @@ async def _prefetch_hydration_work(
         work: Пары (обёртка, глубина).
         cache_scope: Область кэша.
         include_envelope: Подмешивать id обёртки в пакет.
-        pass_misses: Промахи текущего прохода гидратации.
+        pass_misses: Промахи за весь вызов hydrate_forward_attachments*.
     """
     by_chat: dict[int, set[int]] = {}
     for envelope, depth in work:

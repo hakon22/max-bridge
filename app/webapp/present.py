@@ -842,7 +842,8 @@ def forward_level_needs_hydration(envelope: object, forward_depth: int) -> bool:
     """Нужен ли MSG_GET для этого уровня пересылки перед present_message.
 
     Текстовая пересылка без вложений не трогается. Пустая оболочка без текста
-    или фото без baseUrl — да.
+    или фото без baseUrl — да. Пустая оболочка с вложенным FORWARD уже несёт
+    структуру и сама по себе не требует догрузки.
 
     Args:
         envelope: Сообщение-обёртка.
@@ -857,11 +858,52 @@ def forward_level_needs_hydration(envelope: object, forward_depth: int) -> bool:
     attaches = list(getattr(nested, "attaches", None) or [])
     text = human_text(str(getattr(nested, "text", "") or "")).strip()
     if not attaches:
+        if is_forward_link(getattr(nested, "link", None)):
+            return False
         return not text
     for attach in attaches:
         if attachment_kind(attach) == "photo" and photo_direct_url(attach) is None:
             return True
     return False
+
+
+def _forward_nested_hydration_score(nested: object) -> int:
+    """Насколько полезен вложенный узел для present после MSG_GET.
+
+    Args:
+        nested: Сообщение на уровне FORWARD.
+
+    Returns:
+        Больше — богаче (вложенная пересылка, url фото, текст).
+    """
+    score = 0
+    if is_forward_link(getattr(nested, "link", None)):
+        score += 16
+    text = human_text(str(getattr(nested, "text", "") or "")).strip()
+    if text:
+        score += 4
+    for attach in list(getattr(nested, "attaches", None) or []):
+        kind = attachment_kind(attach)
+        if kind == "photo":
+            score += 8 if photo_direct_url(attach) is not None else 1
+        elif kind:
+            score += 3
+    return score
+
+
+def forward_nested_is_richer(candidate: object, current: object | None) -> bool:
+    """Можно ли безопасно заменить текущий вложенный узел ответом MSG_GET.
+
+    Args:
+        candidate: Кандидат из сети.
+        current: Уже известное вложенное сообщение.
+
+    Returns:
+        True, если кандидат строго информативнее.
+    """
+    if current is None:
+        return True
+    return _forward_nested_hydration_score(candidate) > _forward_nested_hydration_score(current)
 
 
 def patch_forward_nested(envelope: object, forward_depth: int, nested: object) -> None:
@@ -874,6 +916,9 @@ def patch_forward_nested(envelope: object, forward_depth: int, nested: object) -
     """
     link = forward_link_at(envelope, forward_depth)
     if link is None:
+        return
+    current = forward_nested_message(envelope, forward_depth)
+    if not forward_nested_is_richer(nested, current):
         return
     try:
         link.message = nested

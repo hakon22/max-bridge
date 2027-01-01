@@ -148,6 +148,141 @@ async def test_history_page_survives_msg_get_failure() -> None:
     assert body["messages"][0]["forward"]["attachments"] == []
 
 
+def _envelope_clobber_client_factory(
+    fetched_pairs: list[tuple[int, int]],
+) -> type:
+    outer_shell = SimpleNamespace(id=51, chat_id=200, text="", attaches=[], link=None)
+    inner_photo_shell = SimpleNamespace(type="PHOTO", base_url="", width=1, height=1)
+    inner_nested_shell = SimpleNamespace(
+        id=77,
+        chat_id=300,
+        text="",
+        attaches=[inner_photo_shell],
+        link=None,
+    )
+    inner_link = SimpleNamespace(
+        type=LinkType.FORWARD,
+        chat_id=300,
+        message=inner_nested_shell,
+    )
+    outer_fetched = SimpleNamespace(
+        id=51,
+        chat_id=200,
+        text="",
+        attaches=[],
+        link=inner_link,
+    )
+    history_outer_shell = SimpleNamespace(id=51, chat_id=200, text="", attaches=[], link=None)
+    envelope_bad = SimpleNamespace(
+        id=10,
+        chat_id=9,
+        text="",
+        attaches=[],
+        link=SimpleNamespace(type=LinkType.FORWARD, chat_id=200, message=history_outer_shell),
+    )
+    inner_resolved = SimpleNamespace(
+        id=77,
+        chat_id=300,
+        text="",
+        attaches=[
+            SimpleNamespace(
+                type="PHOTO",
+                base_url="https://cdn.example/inner.jpg",
+                width=1,
+                height=1,
+            )
+        ],
+        link=None,
+    )
+    link = SimpleNamespace(type=LinkType.FORWARD, chat_id=200, message=outer_shell)
+    envelope = SimpleNamespace(
+        id=10,
+        chat_id=9,
+        time=1,
+        sender=8,
+        text="",
+        attaches=[],
+        link=link,
+        status=None,
+    )
+
+    class Client:
+        contacts: list = []
+        chats: list = []
+        me = SimpleNamespace(contact=SimpleNamespace(id=1))
+
+        @staticmethod
+        async def get_messages(chat_id: int, message_ids: list[int]):
+            batch = []
+            for message_id in message_ids:
+                pair = (chat_id, message_id)
+                fetched_pairs.append(pair)
+                if pair == (200, 51):
+                    batch.append(outer_fetched)
+                elif pair == (9, 10):
+                    batch.append(envelope_bad)
+                elif pair == (300, 77):
+                    batch.append(inner_resolved)
+            return batch
+
+        @staticmethod
+        async def get_message(chat_id: int, message_id: int):
+            rows = await Client.get_messages(chat_id, [message_id])
+            return rows[0] if rows else None
+
+    return Client, envelope
+
+
+@pytest.mark.asyncio
+async def test_envelope_fallback_does_not_clobber_source_nested_forward_history() -> None:
+    clear_message_fetch_cache()
+    fetched_pairs: list[tuple[int, int]] = []
+    client_cls, envelope = _envelope_clobber_client_factory(fetched_pairs)
+
+    class HistoryClient(client_cls):
+        async def fetch_history(self, chat_id: int, backward: int = 40, from_time=None):
+            del backward, from_time
+            envelope.chat_id = chat_id
+            return [envelope]
+
+    class Manager:
+        def ready_run(self, telegram_id: int):
+            del telegram_id
+            return SimpleNamespace(
+                client=HistoryClient(),
+                lock=asyncio.Lock(),
+                account_id=42,
+            )
+
+    service = MiniAppService(None, Manager(), None, None, None)
+    body = await service.messages(1, 9, None)
+    assert (200, 51) in fetched_pairs
+    assert (300, 77) in fetched_pairs
+    assert body["messages"][0]["forward"]["nested"] is not None
+    nested = body["messages"][0]["forward"]["nested"]
+    paths = [item.get("path") for item in nested.get("attachments", [])]
+    assert any(path and "/api/media" in path for path in paths)
+
+
+@pytest.mark.asyncio
+async def test_envelope_fallback_does_not_clobber_source_nested_forward_live() -> None:
+    clear_message_fetch_cache()
+    fetched_pairs: list[tuple[int, int]] = []
+    client_cls, envelope = _envelope_clobber_client_factory(fetched_pairs)
+
+    await hydrate_forward_attachments_many(
+        client_cls(),
+        [envelope],
+        cache_scope="t-envelope-clobber",
+    )
+    assert (200, 51) in fetched_pairs
+    assert (300, 77) in fetched_pairs
+    body = present_message(envelope, client_cls(), None)
+    assert body["forward"]["nested"] is not None
+    paths = [item.get("path") for item in body["forward"]["nested"].get("attachments", [])]
+    assert any(path and "/api/media" in path for path in paths)
+
+
 @pytest.mark.asyncio
 async def test_nested_forward_hydrates_after_outer_msg_get() -> None:
     """Внутренний FORWARD с фото появляется только после MSG_GET внешней оболочки."""
