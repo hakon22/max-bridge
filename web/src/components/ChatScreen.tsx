@@ -214,6 +214,7 @@ export const ChatScreen = ({
             }}
             onOpenMedia={(_message, attachment) => onOpenMedia(attachment)}
             onRetry={onRetry}
+            busy={busy}
           />
         ) : null}
       </div>

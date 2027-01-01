@@ -330,6 +330,7 @@ export const MessageList = ({
   onPickReaction,
   onOpenMedia,
   onRetry,
+  busy,
   bindJumpDown,
   onJumpVisibility,
 }: {
@@ -346,6 +347,7 @@ export const MessageList = ({
     attachment: AttachmentInterface,
   ) => void;
   onRetry: (pendingId: string) => void;
+  busy: boolean;
   /** Передаёт экрану функцию прыжка вниз. */
   bindJumpDown?: (jump: () => void) => void;
   /** Сообщает экрану, показывать ли кнопку «вниз» и счётчик. */
@@ -536,6 +538,7 @@ export const MessageList = ({
               onOpenMedia={onOpenMedia}
               onChipPick={emoji => onPickReaction(message, emoji)}
               onRetry={onRetry}
+              busy={busy}
             />
           </Fragment>
         );
@@ -573,6 +576,7 @@ const MessageBubble = ({
   onOpenMedia,
   onChipPick,
   onRetry,
+  busy,
 }: {
   message: ChatMessageInterface;
   group: boolean;
@@ -590,6 +594,7 @@ const MessageBubble = ({
   ) => void;
   onChipPick: (emoji: string) => void;
   onRetry: (pendingId: string) => void;
+  busy: boolean;
 }) => {
   const shell = shellOf(message);
   const side = kind === 'service' ? 'service' : message.own ? 'own' : 'in';
@@ -621,6 +626,7 @@ const MessageBubble = ({
           read={message.read === true}
           pendingId={message.id}
           onRetry={onRetry}
+          busy={busy}
         />
       ) : null}
     </span>
@@ -1043,17 +1049,21 @@ const forwardTextOf = (block: ForwardBlockInterface | null): string => {
  * @param read - Вторая галочка, если собеседник прочитал.
  * @param pendingId - id пузыря для повтора.
  * @param onRetry - Повторная отправка.
+ * @param busy - Пока идёт отправка, кнопка повтора неактивна.
+ * @returns Метка статуса своего сообщения.
  */
 const SendMarks = ({
   sendState,
   read,
   pendingId,
   onRetry,
+  busy,
 }: {
   sendState?: MessageSendStateEnum;
   read: boolean;
   pendingId: string;
   onRetry: (pendingId: string) => void;
+  busy: boolean;
 }) => {
   if (sendState === MessageSendStateEnum.PENDING) {
     return <PendingClock />;
@@ -1064,7 +1074,11 @@ const SendMarks = ({
         type="button"
         className="retry-send"
         aria-label="отправить ещё раз"
+        disabled={busy}
         onClick={() => {
+          if (busy) {
+            return;
+          }
           onRetry(pendingId);
         }}
       >
@@ -1075,7 +1089,11 @@ const SendMarks = ({
   return <ReadMarks read={read} />;
 };
 
-/** Часы на пузыре, пока сервер ждёт сессию MAX. */
+/**
+ * Часы на пузыре, пока сервер ждёт сессию MAX.
+ *
+ * @returns SVG часов.
+ */
 const PendingClock = () => (
   <svg className="pending-clock" viewBox="0 0 12 12" aria-hidden="true">
     <circle cx="6" cy="6" r="4.4" />

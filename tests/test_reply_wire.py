@@ -211,6 +211,27 @@ async def test_rejected_reply_waits_for_reconnect_and_keeps_the_text(
     assert "было" not in caplog.text
 
 
+async def test_reply_disconnect_is_not_retried() -> None:
+    calls = {"count": 0}
+
+    class Client:
+        async def send_message(self, chat_id, text=None, reply_to=None, attachments=None):
+            del chat_id, text, reply_to, attachments
+            calls["count"] += 1
+            raise ConnectionError("Not connected to the server")
+
+    with pytest.raises(ConnectionError):
+        await send_message_keeping_text(
+            Client(),
+            chat_id=1,
+            text="ответ",
+            reply_to=_SNOWFLAKE,
+            attachments=None,
+            quote="↩ Аня: было",
+        )
+    assert calls["count"] == 1
+
+
 async def test_unrelated_api_error_is_not_resent() -> None:
     class Client:
         async def send_message(self, chat_id, text=None, reply_to=None, attachments=None):

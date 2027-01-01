@@ -145,6 +145,7 @@ export const App = () => {
   const previewRef = useRef(false);
   previewRef.current = preview;
   const sendDrafts = useRef(new Map<string, SendDraftInterface>());
+  const sendingIds = useRef(new Set<string>());
 
   const loadOlder = useCallback(async (id: string, before: number | null) => {
     if (import.meta.env.DEV && previewRef.current) {
@@ -413,6 +414,7 @@ export const App = () => {
       voice,
     });
     dispatch(messageAccepted(pendingMessage(openId, pendingId, cleaned, reply)));
+    sendingIds.current.add(pendingId);
     setBusy(true);
     setError('');
     try {
@@ -427,6 +429,7 @@ export const App = () => {
       }));
       setError(gateText(reason));
     } finally {
+      sendingIds.current.delete(pendingId);
       setBusy(false);
     }
   };
@@ -434,13 +437,20 @@ export const App = () => {
   /**
    * Повторяет неотправленный пузырь с тем же текстом и вложениями.
    *
+   * Пока сервер не ответил, повтор того же pendingId не уходит второй раз.
+   *
    * @param pendingId - Временный id пузыря.
+   * @returns Пусто, когда повтор закончился или его не стали слать.
    */
   const retrySend = async (pendingId: string): Promise<void> => {
+    if (sendingIds.current.has(pendingId)) {
+      return;
+    }
     const draft = sendDrafts.current.get(pendingId);
     if (draft === undefined) {
       return;
     }
+    sendingIds.current.add(pendingId);
     dispatch(messageSendState({
       messageId: pendingId,
       sendState: MessageSendStateEnum.PENDING,
@@ -458,6 +468,7 @@ export const App = () => {
       }));
       setError(gateText(reason));
     } finally {
+      sendingIds.current.delete(pendingId);
       setBusy(false);
     }
   };
@@ -660,6 +671,7 @@ interface SendDraftInterface {
  * @param dispatch - Диспетчер стора.
  * @param pendingId - Временный id пузыря.
  * @param draft - Текст, ответ и файлы. Пусто, если черновик уже сняли.
+ * @returns Пусто после сверки пузыря с ответом сервера.
  */
 const deliverDraft = async (
   dispatch: ReturnType<typeof useAppDispatch>,

@@ -16,9 +16,9 @@ PyMax 2.5.0 и замеренный кадр max-cli кладут link внут�
 * ``top`` — link в корне кадра, не внутри message.
 * ``msgid_str`` — messageId строкой. Рвёт сокет, оставлено чтобы сверить ошибку.
 
-Если кадр не приняли и сокет оборвался, текст не теряется: после переподключения
-уходит обычное сообщение с первой строкой «↩ автор: фрагмент». Уже принятое
-сообщение с пустым link второй раз не шлём.
+Если сервер явно отверг связь ответа (proto.payload), текст не теряется:
+уходит обычное сообщение с первой строкой «↩ автор: фрагмент». Обрыв сокета
+после кадра не повторяем: первый кадр мог уже дойти до MAX.
 
 Текст переписки в лог не пишется: ключ остаётся, значение — ``<redacted len=N>``.
 Строки для сверки: ``MAX reply outbound``, ``MAX reply response``,
@@ -238,7 +238,7 @@ async def send_message_keeping_text(
     """Шлёт сообщение. Сначала ждёт сессию, затем отправляет один раз.
 
     Обрыв после ухода кадра не повторяется: иначе в MAX мог бы появиться дубль.
-    Отказ связи ответа не выбрасывает текст пользователя.
+    Запасная отправка без link только если сервер явно отверг связь ответа.
 
     Args:
         client: Клиент с send_message.
@@ -254,7 +254,7 @@ async def send_message_keeping_text(
 
     Raises:
         ApiError: Ошибка не про связь ответа.
-        Exception: Повторная отправка тоже не удалась.
+        Exception: Отправка не удалась. Обрыв сокета не повторяется.
     """
     send = client.send_message
     if not await wait_max_session_before_send(client):
@@ -276,16 +276,6 @@ async def send_message_keeping_text(
             f"reply_to={reply_to}",
             f"error={error.error}",
             f"detail={error.message}",
-        )
-    except (ConnectionError, TimeoutError, OSError) as error:
-        if reply_to is None:
-            raise
-        log.warning(
-            "ReplyWire",
-            "соединение оборвалось на ответе",
-            f"chat={chat_id}",
-            f"reply_to={reply_to}",
-            type(error).__name__,
         )
     await wait_until_ready(client)
     line = quote
