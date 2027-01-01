@@ -8,6 +8,7 @@ import { LoginScreen } from '@/components/LoginScreen';
 import { MediaViewer } from '@/components/MediaViewer';
 import { NewChat } from '@/components/NewChat';
 import { useSocket } from '@/hooks/useSocket';
+import { MessageSendStateEnum } from '@/MessageSendStateEnum';
 import { emptyReactions } from '@/reactions';
 import { quoteFrom } from '@/replyGesture';
 import { chatIdFromStartParam } from '@/startChat';
@@ -19,8 +20,8 @@ import {
   chatUpserted,
   chatsLoaded,
   messageAccepted,
-  messageDropped,
   messageReconciled,
+  messageSendState,
   pageArrived,
   pageFailed,
   pageRequested,
@@ -143,6 +144,7 @@ export const App = () => {
   const [preview, setPreview] = useState(false);
   const previewRef = useRef(false);
   previewRef.current = preview;
+  const sendDrafts = useRef(new Map<string, SendDraftInterface>());
 
   const loadOlder = useCallback(async (id: string, before: number | null) => {
     if (import.meta.env.DEV && previewRef.current) {
@@ -402,27 +404,58 @@ export const App = () => {
     }
     const pendingId = nextPendingId();
     const cleaned = text.trim();
+    const replyTo = reply?.id ?? null;
+    sendDrafts.current.set(pendingId, {
+      chatId: openId,
+      text: cleaned,
+      replyTo,
+      files,
+      voice,
+    });
     dispatch(messageAccepted(pendingMessage(openId, pendingId, cleaned, reply)));
     setBusy(true);
     setError('');
     try {
-      const sent = await take(
-        dispatch(
-          bridgeApi.endpoints.sendMessage.initiate({
-            chatId: openId,
-            pendingId,
-            text: cleaned,
-            replyTo: reply?.id ?? null,
-            files,
-            voice,
-          }),
-        ),
-      );
-      dispatch(messageReconciled({ pendingId, message: sent }));
+      await deliverDraft(dispatch, pendingId, sendDrafts.current.get(pendingId));
+      sendDrafts.current.delete(pendingId);
       setReply(null);
       haptic('success');
     } catch (reason) {
-      dispatch(messageDropped({ messageId: pendingId }));
+      dispatch(messageSendState({
+        messageId: pendingId,
+        sendState: MessageSendStateEnum.FAILED,
+      }));
+      setError(gateText(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * Повторяет неотправленный пузырь с тем же текстом и вложениями.
+   *
+   * @param pendingId - Временный id пузыря.
+   */
+  const retrySend = async (pendingId: string): Promise<void> => {
+    const draft = sendDrafts.current.get(pendingId);
+    if (draft === undefined) {
+      return;
+    }
+    dispatch(messageSendState({
+      messageId: pendingId,
+      sendState: MessageSendStateEnum.PENDING,
+    }));
+    setBusy(true);
+    setError('');
+    try {
+      await deliverDraft(dispatch, pendingId, draft);
+      sendDrafts.current.delete(pendingId);
+      haptic('success');
+    } catch (reason) {
+      dispatch(messageSendState({
+        messageId: pendingId,
+        sendState: MessageSendStateEnum.FAILED,
+      }));
       setError(gateText(reason));
     } finally {
       setBusy(false);
@@ -521,6 +554,9 @@ export const App = () => {
             onSend={(text, files, voice) => {
               send(text, files, voice).catch(() => undefined);
             }}
+            onRetry={pendingId => {
+              retrySend(pendingId).catch(() => undefined);
+            }}
           />
           </Suspense>
           </div>
@@ -609,6 +645,45 @@ const previewChat = (title: string): ChatSummaryInterface => {
   };
 };
 
+/** Черновик исходящего, чтобы повтор не собирал файлы заново. */
+interface SendDraftInterface {
+  chatId: string;
+  text: string;
+  replyTo: string | null;
+  files: File[];
+  voice: { blob: Blob; durationMs: number; } | null;
+}
+
+/**
+ * Шлёт черновик и подменяет заготовку ответом сервера.
+ *
+ * @param dispatch - Диспетчер стора.
+ * @param pendingId - Временный id пузыря.
+ * @param draft - Текст, ответ и файлы. Пусто, если черновик уже сняли.
+ */
+const deliverDraft = async (
+  dispatch: ReturnType<typeof useAppDispatch>,
+  pendingId: string,
+  draft: SendDraftInterface | undefined,
+): Promise<void> => {
+  if (draft === undefined) {
+    throw new ApiError(0, 'send_failed');
+  }
+  const sent = await take(
+    dispatch(
+      bridgeApi.endpoints.sendMessage.initiate({
+        chatId: draft.chatId,
+        pendingId,
+        text: draft.text,
+        replyTo: draft.replyTo,
+        files: draft.files,
+        voice: draft.voice,
+      }),
+    ),
+  );
+  dispatch(messageReconciled({ pendingId, message: sent }));
+};
+
 /** Временный id оптимистичного пузыря. */
 const nextPendingId = (): string => {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -654,6 +729,7 @@ const pendingMessage = (
     forward: null,
     attachments: [],
     reactions: emptyReactions(),
+    sendState: MessageSendStateEnum.PENDING,
   };
 };
 

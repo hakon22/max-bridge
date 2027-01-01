@@ -11,6 +11,7 @@ import { isBackEdge } from '@/edgeBack';
 import { clockTime, dayLabel } from '@/format';
 import { ForwardAvatarKindEnum } from '@/ForwardAvatarKindEnum';
 import { useThreadScroll } from '@/hooks/useThreadScroll';
+import { MessageSendStateEnum } from '@/MessageSendStateEnum';
 import {
   isDoubleTap,
   LONG_PRESS_CANCEL_PX,
@@ -37,7 +38,7 @@ const FORWARD_COLLAPSE_CHAR_COUNT = 480;
 
 /** Кнопки, у которых свой жест: их свайп ответа не забирает. */
 const SKIP_SWIPE =
-  'a, input, textarea, .quote, .voice-play, .voice-speed, .file, .jump';
+  'a, input, textarea, button, .quote, .voice-play, .voice-speed, .file, .jump, .retry-send';
 
 /** Что жест читает в момент события, а не в момент подписки. */
 interface GestureBagInterface {
@@ -328,6 +329,7 @@ export const MessageList = ({
   onReply,
   onPickReaction,
   onOpenMedia,
+  onRetry,
   bindJumpDown,
   onJumpVisibility,
 }: {
@@ -343,6 +345,7 @@ export const MessageList = ({
     message: ChatMessageInterface,
     attachment: AttachmentInterface,
   ) => void;
+  onRetry: (pendingId: string) => void;
   /** Передаёт экрану функцию прыжка вниз. */
   bindJumpDown?: (jump: () => void) => void;
   /** Сообщает экрану, показывать ли кнопку «вниз» и счётчик. */
@@ -532,6 +535,7 @@ export const MessageList = ({
               onJump={jumpTo}
               onOpenMedia={onOpenMedia}
               onChipPick={emoji => onPickReaction(message, emoji)}
+              onRetry={onRetry}
             />
           </Fragment>
         );
@@ -568,6 +572,7 @@ const MessageBubble = ({
   onJump,
   onOpenMedia,
   onChipPick,
+  onRetry,
 }: {
   message: ChatMessageInterface;
   group: boolean;
@@ -584,6 +589,7 @@ const MessageBubble = ({
     attachment: AttachmentInterface,
   ) => void;
   onChipPick: (emoji: string) => void;
+  onRetry: (pendingId: string) => void;
 }) => {
   const shell = shellOf(message);
   const side = kind === 'service' ? 'service' : message.own ? 'own' : 'in';
@@ -609,7 +615,14 @@ const MessageBubble = ({
     <span className={timeOnMedia ? 'meta on-media' : 'meta'}>
       {message.edited ? 'изменено · ' : ''}
       {clockTime(message.time)}
-      {message.own ? <ReadMarks read={message.read === true} /> : null}
+      {message.own ? (
+        <SendMarks
+          sendState={message.sendState}
+          read={message.read === true}
+          pendingId={message.id}
+          onRetry={onRetry}
+        />
+      ) : null}
     </span>
   );
 
@@ -1022,6 +1035,53 @@ const forwardTextOf = (block: ForwardBlockInterface | null): string => {
   }
   return parts.filter(part => part !== '').join('\n');
 };
+
+/**
+ * Часы, пока сообщение ждёт MAX, ошибка с повтором или обычные галочки.
+ *
+ * @param sendState - Ожидание или сбой. Пусто — сервер уже принял.
+ * @param read - Вторая галочка, если собеседник прочитал.
+ * @param pendingId - id пузыря для повтора.
+ * @param onRetry - Повторная отправка.
+ */
+const SendMarks = ({
+  sendState,
+  read,
+  pendingId,
+  onRetry,
+}: {
+  sendState?: MessageSendStateEnum;
+  read: boolean;
+  pendingId: string;
+  onRetry: (pendingId: string) => void;
+}) => {
+  if (sendState === MessageSendStateEnum.PENDING) {
+    return <PendingClock />;
+  }
+  if (sendState === MessageSendStateEnum.FAILED) {
+    return (
+      <button
+        type="button"
+        className="retry-send"
+        aria-label="отправить ещё раз"
+        onClick={() => {
+          onRetry(pendingId);
+        }}
+      >
+        !
+      </button>
+    );
+  }
+  return <ReadMarks read={read} />;
+};
+
+/** Часы на пузыре, пока сервер ждёт сессию MAX. */
+const PendingClock = () => (
+  <svg className="pending-clock" viewBox="0 0 12 12" aria-hidden="true">
+    <circle cx="6" cy="6" r="4.4" />
+    <polyline points="6,3.4 6,6.2 8.1,7.4" />
+  </svg>
+);
 
 /**
  * Одна или две галочки вплотную, без зазора между символами.

@@ -1,30 +1,12 @@
 from types import SimpleNamespace
 
-from pymax.protocol import Opcode
+from pymax.types.domain import Chat
 
 import app.delivery.bridge as bridge_module
+import app.webapp.pymax_compat  # noqa: F401
 from app.catch_up import chat_has_messages
-from app.constants import CHAT_LIST_PAGE_SIZE
 from app.delivery.bridge import Bridge
 from app.max_chats import chat_for_incoming, load_account_chats
-
-
-def _payload_chat(chat_id: int, event_time: int) -> dict:
-    return {
-        "id": chat_id,
-        "type": "DIALOG",
-        "status": "ACTIVE",
-        "owner": 1,
-        "lastEventTime": event_time,
-        "messagesCount": 1,
-        "lastMessage": {
-            "id": chat_id,
-            "time": event_time,
-            "type": "USER",
-            "text": "привет",
-            "sender": 8,
-        },
-    }
 
 
 class _ListClient:
@@ -38,21 +20,45 @@ class _ListClient:
                 last_event_time=1,
             )
         ]
-        self.calls: list[dict] = []
+        self.markers: list[int] = []
         self.folder_requests: list[list[int]] = []
+        self.invoke_calls = 0
 
     async def invoke(self, opcode: int, payload: dict):
-        assert opcode == Opcode.CHATS_LIST
-        self.calls.append(payload)
-        if len(self.calls) == 1:
-            chats = [
-                _payload_chat(chat_id, 5_000_000 - chat_id)
-                for chat_id in range(1, CHAT_LIST_PAGE_SIZE + 1)
+        del opcode, payload
+        self.invoke_calls += 1
+        raise AssertionError("список чатов больше не ходит сырым invoke")
+
+    async def fetch_chats(self, marker: int):
+        self.markers.append(marker)
+        if len(self.markers) == 1:
+            return [
+                SimpleNamespace(
+                    id=chat_id,
+                    title=f"чат {chat_id}",
+                    type="DIALOG",
+                    last_event_time=5_000_000 - chat_id,
+                    last_message=SimpleNamespace(id=chat_id),
+                    messages_count=1,
+                    participants={7: 1, 8: 1},
+                    options=None,
+                )
+                for chat_id in range(1, 4)
             ]
-            return SimpleNamespace(payload={"chats": chats, "marker": 4_000_000})
-        return SimpleNamespace(
-            payload={"chats": [_payload_chat(500, 1_400_000)], "marker": 1_400_000}
-        )
+        if len(self.markers) == 2:
+            return [
+                SimpleNamespace(
+                    id=500,
+                    title="чат 500",
+                    type="DIALOG",
+                    last_event_time=1_400_000,
+                    last_message=SimpleNamespace(id=500),
+                    messages_count=1,
+                    participants={7: 1, 8: 1},
+                    options=None,
+                )
+            ]
+        return []
 
     async def get_folders(self, folder_sync: int):
         del folder_sync
@@ -90,9 +96,9 @@ async def test_chat_list_pages_past_login_and_reads_folder_includes() -> None:
     assert 777 in ids
     assert 1 in ids
     assert client.folder_requests == [[777]]
-    assert [call["marker"] for call in client.calls] == [client.calls[0]["marker"], 4_000_000]
-    assert client.calls[0]["count"] == CHAT_LIST_PAGE_SIZE
-    assert len(client.calls) == 2
+    assert client.invoke_calls == 0
+    assert client.markers[1] == 4_999_997
+    assert len(client.markers) == 3
 
 
 class _IncomingClient:
@@ -259,10 +265,9 @@ async def test_short_chats_list_last_message_is_kept_and_imported(monkeypatch) -
             self.me = SimpleNamespace(contact=SimpleNamespace(id=618997018, names=[]))
             self.contacts: list = []
 
-        async def invoke(self, opcode: int, payload: dict):
-            del payload
-            assert opcode == Opcode.CHATS_LIST
-            return SimpleNamespace(payload={"chats": [_short_list_chat()], "marker": 1})
+        async def fetch_chats(self, marker: int):
+            del marker
+            return [Chat.model_validate(_short_list_chat())]
 
         async def fetch_history(self, chat_id, backward, from_time=None):
             del backward, from_time

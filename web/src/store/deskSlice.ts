@@ -4,6 +4,7 @@ import { chatRowPreview } from '@/chatPreview';
 import { emptyReactions } from '@/reactions';
 import { mergeLiveMessage } from '@/replyGesture';
 
+import type { MessageSendStateEnum } from '@/MessageSendStateEnum';
 import type {
   ChatBundleInterface,
   ChatMessageInterface,
@@ -37,6 +38,12 @@ interface ReconcilePayloadInterface {
 /** Какое сообщение убрать из ленты. */
 interface DropPayloadInterface {
   messageId: string;
+}
+
+/** Какая заготовка сменила состояние отправки. */
+interface SendStatePayloadInterface {
+  messageId: string;
+  sendState: MessageSendStateEnum;
 }
 
 /** Локальное или серверное обновление реакций. */
@@ -272,6 +279,26 @@ const applyMessageDropped = (
 };
 
 /**
+ * Ставит часы ожидания или ошибку на ещё не подтверждённый пузырь.
+ *
+ * @param state - Стол.
+ * @param action - id заготовки и новое состояние.
+ */
+const applyMessageSendState = (
+  state: DeskStateInterface,
+  action: PayloadAction<SendStatePayloadInterface>,
+): void => {
+  const existing = state.messages.entities[action.payload.messageId];
+  if (existing === undefined) {
+    return;
+  }
+  messagesAdapter.updateOne(state.messages, {
+    id: action.payload.messageId,
+    changes: { sendState: action.payload.sendState },
+  });
+};
+
+/**
  * Применяет событие сокета к тем же сущностям, что и запросы.
  *
  * @param state - Стол.
@@ -389,6 +416,7 @@ const deskSlice = createSlice({
     messageAccepted: applyMessageAccepted,
     messageReconciled: applyMessageReconciled,
     messageDropped: applyMessageDropped,
+    messageSendState: applyMessageSendState,
     messageReactionsPatched: applyMessageReactionsPatched,
     socketReceived: applySocketReceived,
     peerPresenceUpdated: applyPeerPresenceUpdated,
@@ -407,6 +435,7 @@ export const {
   messageAccepted,
   messageReconciled,
   messageDropped,
+  messageSendState,
   messageReactionsPatched,
   socketReceived,
   peerPresenceUpdated,

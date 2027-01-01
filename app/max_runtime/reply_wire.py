@@ -35,6 +35,7 @@ from typing import Any
 from pymax.exceptions import ApiError
 
 from app.logging import log
+from app.max_runtime.max_resilience import wait_max_session_before_send
 
 _INSTALLED = False
 _REDACT_KEYS = {"text", "localizedMessage"}
@@ -234,7 +235,10 @@ async def send_message_keeping_text(
     quote: str | None = None,
     quote_for: Callable[[], Awaitable[str | None]] | None = None,
 ) -> object:
-    """Шлёт сообщение. Отказ связи не выбрасывает текст пользователя.
+    """Шлёт сообщение. Сначала ждёт сессию, затем отправляет один раз.
+
+    Обрыв после ухода кадра не повторяется: иначе в MAX мог бы появиться дубль.
+    Отказ связи ответа не выбрасывает текст пользователя.
 
     Args:
         client: Клиент с send_message.
@@ -253,6 +257,8 @@ async def send_message_keeping_text(
         Exception: Повторная отправка тоже не удалась.
     """
     send = client.send_message
+    if not await wait_max_session_before_send(client):
+        raise ConnectionError("MAX session not ready")
     try:
         return await send(
             chat_id,

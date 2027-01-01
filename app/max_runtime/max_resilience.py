@@ -7,6 +7,7 @@ from typing import TypeVar
 from app.logging import log
 
 _MAX_WAIT_SECONDS = 5.0
+_SEND_WAIT_SECONDS = 30.0
 _WAIT_STEP_SECONDS = 0.15
 _TAG = "MaxResilience"
 _T = TypeVar("_T")
@@ -78,13 +79,13 @@ async def wait_max_session(client: object, timeout: float = _MAX_WAIT_SECONDS) -
 
 async def wait_max_session_before_send(
     client: object,
-    timeout: float = _MAX_WAIT_SECONDS,
+    timeout: float = _SEND_WAIT_SECONDS,
 ) -> bool:
     """Перед отправкой или реакцией — только ждать сессию, без повтора.
 
     Args:
         client: Клиент MAX.
-        timeout: Секунды ожидания.
+        timeout: Секунды ожидания. Для отправки по умолчанию около 30 с.
 
     Returns:
         True, если сокет готов принять запрос.

@@ -8,13 +8,14 @@ import pytest
 from aiogram.exceptions import TelegramBadRequest
 from pymax.api.messages.payloads import ReplyLink
 from pymax.exceptions import ApiError
+from pymax.types.domain.enums import LinkType
 
 import app.delivery.bridge as bridge_module
 from app.delivery.bridge import Bridge
 from app.media_cache import MediaCache
 from app.models import MessageDirection
 from app.webapp.present import present_message
-from app.webapp.service import MiniAppService
+from app.webapp.service import MiniAppService, WebAppError
 
 
 def _bad(message: str) -> TelegramBadRequest:
@@ -692,6 +693,63 @@ async def test_topic_delivery_failure_does_not_fail_the_mini_app_send(tmp_path) 
     assert links.pairs == []
 
 
+async def test_topic_send_waits_for_reconnect_then_posts_once() -> None:
+    bridge, links, bot = _bridge()
+    state = {"ready": False, "calls": 0}
+
+    class Client:
+        @property
+        def _app(self) -> object:
+            return SimpleNamespace(
+                started=state["ready"],
+                connection=SimpleNamespace(is_open=state["ready"]),
+            )
+
+        async def send_message(self, chat_id, text=None, reply_to=None, attachments=None):
+            del chat_id, text, reply_to, attachments
+            state["calls"] += 1
+            return SimpleNamespace(id=41)
+
+    async def heal() -> None:
+        await asyncio.sleep(0.05)
+        state["ready"] = True
+
+    asyncio.create_task(heal())
+    await bridge.forward_telegram_message(Client(), 1, 100, _telegram(900, "из темы", None))
+    assert state["calls"] == 1
+    assert links.pairs[-1][0] == 41
+    assert bot.sent == []
+
+
+async def test_topic_send_failure_replies_that_it_was_not_delivered(monkeypatch) -> None:
+    bridge, links, _bot = _bridge()
+    answers: list[str] = []
+
+    async def never_ready(client, timeout=30.0):
+        del client, timeout
+        return False
+
+    monkeypatch.setattr(
+        "app.max_runtime.reply_wire.wait_max_session_before_send",
+        never_ready,
+    )
+
+    class Client:
+        async def send_message(self, chat_id, text=None, reply_to=None, attachments=None):
+            del chat_id, text, reply_to, attachments
+            raise AssertionError("отправка не должна вызываться без сессии")
+
+    message = _telegram(900, "из темы", None)
+
+    async def answer(text: str):
+        answers.append(text)
+
+    message.answer = answer
+    await bridge.forward_telegram_message(Client(), 1, 100, message)
+    assert answers == ["Сообщение не доставлено в MAX. Попробуйте ещё раз."]
+    assert links.pairs == []
+
+
 async def test_message_from_the_topic_is_not_posted_back() -> None:
     """Ответ из темы уже лежит в Telegram. Эхо и строковый id его не копируют."""
     bridge, links, bot = _bridge()
@@ -709,3 +767,98 @@ async def test_message_from_the_topic_is_not_posted_back() -> None:
     echo = _message(str(41), "из темы", sender=str(7))
     assert await bridge.forward_max_message(1, _client(), echo) is True
     assert bot.sent == []
+
+
+async def test_mini_app_send_waits_for_reconnect(tmp_path) -> None:
+    bridge, _links, _bot = _bridge()
+    state = {"ready": False, "calls": 0}
+
+    client = _client()
+
+    client._app = SimpleNamespace(
+        started=False,
+        connection=SimpleNamespace(is_open=False),
+    )
+
+    async def send_message(chat_id, text=None, reply_to=None, attachments=None):
+        del chat_id, reply_to, attachments
+        state["calls"] += 1
+        return _message(70, text or "", sender=7)
+
+    client.send_message = send_message
+
+    async def heal() -> None:
+        await asyncio.sleep(0.05)
+        client._app.started = True
+        client._app.connection.is_open = True
+
+    asyncio.create_task(heal())
+    service = _desk(bridge, client, tmp_path)
+    body = await service.send(5, 100, "подожди", None, [], None, None)
+    assert body["text"] == "подожди"
+    assert state["calls"] == 1
+
+
+async def test_mini_app_send_failure_is_send_failed(tmp_path, monkeypatch) -> None:
+    bridge, _links, _bot = _bridge()
+
+    async def never_ready(client, timeout=30.0):
+        del client, timeout
+        return False
+
+    monkeypatch.setattr(
+        "app.max_runtime.reply_wire.wait_max_session_before_send",
+        never_ready,
+    )
+    client = _sender(_message(71, "нет", sender=7))
+    service = _desk(bridge, client, tmp_path)
+    with pytest.raises(WebAppError) as caught:
+        await service.send(5, 100, "нет", None, [], None, None)
+    assert caught.value.status == 502
+    assert caught.value.detail == "send_failed"
+
+
+async def test_forward_get_users_retries_after_disconnect() -> None:
+    calls = {"count": 0}
+    client = SimpleNamespace(
+        contacts=[],
+        me=SimpleNamespace(contact=SimpleNamespace(id=7)),
+        _app=SimpleNamespace(
+            started=True,
+            connection=SimpleNamespace(is_open=True),
+        ),
+        _bridge_run=SimpleNamespace(max_request_sem=asyncio.Semaphore(4)),
+    )
+    client._bridge_run.client = client
+
+    async def get_users(ids: list[int]):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            client._app.connection.is_open = False
+            client._app.started = False
+
+            async def heal() -> None:
+                await asyncio.sleep(0.05)
+                client._app.started = True
+                client._app.connection.is_open = True
+
+            asyncio.create_task(heal())
+            raise ConnectionError("Not connected to the server")
+        return [
+            SimpleNamespace(
+                id=ids[0],
+                names=[SimpleNamespace(name="Оля", first_name=None, last_name=None)],
+            )
+        ]
+
+    client.get_users = get_users
+    service = MiniAppService(None, None, None, None, None)
+    forwarded = SimpleNamespace(
+        link=SimpleNamespace(
+            type=LinkType.FORWARD,
+            message=SimpleNamespace(sender=42, link=None),
+        )
+    )
+    await service._ensure_forward_senders(client, [forwarded])
+    assert calls["count"] == 2
+    assert client.contacts[0].id == 42

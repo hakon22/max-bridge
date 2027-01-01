@@ -407,23 +407,29 @@ class MiniAppService:
             raise WebAppError(400, "text_too_long")
         if not cleaned and not files and voice is None:
             raise WebAppError(400, "empty")
-        run = self._require(telegram_id)
+        run = self._require_send(telegram_id)
         paths: list[Path] = []
         try:
             attachments = await self._attachments(files, voice, voice_duration, paths)
             async with run.lock:
-                sent = await send_message_keeping_text(
-                    run.client,
-                    chat_id=chat_id,
-                    text=cleaned or None,
-                    reply_to=reply_to,
-                    attachments=attachments or None,
-                    quote_for=(
-                        None
-                        if reply_to is None
-                        else lambda: self._fallback_quote(run.client, chat_id, reply_to)
-                    ),
-                )
+                try:
+                    sent = await send_message_keeping_text(
+                        run.client,
+                        chat_id=chat_id,
+                        text=cleaned or None,
+                        reply_to=reply_to,
+                        attachments=attachments or None,
+                        quote_for=(
+                            None
+                            if reply_to is None
+                            else lambda: self._fallback_quote(run.client, chat_id, reply_to)
+                        ),
+                    )
+                except WebAppError:
+                    raise
+                except Exception as error:
+                    log.error(self._tag, "сообщение не ушло в MAX", f"chat={chat_id}", error)
+                    raise WebAppError(502, "send_failed") from error
                 self._prepare_sent(run.client, sent, chat_id)
                 await self._publish_own(run, sent)
                 await self._keep_sent(run, sent, "webapp_own", "message")
@@ -989,6 +995,26 @@ class MiniAppService:
             raise WebAppError(409, "max_not_linked")
         return run
 
+    def _require_send(self, telegram_id: int):
+        """Прогон для отправки: живой или ещё переподключается.
+
+        Args:
+            telegram_id: Telegram ID.
+
+        Returns:
+            Прогон.
+
+        Raises:
+            WebAppError: Клиента нет или менеджер ещё не поднят.
+        """
+        if self._manager is None:
+            raise WebAppError(503, "not ready")
+        finder = getattr(self._manager, "run_for_send", None)
+        run = finder(telegram_id) if finder is not None else self._manager.ready_run(telegram_id)
+        if run is None:
+            raise WebAppError(409, "max_not_linked")
+        return run
+
     async def _history(self, client: object, chat_id: int, before: int | None) -> list:
         """Одна страница истории.
 
@@ -1083,8 +1109,12 @@ class MiniAppService:
                     missing.add(sender_id)
         if not missing:
             return
+        missing_ids = list(missing)
         try:
-            users = await getter(list(missing))
+            users = await run_idempotent_max_read(
+                client,
+                lambda ids=missing_ids: getter(ids),
+            )
         except Exception as error:
             log.warning(self._tag, "авторов пересылки не прочитал", error)
             return
