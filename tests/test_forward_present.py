@@ -168,7 +168,11 @@ async def test_forward_photo_hydrated_before_present_gets_media_path() -> None:
             link=None,
         )
 
-    await hydrate_forward_attachments(SimpleNamespace(get_message=get_message), message)
+    await hydrate_forward_attachments(
+        SimpleNamespace(get_message=get_message),
+        message,
+        cache_scope="t-present",
+    )
     body = present_message(message, _client(), chat=None)
     assert body["forward"]["attachments"][0]["kind"] == "photo"
     assert body["forward"]["attachments"][0]["path"] == "/api/media/3/10/0?forward=0"

@@ -9,6 +9,7 @@ from app.webapp.cache import http_url
 from app.webapp.present import (
     attachment_kind,
     chat_avatar_url,
+    forward_level_needs_hydration,
     forward_link_at,
     forward_media_owner,
     forward_message_fetch_candidates,
@@ -25,19 +26,63 @@ _URL_TTL_SECONDS = 90.0
 _MISS_TTL_SECONDS = 600.0
 _MSG_FETCH_TTL_SECONDS = 45.0
 _MSG_FETCH_CACHE_MAX = 256
+_HYDRATE_TIMEOUT_SECONDS = 3.0
 _MISS = ""
 _resolved_urls: dict[tuple[str, int, int, int], tuple[float, str]] = {}
 _inflight: dict[tuple[str, int, int, int], asyncio.Task[str | None]] = {}
-_message_fetch_cache: dict[tuple[int, int], tuple[float, object]] = {}
-_message_fetch_inflight: dict[tuple[int, int], asyncio.Task[object | None]] = {}
+_message_fetch_cache: dict[tuple[str, int, int], tuple[float, object]] = {}
+_message_fetch_inflight: dict[tuple[str, int, int], asyncio.Task[object | None]] = {}
 _url_lock = asyncio.Lock()
 _fetch_lock = asyncio.Lock()
+
+
+def client_fetch_scope(client: object, account_id: int | None = None) -> str:
+    """Ключ кэша MSG_GET: отдельно на каждый MAX-аккаунт.
+
+    Args:
+        client: Клиент PyMax.
+        account_id: max_account.id, если известен.
+
+    Returns:
+        Строка области кэша.
+    """
+    if account_id is not None:
+        return f"acct:{account_id}"
+    session = getattr(client, "session_name", None)
+    if isinstance(session, str) and session.strip():
+        return f"sess:{session.strip()}"
+    phone = getattr(client, "phone", None)
+    if isinstance(phone, str) and phone.strip():
+        return f"phone:{phone.strip()}"
+    return f"client:{id(client)}"
 
 
 def clear_message_fetch_cache() -> None:
     """Сбрасывает кэш MSG_GET (только тесты)."""
     _message_fetch_cache.clear()
     _message_fetch_inflight.clear()
+
+
+def _fetch_cache_key(scope: str, chat_id: int, message_id: int) -> tuple[str, int, int]:
+    return (scope, chat_id, message_id)
+
+
+def _message_snapshot(message: object) -> object:
+    """Копия сообщения для кэша, чтобы патчи одного чата не ломали другой.
+
+    Args:
+        message: Ответ MAX.
+
+    Returns:
+        Копия или то же, если скопировать нельзя.
+    """
+    copy_fn = getattr(message, "model_copy", None)
+    if copy_fn is not None:
+        try:
+            return copy_fn(deep=True)
+        except Exception:
+            pass
+    return message
 
 
 def avatar_source(client: object, kind: str, entity_id: int) -> str | None:
@@ -98,24 +143,6 @@ async def attachment_source_forward(
     return await attachment_source(client, proxy, index, role)
 
 
-def _nested_needs_refresh(nested: object) -> bool:
-    """Нужен ли MSG_GET, чтобы добрать baseUrl или список вложений.
-
-    Args:
-        nested: Вложенное сообщение пересылки.
-
-    Returns:
-        True, если прокси фото сейчас не сможет взять URL.
-    """
-    attaches = list(getattr(nested, "attaches", None) or [])
-    if not attaches:
-        return True
-    for attach in attaches:
-        if attachment_kind(attach) == "photo" and photo_direct_url(attach) is None:
-            return True
-    return False
-
-
 async def _fetch_get_message_raw(
     client: object,
     chat_id: int,
@@ -147,40 +174,126 @@ async def _fetch_get_message_raw(
         return None
 
 
-async def _cached_get_message(client: object, chat_id: int, message_id: int) -> object | None:
+def _cache_get_snapshot_locked(key: tuple[str, int, int]) -> object | None:
+    row = _message_fetch_cache.get(key)
+    if row is None or time.monotonic() - row[0] >= _MSG_FETCH_TTL_SECONDS:
+        return None
+    return _message_snapshot(row[1])
+
+
+def _cache_get_snapshot(scope: str, chat_id: int, message_id: int) -> object | None:
+    """Снимок из кэша или None."""
+    return _cache_get_snapshot_locked(_fetch_cache_key(scope, chat_id, message_id))
+
+
+def _cache_store_snapshot_locked(key: tuple[str, int, int], message: object) -> None:
+    _message_fetch_cache[key] = (time.monotonic(), _message_snapshot(message))
+    while len(_message_fetch_cache) > _MSG_FETCH_CACHE_MAX:
+        oldest = min(_message_fetch_cache, key=lambda item: _message_fetch_cache[item][0])
+        _message_fetch_cache.pop(oldest, None)
+
+
+async def _cache_store_snapshot(scope: str, chat_id: int, message_id: int, message: object) -> None:
+    """Кладёт копию успешного MSG_GET."""
+    key = _fetch_cache_key(scope, chat_id, message_id)
+    async with _fetch_lock:
+        _cache_store_snapshot_locked(key, message)
+
+
+async def _cached_get_message(
+    client: object,
+    scope: str,
+    chat_id: int,
+    message_id: int,
+) -> object | None:
     """Короткий кэш удачного MSG_GET; параллельные запросы с одним ключом сходятся.
 
     Args:
         client: Клиент MAX.
+        scope: Область кэша (аккаунт).
         chat_id: Чат.
         message_id: Сообщение.
 
     Returns:
         Сообщение или None.
     """
-    key = (chat_id, message_id)
+    cached = _cache_get_snapshot(scope, chat_id, message_id)
+    if cached is not None:
+        return cached
+    key = _fetch_cache_key(scope, chat_id, message_id)
     async with _fetch_lock:
         row = _message_fetch_cache.get(key)
         if row is not None and time.monotonic() - row[0] < _MSG_FETCH_TTL_SECONDS:
-            return row[1]
+            return _message_snapshot(row[1])
         pending = _message_fetch_inflight.get(key)
         if pending is None:
             pending = asyncio.create_task(_fetch_get_message_raw(client, chat_id, message_id))
             _message_fetch_inflight[key] = pending
     try:
         full = await pending
-    finally:
+    except asyncio.CancelledError:
         async with _fetch_lock:
             if _message_fetch_inflight.get(key) is pending:
                 _message_fetch_inflight.pop(key, None)
+        raise
+    finally:
+        async with _fetch_lock:
+            if _message_fetch_inflight.get(key) is pending and pending.done():
+                _message_fetch_inflight.pop(key, None)
     if full is None:
         return None
-    async with _fetch_lock:
-        _message_fetch_cache[key] = (time.monotonic(), full)
-        while len(_message_fetch_cache) > _MSG_FETCH_CACHE_MAX:
-            oldest = min(_message_fetch_cache, key=lambda item: _message_fetch_cache[item][0])
-            _message_fetch_cache.pop(oldest, None)
-    return full
+    await _cache_store_snapshot(scope, chat_id, message_id, full)
+    return _message_snapshot(full)
+
+
+async def _batch_prefetch_messages(
+    client: object,
+    scope: str,
+    chat_id: int,
+    message_ids: list[int],
+) -> None:
+    """Один или несколько MSG_GET на чат перед гидратацией страницы.
+
+    Args:
+        client: Клиент MAX.
+        scope: Область кэша.
+        chat_id: Чат.
+        message_ids: id сообщений.
+    """
+    missing = [
+        message_id
+        for message_id in message_ids
+        if _cache_get_snapshot(scope, chat_id, message_id) is None
+    ]
+    if not missing:
+        return
+    batch_get = getattr(client, "get_messages", None)
+    if batch_get is not None:
+        try:
+            batch = await batch_get(chat_id, missing)
+        except Exception as error:
+            log.info(
+                "Media",
+                "пакет MSG_GET не прочитался",
+                f"chat={chat_id}",
+                f"count={len(missing)}",
+                f"error={getattr(error, 'error', None) or type(error).__name__}",
+            )
+            batch = None
+        if batch:
+            for message in batch:
+                message_id = int_or_none(getattr(message, "id", None))
+                if message_id is not None:
+                    await _cache_store_snapshot(scope, chat_id, message_id, message)
+            found = {
+                int_or_none(getattr(message, "id", None))
+                for message in batch
+                if int_or_none(getattr(message, "id", None)) is not None
+            }
+            missing = [message_id for message_id in missing if message_id not in found]
+    for message_id in missing:
+        await _cached_get_message(client, scope, chat_id, message_id)
+        await asyncio.sleep(0)
 
 
 def _nested_from_fetch(
@@ -213,67 +326,179 @@ async def resolve_forward_nested(
     client: object,
     envelope: object,
     forward_depth: int,
+    *,
+    cache_scope: str,
 ) -> object | None:
     """Догружает вложенную пересылку и патчит link.message на месте.
+
+    Не более одного чтения кэша/сети на каждую пару (chat_id, message_id).
 
     Args:
         client: Клиент MAX.
         envelope: Сообщение-обёртка.
         forward_depth: Уровень FORWARD.
+        cache_scope: Область кэша MSG_GET.
 
     Returns:
         Актуальное вложенное сообщение или None.
     """
     current = forward_nested_message(envelope, forward_depth)
-    if current is None:
-        return None
-    if not _nested_needs_refresh(current):
+    if current is None or not forward_level_needs_hydration(envelope, forward_depth):
         return current
     for chat_id, message_id in forward_message_fetch_candidates(envelope, forward_depth):
-        while _nested_needs_refresh(current):
-            full = await _cached_get_message(client, chat_id, message_id)
-            if full is None:
-                break
-            refreshed = _nested_from_fetch(full, envelope, forward_depth, chat_id, message_id)
-            if refreshed is None:
-                break
+        if not forward_level_needs_hydration(envelope, forward_depth):
+            return forward_nested_message(envelope, forward_depth)
+        full = _cache_get_snapshot(cache_scope, chat_id, message_id)
+        if full is None:
+            full = await _cached_get_message(client, cache_scope, chat_id, message_id)
+        if full is None:
+            continue
+        refreshed = _nested_from_fetch(full, envelope, forward_depth, chat_id, message_id)
+        if refreshed is not None:
+            patch_forward_nested(envelope, forward_depth, refreshed)
             current = refreshed
-            patch_forward_nested(envelope, forward_depth, current)
-        if not _nested_needs_refresh(current):
-            return current
-    return current
+        if not forward_level_needs_hydration(envelope, forward_depth):
+            return forward_nested_message(envelope, forward_depth)
+    return forward_nested_message(envelope, forward_depth)
 
 
-async def hydrate_forward_attachments(client: object, message: object) -> None:
+def _collect_hydration_work(messages: list) -> list[tuple[object, int]]:
+    """Пары (обёртка, глубина), которым нужна гидратация.
+
+    Args:
+        messages: Страница или одно live-сообщение.
+
+    Returns:
+        Список работ без дублей.
+    """
+    seen: set[tuple[int, int]] = set()
+    work: list[tuple[object, int]] = []
+    for message in messages:
+        if not is_forward_link(getattr(message, "link", None)):
+            continue
+        depth = 0
+        while forward_nested_message(message, depth) is not None:
+            token = (id(message), depth)
+            if token not in seen and forward_level_needs_hydration(message, depth):
+                seen.add(token)
+                work.append((message, depth))
+            depth += 1
+    return work
+
+
+async def _prefetch_hydration_messages(
+    client: object,
+    messages: list,
+    cache_scope: str,
+) -> None:
+    """Пакетный MSG_GET по чатам перед патчем пересылок.
+
+    Args:
+        client: Клиент MAX.
+        messages: Сообщения ленты.
+        cache_scope: Область кэша.
+    """
+    work = _collect_hydration_work(messages)
+    by_chat: dict[int, set[int]] = {}
+    for envelope, depth in work:
+        for chat_id, message_id in forward_message_fetch_candidates(envelope, depth):
+            by_chat.setdefault(chat_id, set()).add(message_id)
+    for chat_id, message_ids in by_chat.items():
+        await _batch_prefetch_messages(client, cache_scope, chat_id, sorted(message_ids))
+        await asyncio.sleep(0)
+
+
+async def _hydrate_forward_attachments_inner(
+    client: object,
+    messages: list,
+    cache_scope: str,
+) -> None:
+    """Гидратация без общего таймаута.
+
+    Args:
+        client: Клиент MAX.
+        messages: Одно или несколько сообщений.
+        cache_scope: Область кэша MSG_GET.
+    """
+    if len(messages) > 1:
+        await _prefetch_hydration_messages(client, messages, cache_scope)
+    work = _collect_hydration_work(messages)
+    for envelope, depth in work:
+        await resolve_forward_nested(
+            client,
+            envelope,
+            depth,
+            cache_scope=cache_scope,
+        )
+        await asyncio.sleep(0)
+
+
+async def hydrate_forward_attachments(
+    client: object,
+    message: object,
+    *,
+    cache_scope: str,
+    timeout: float = _HYDRATE_TIMEOUT_SECONDS,
+) -> None:
     """Перед present_message подтягивает baseUrl пересланных фото через MSG_GET.
 
     Args:
         client: Клиент MAX.
         message: Сообщение ленты, мутируется на месте.
+        cache_scope: Область кэша (аккаунт).
+        timeout: Секунды; по таймауту отдаём то, что уже есть.
     """
     if not is_forward_link(getattr(message, "link", None)):
         return
-    depth = 0
-    while forward_nested_message(message, depth) is not None:
-        await resolve_forward_nested(client, message, depth)
-        depth += 1
+    try:
+        await asyncio.wait_for(
+            _hydrate_forward_attachments_inner(client, [message], cache_scope),
+            timeout=timeout,
+        )
+    except TimeoutError:
+        log.warning("Media", "гидратация пересылки обрезана по таймауту")
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        log.warning("Media", "гидратация пересылки не завершилась", error)
 
 
-async def hydrate_forward_attachments_many(client: object, messages: list) -> None:
+async def hydrate_forward_attachments_many(
+    client: object,
+    messages: list,
+    *,
+    cache_scope: str,
+    timeout: float = _HYDRATE_TIMEOUT_SECONDS,
+) -> None:
     """Гидратация пересылок для страницы истории или пачки live-событий.
 
     Args:
         client: Клиент MAX.
         messages: Сообщения MAX.
+        cache_scope: Область кэша (аккаунт).
+        timeout: Секунды на всю страницу.
     """
-    for message in messages:
-        await hydrate_forward_attachments(client, message)
+    if not messages:
+        return
+    try:
+        await asyncio.wait_for(
+            _hydrate_forward_attachments_inner(client, messages, cache_scope),
+            timeout=timeout,
+        )
+    except TimeoutError:
+        log.warning("Media", "гидратация страницы обрезана по таймауту")
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        log.warning("Media", "гидратация страницы не завершилась", error)
 
 
 async def _forward_nested_for_media(
     client: object,
     envelope: object,
     forward_depth: int,
+    *,
+    cache_scope: str | None = None,
 ) -> object | None:
     """Вложенное сообщение пересылки; при необходимости догружает через MSG_GET.
 
@@ -281,13 +506,22 @@ async def _forward_nested_for_media(
         client: Клиент MAX.
         envelope: Обёртка в текущем чате.
         forward_depth: Уровень FORWARD.
+        cache_scope: Область кэша; без неё берётся client_fetch_scope(client).
 
     Returns:
         Сообщение с вложениями или None.
     """
     if forward_nested_message(envelope, forward_depth) is None:
         return None
-    return await resolve_forward_nested(client, envelope, forward_depth)
+    if not forward_level_needs_hydration(envelope, forward_depth):
+        return forward_nested_message(envelope, forward_depth)
+    scope = cache_scope or client_fetch_scope(client)
+    return await resolve_forward_nested(
+        client,
+        envelope,
+        forward_depth,
+        cache_scope=scope,
+    )
 
 
 def _forward_proxy_message(

@@ -803,6 +803,32 @@ def forward_message_fetch_candidates(
     return found
 
 
+def forward_level_needs_hydration(envelope: object, forward_depth: int) -> bool:
+    """Нужен ли MSG_GET для этого уровня пересылки перед present_message.
+
+    Текстовая пересылка без вложений не трогается. Пустая оболочка без текста
+    или фото без baseUrl — да.
+
+    Args:
+        envelope: Сообщение-обёртка.
+        forward_depth: Уровень FORWARD.
+
+    Returns:
+        True, если есть смысл догружать.
+    """
+    nested = forward_nested_message(envelope, forward_depth)
+    if nested is None:
+        return False
+    attaches = list(getattr(nested, "attaches", None) or [])
+    text = human_text(str(getattr(nested, "text", "") or "")).strip()
+    if not attaches:
+        return not text
+    for attach in attaches:
+        if attachment_kind(attach) == "photo" and photo_direct_url(attach) is None:
+            return True
+    return False
+
+
 def patch_forward_nested(envelope: object, forward_depth: int, nested: object) -> None:
     """Подменяет вложенное сообщение пересылки после MSG_GET.
 
